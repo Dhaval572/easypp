@@ -103,6 +103,7 @@ pub struct System {
     snapshot: Snapshot,
     default_lib_dirs: HashSet<PathBuf>,
     by_name: HashMap<String, usize>,
+    by_exact_name: HashMap<String, usize>,
     conan_packages: Vec<usize>,
     resolved: RefCell<HashMap<String, Option<SysDep>>>,
     pkg_flags: RefCell<HashMap<String, Flags>>,
@@ -122,20 +123,23 @@ impl System {
         pkg_flags: HashMap<String, Flags>,
     ) -> System {
         let mut by_name = HashMap::new();
+        let mut by_exact_name = HashMap::new();
         for (i, package) in snapshot.packages.iter().enumerate() {
             if !crate::qt::is_unsupported_package(&package.name) {
                 by_name.entry(normalize(&package.name)).or_insert(i);
+                by_exact_name.entry(package.name.clone()).or_insert(i);
             }
         }
         let conan_packages = crate::conan::metadata_files()
             .iter()
             .filter_map(|path| path.file_stem()?.to_str())
-            .filter_map(|name| by_name.get(&normalize(name)).copied())
+            .filter_map(|name| by_exact_name.get(name).copied())
             .collect();
         System {
             default_lib_dirs: snapshot.default_lib_dirs.iter().cloned().collect(),
             snapshot,
             by_name,
+            by_exact_name,
             conan_packages,
             resolved: RefCell::new(resolved),
             pkg_flags: RefCell::new(pkg_flags),
@@ -155,8 +159,9 @@ impl System {
     }
 
     pub fn package(&self, name: &str) -> Option<SysDep> {
-        self.by_name
-            .get(&normalize(name))
+        self.by_exact_name
+            .get(name)
+            .or_else(|| self.by_name.get(&normalize(name)))
             .map(|&i| SysDep::Pkg(self.snapshot.packages[i].name.clone()))
     }
 
@@ -420,12 +425,8 @@ impl System {
             _ => None,
         };
         match dep {
-            SysDep::Pkg(name) => match main_of(name).and_then(|m| {
-                self.by_name
-                    .get(&normalize(m))
-                    .map(|&i| &self.snapshot.packages[i])
-            }) {
-                Some(package) => vec![SysDep::Pkg(package.name.clone())],
+            SysDep::Pkg(name) => match main_of(name).and_then(|name| self.package(name)) {
+                Some(package) => vec![package],
                 None => vec![dep.clone()],
             },
             // No pkg-config file: libgtest_main.so next to libgtest.so.
@@ -449,17 +450,13 @@ impl System {
         if !rest.starts_with(|c: char| c.is_ascii_uppercase()) {
             return None;
         }
-        let i = *self.by_name.get(&normalize(&format!("Qt6{rest}")))?;
-        Some(SysDep::Pkg(self.snapshot.packages[i].name.clone()))
+        self.package(&format!("Qt6{rest}"))
     }
 
     fn package_named_like(&self, include: &str) -> Option<SysDep> {
         candidates(include).into_iter().find_map(|c| {
-            let n = normalize(&c);
-            [n.clone(), format!("lib{n}")]
-                .iter()
-                .find_map(|key| self.by_name.get(key))
-                .map(|&i| SysDep::Pkg(self.snapshot.packages[i].name.clone()))
+            self.package(&c)
+                .or_else(|| self.package(&format!("lib{c}")))
         })
     }
 
@@ -779,6 +776,40 @@ mod tests {
             system.resolve("foo/foo.h"),
             Some(SysDep::Pkg("foo-4.0".into()))
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn exact_package_names_win_over_normalized_aliases() {
+        let root =
+            std::env::temp_dir().join(format!("easypp-exact-package-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("foo-bar.h"), "").unwrap();
+        let snapshot = Snapshot {
+            include_dirs: vec![root.clone()],
+            builtin_dirs: vec![],
+            lib_dirs: vec![],
+            default_lib_dirs: vec![],
+            pc_dirs: vec![],
+            packages: ["foobar", "foo-bar"]
+                .into_iter()
+                .map(|name| Package {
+                    name: name.into(),
+                    include_dirs: vec![],
+                    cflags: vec![],
+                    libs: vec![],
+                })
+                .collect(),
+            pkg_config: false,
+        };
+        let system = System::new(snapshot, HashMap::new(), HashMap::new());
+        assert_eq!(
+            system.resolve("foo-bar.h"),
+            Some(SysDep::Pkg("foo-bar".into()))
+        );
+        assert_eq!(system.package("foobar"), Some(SysDep::Pkg("foobar".into())));
+        assert_eq!(system.package("FooBar"), Some(SysDep::Pkg("foobar".into())));
         fs::remove_dir_all(root).unwrap();
     }
 
