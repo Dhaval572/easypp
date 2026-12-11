@@ -187,7 +187,8 @@ easypp build --release --frozen expected-build.json
 ```
 
 Frozen builds compare the report before compiling project sources and stop at
-the first difference. The checkout can move, but system paths, compiler
+the first difference. Recording and checking a report both rediscover
+dependency flags so that an in-place metadata edit is visible. The checkout can move, but system paths, compiler
 versions, flags, and loaded modules must match. Load the recorded HPC modules
 and install any Conan dependencies separately. For CUDA sources, select the
 recorded architecture with `easypp cuda-arch` first so the build can run

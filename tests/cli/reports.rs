@@ -15,6 +15,57 @@ fn frozen_build_rejects_an_unsupported_report_schema_before_compiling() {
 }
 
 #[test]
+fn frozen_build_detects_flag_changes_in_cached_package_metadata() {
+    if !have("pkg-config") {
+        return;
+    }
+    let project = Project::temporary("frozen-cached-flags");
+    let metadata = "pkgconfig/frozenflags.pc";
+    let package = |value| {
+        format!(
+            "Name: frozenflags\nDescription: fixture\nVersion: 1\nCflags: -I${{pcfiledir}}/../sdk/vendor/frozenflags/include -DFIXTURE_VALUE={value}\n"
+        )
+    };
+    project
+        .write(
+            "src/bin/check.cpp",
+            "#include <frozenflags.h>\nint main() { return FIXTURE_VALUE != 42; }\n",
+        )
+        .write("sdk/vendor/frozenflags/include/frozenflags.h", "")
+        .write(metadata, &package(42));
+    let build = |args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&project.dir)
+            .env("PKG_CONFIG_PATH", project.dir.join("pkgconfig"))
+            .env("PKG_CONFIG_LIBDIR", project.dir.join("pkgconfig"))
+            .args(["build", "--release"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [&[][..], &["--report"][..]] {
+        let output = build(args);
+        assert!(output.status.success(), "{}", text(&output));
+    }
+    let directory = project.dir.join("pkgconfig");
+    let original_mtime = fs::metadata(&directory).unwrap().modified().unwrap();
+    project.write(metadata, &package(17));
+    assert_eq!(
+        fs::metadata(directory).unwrap().modified().unwrap(),
+        original_mtime
+    );
+
+    let output = build(&["--frozen", "build/release/build-report.json"]);
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(
+        text(&output).contains("programs[0].compile_flags"),
+        "{}",
+        text(&output)
+    );
+    assert!(!text(&output).contains("Compiling"), "{}", text(&output));
+}
+
+#[test]
 fn test_result_directory_must_be_writable_before_building() {
     let p = Project::new("results-parent");
     let output = p.fails(&["test", "--results", "missing/results.json"]);

@@ -411,6 +411,11 @@ fn run_action(
     {
         conan::ensure_installed(&root, &opts)?;
     }
+    // A package can change its flags without changing its version or the
+    // modification time of the directory containing its metadata.
+    if write_report || expected.is_some() {
+        opts.cache = false;
+    }
     let project = project::load_selected(&root, &opts, executables).map_err(|error| {
         if expected.is_some() {
             format!("frozen build: {error}")
