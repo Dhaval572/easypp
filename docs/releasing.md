@@ -60,3 +60,11 @@ bash .github/scripts/package-release.sh \
 bash .github/scripts/release-smoke.sh dist/easypp-0.1.0-linux-x86_64.tar.gz student
 bash .github/scripts/release-smoke.sh dist/easypp-0.1.0-linux-x86_64.tar.gz staging
 ```
+
+Once a previous release is available, check that the candidate can reuse its
+checkout and upgrade and uninstall its installed files. Pass the extracted
+binaries to the upgrade smoke test.
+
+```sh
+bash .github/scripts/upgrade-smoke.sh /path/to/previous/easypp /path/to/candidate/easypp
+```
