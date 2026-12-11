@@ -1,6 +1,22 @@
 use super::support::*;
 
 #[test]
+fn an_unmatched_test_filter_fails_without_compiling() {
+    let project = Project::temporary("unmatched-test");
+    project.write("src/tests/check.cpp", "int main() { return 0; }\n");
+    let output = project.run(&["test", "misspelled"]);
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(text(&output).contains("no tests found matching 'misspelled'"));
+    assert!(!project.exists("build/debug/tests/check"));
+    assert!(
+        project
+            .run(&["test", "misspelled", "--list"])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn running_tests_keep_their_executables_across_clean() {
     use std::time::{Duration, Instant};
     let p = Project::temporary("tests-concurrent-clean");

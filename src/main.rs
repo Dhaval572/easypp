@@ -698,7 +698,11 @@ fn run_tests(
         .collect();
     if tests.is_empty() {
         let message = args.no_matches();
-        if expected.is_some() || args.environment.report || results.is_some() {
+        if args.filter.is_some()
+            || expected.is_some()
+            || args.environment.report
+            || results.is_some()
+        {
             return Err(message);
         }
         eprintln!("{message}");
