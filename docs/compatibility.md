@@ -56,3 +56,19 @@ versions. A breaking change to an existing field requires a new schema version.
 
 See the [build and grading report guide](build.md#comparing-build-environments)
 for examples and report paths.
+
+## Qualifying a 1.0 candidate
+
+| Workflow | Evidence to collect |
+| --- | --- |
+| Packaged x86-64 Linux | Release archive smoke tests on Ubuntu and Arch, including a separate client for staged static and shared libraries |
+| Incremental builds and installation | Linux workspace suite and an upgrade from the previous release using the same checkout and install prefix |
+| Prepared classroom builds | Record a reference report, reproduce it in a separate checkout with `--frozen`, and verify that changed inputs produce a failed comparison and readable test feedback |
+| Experimental macOS and Windows | Native CI smoke tests with the compiler and runner specified in the development guide |
+| HPC | Run discovery, build, and Slurm launch on Iris and Aion before making a stable support claim for HPC |
+
+For a classroom pilot, give students the packaged binary and
+[getting-started guide](getting-started.md). Check whether they can build and
+run a project, diagnose a missing dependency, and share test feedback.
+Have the instructor reproduce a submission's test run from a separate
+checkout using the recorded environment.

@@ -197,6 +197,12 @@ without a prompt.
 Frozen mode supports user-space builds and compares recorded metadata. Some
 dependencies only report their provider and flags.
 
+In a prepared environment, put the intended pkg-config installation first in
+`PKG_CONFIG_PATH` when multiple installations provide the same package name.
+For an isolated SDK, set `PKG_CONFIG_LIBDIR` to its metadata directories and
+clear inherited `PKG_CONFIG_PATH` entries. Verify the selected provider with
+`easypp doctor --explain` before recording the reference build.
+
 For grading, record the environment used to build the tests separately. This
 captures test-only dependencies, the selected test executables, the arguments
 passed after `--`, the timeout per test, and SHA-256 hashes of visible files
