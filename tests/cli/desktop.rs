@@ -1,6 +1,39 @@
 use super::support::*;
 
 #[test]
+fn a_kde_library_cannot_borrow_its_own_installed_headers() {
+    if !have("g++") {
+        return;
+    }
+    let project = Project::temporary("kde-self-dependency");
+    project
+        .write("src/libs/KF6Trial/trial.cpp", "#include <trial_export.h>\nint trial() { return 1; }\n")
+        .write("sdk/include/trial_export.h", "")
+        .write("sdk/lib/libKF6Trial.so", "")
+        .write(
+            "sdk/lib/cmake/KF6Trial/KF6TrialTargets.cmake",
+            &format!(
+                "add_library(KF6::Trial SHARED IMPORTED)\nset_target_properties(KF6::Trial PROPERTIES\n  INTERFACE_INCLUDE_DIRECTORIES \"{}/sdk/include\"\n  IMPORTED_LOCATION \"{}/sdk/lib/libKF6Trial.so\"\n)\n",
+                project.dir.display(), project.dir.display(),
+            ),
+        );
+    let output = Command::new(easypp())
+        .current_dir(&project.dir)
+        .env("CXX", "g++")
+        .env("LIBRARY_PATH", project.dir.join("sdk/lib"))
+        .args(["build", "--libs", "--release", "--linkage", "shared"])
+        .output()
+        .unwrap();
+    let diagnostics = text(&output);
+    assert!(!output.status.success(), "{diagnostics}");
+    assert!(
+        diagnostics.contains("only found through installed target KF6::Trial"),
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
+}
+
+#[test]
 fn qt_source_can_include_the_moc_output_of_its_header() {
     if !have("pkg-config")
         || !Command::new("pkg-config")
