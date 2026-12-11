@@ -87,3 +87,10 @@ Use the [classroom pilot handout](classroom-pilot.md) to check whether students
 can build and run a project, diagnose a missing dependency, and share test
 feedback. The instructor exercise checks that a submission can be graded
 from a separate checkout with the recorded environment.
+
+A local rehearsal with the packaged Linux 0.1.0 binary verified archive
+extraction, the score assignment, the include and linker diagnostics,
+passing and failing Markdown feedback, and the missing-Conan installation
+hint with provisioning disabled. The release smoke test also covers grading
+from a separate checkout and rejection of a changed instructor test.
+Independent student and instructor sessions are pending.
