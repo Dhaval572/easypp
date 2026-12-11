@@ -19,6 +19,42 @@ case "${1-}" in
         printf '%s\n' "$results"
         grep -Fq '1 passed; 0 failed' <<<"$results"
         ;;
+    grading)
+        cd "$workspace"
+        mkdir -p reference/src/libs/score reference/src/tests
+        printf 'int score(int points);\n' >reference/src/libs/score/score.hpp
+        printf '#include "score.hpp"\nint score(int points) { return points * 2; }\n' \
+            >reference/src/libs/score/score.cpp
+        printf '#include "score/score.hpp"\nint main() { return score(21) != 42; }\n' \
+            >reference/src/tests/score_test.cpp
+        cp -R reference submission
+        (
+            cd reference
+            easypp test --release --no-provision --report
+            cp build/release/test-build-report.json expected-tests.json
+        )
+        cd submission
+        grade=(easypp test --release --no-provision --frozen ../reference/expected-tests.json)
+        "${grade[@]}" --results passed.md
+        grep -Fq '**Passed**' passed.md
+
+        printf '#include "score.hpp"\nint score(int points) { return points; }\n' \
+            >src/libs/score/score.cpp
+        if "${grade[@]}" --results failed.md; then
+            printf 'Expected the incorrect submission to fail its test\n' >&2
+            exit 1
+        fi
+        grep -Fq '**Failed**' failed.md
+        grep -Fq '1 failed' failed.md
+
+        printf 'int main() { return 0; }\n' >src/tests/score_test.cpp
+        if "${grade[@]}" --results changed-test.md; then
+            printf 'Expected frozen grading to reject the changed test\n' >&2
+            exit 1
+        fi
+        grep -Fq 'test_files.src/tests/score_test.cpp differs' changed-test.md
+        printf 'Verified passing, failing, and changed-test grading feedback\n'
+        ;;
     staging)
         mkdir "$workspace/producer"
         cp -R "$repo/examples/qemu-cpp/src" "$workspace/producer/"
@@ -65,7 +101,7 @@ case "${1-}" in
         done
         ;;
     *)
-        printf 'Usage: %s student|staging|conan\n' "$0" >&2
+        printf 'Usage: %s student|grading|staging|conan\n' "$0" >&2
         exit 2
         ;;
 esac

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if (( $# != 2 )); then
-    printf 'Usage: %s <release-archive> student|staging|conan\n' "$0" >&2
+    printf 'Usage: %s <release-archive> student|grading|staging|conan\n' "$0" >&2
     exit 2
 fi
 

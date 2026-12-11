@@ -83,6 +83,10 @@ jobs:
         shell: bash
         run: bash .github/scripts/release-smoke.sh "$RUNNER_TEMP"/easypp-dist/*.tar.gz staging
 
+      - name: Verify frozen grading and feedback with the packaged binary
+        shell: bash
+        run: bash .github/scripts/release-smoke.sh "$RUNNER_TEMP"/easypp-dist/*.tar.gz grading
+
       - name: Exercise a fresh Conan installation with the packaged binary
         if: matrix.image == 'archlinux:latest'
         shell: bash
