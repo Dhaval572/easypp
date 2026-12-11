@@ -67,6 +67,22 @@ for examples and report paths.
 | Experimental macOS and Windows | Native CI smoke tests with the compiler and runner specified in the development guide |
 | HPC | Run discovery, build, and Slurm launch on Iris and Aion before making a stable support claim for HPC |
 
+### HPC qualification results
+
+The `e5d9e90` build passed on both ULHPC clusters on December 11, 2026.
+
+| Cluster | Workflow | Result |
+| --- | --- | --- |
+| Iris | [CUDA Mandelbrot](../examples/hpc-fractal/) on a Tesla V100 | Discovered CUDA 12.6 and selected `sm_70`. Two MPI ranks and four OpenMP threads rendered a 321×241 image. A fresh allocation reused the build and produced a byte-identical image. Slurm jobs `6517869` and `6517878`. |
+| Aion | [Spectral heat diffusion](../examples/hpc-spectral/) on two MPI ranks | Discovered FFTW and HDF5 through Lmod and provisioned xxHash through EasyBuild. The pinned-recipe run and a later `--no-provision` replay both reproduced checksum `e065887e2736a630`. Slurm jobs `16684775`, `16684797`, and `16684854`. |
+
+On Aion, the first job took 10 minutes 10 seconds. Easypp reported elapsed time
+for the EasyBuild recipe search, plan, and install. The replay took 27 seconds
+in a fresh allocation using the recorded module list, the same
+`EASYBUILD_PREFIX`, and the existing build.
+
+### Classroom pilot
+
 For a classroom pilot, give students the packaged binary and
 [getting-started guide](getting-started.md). Check whether they can build and
 run a project, diagnose a missing dependency, and share test feedback.
