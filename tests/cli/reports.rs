@@ -1,6 +1,20 @@
 use super::support::*;
 
 #[test]
+fn frozen_build_rejects_an_unsupported_report_schema_before_compiling() {
+    let project = Project::temporary("frozen-schema");
+    project.write("src/bin/check.cpp", "int main() { # }\n");
+    project.write("expected.json", r#"{"schema_version":999}"#);
+
+    let diagnostics = project.fails(&["build", "--frozen", "expected.json"]);
+    assert!(
+        diagnostics.contains("expected schema version 1"),
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
+}
+
+#[test]
 fn test_result_directory_must_be_writable_before_building() {
     let p = Project::new("results-parent");
     let output = p.fails(&["test", "--results", "missing/results.json"]);

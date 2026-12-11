@@ -227,17 +227,24 @@ printf 'install\n' >>conan-calls
             .lines()
             .count()
     };
-    let blocked = command(&["build", "--release", "--no-provision"]);
-    assert!(!blocked.status.success(), "{}", text(&blocked));
-    let diagnostics = text(&blocked);
-    assert!(
-        diagnostics.contains("Provisioning is disabled by --no-provision"),
-        "{diagnostics}"
-    );
-    assert!(
-        diagnostics.contains("easypp deps install --release"),
-        "{diagnostics}"
-    );
+    let prefix = p.dir.join("install-prefix");
+    for action in ["build", "run", "test", "debug", "install"] {
+        let mut args = vec![action, "--release", "--no-provision"];
+        if action == "install" {
+            args.extend(["--prefix", prefix.to_str().unwrap()]);
+        }
+        let blocked = command(&args);
+        assert!(!blocked.status.success(), "{action}: {}", text(&blocked));
+        let diagnostics = text(&blocked);
+        assert!(
+            diagnostics.contains("Provisioning is disabled by --no-provision"),
+            "{action}: {diagnostics}"
+        );
+        assert!(
+            diagnostics.contains("easypp deps install --release"),
+            "{action}: {diagnostics}"
+        );
+    }
     let explicit = command(&["deps", "install", "--no-provision", "--release"]);
     assert!(!explicit.status.success(), "{}", text(&explicit));
     assert!(text(&explicit).contains("cannot be used with --no-provision"));
