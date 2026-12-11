@@ -83,8 +83,7 @@ in a fresh allocation using the recorded module list, the same
 
 ### Classroom pilot
 
-For a classroom pilot, give students the packaged binary and
-[getting-started guide](getting-started.md). Check whether they can build and
-run a project, diagnose a missing dependency, and share test feedback.
-Have the instructor reproduce a submission's test run from a separate
-checkout using the recorded environment.
+Use the [classroom pilot handout](classroom-pilot.md) to check whether students
+can build and run a project, diagnose a missing dependency, and share test
+feedback. The instructor exercise checks that a submission can be graded
+from a separate checkout with the recorded environment.
