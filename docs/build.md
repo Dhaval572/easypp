@@ -99,6 +99,20 @@ with `easypp export-cmake`.
   `-Wl,--as-needed`, so an unnecessary guess is dropped by the linker.
   `easypp info` shows what was picked.
 
+  If several installed pkg-config packages provide a header, set
+  `EASYPP_HEADER_PROVIDERS` to a JSON object mapping the header spelling to
+  the exact package name. For example, on a machine that has both the GTK 3
+  and GTK 4 development packages:
+
+  ```sh
+  EASYPP_HEADER_PROVIDERS='{"gtk/gtk.h":"gtk+-3.0"}' easypp build
+  ```
+
+  The selected package must expose the header through its compiler include
+  flags. Easypp reports an error if a used pin names a missing package or
+  header. Use the same variable with `easypp doctor --explain` to see the
+  choice and with `--frozen` to reproduce a recorded build.
+
 ### Toolchain and development commands
 
 - **Compilers**: `.c` files use the C17 profile. C++ files use C++23, and executables containing C++ link

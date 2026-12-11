@@ -82,7 +82,10 @@ pub fn clang_cpp() -> bool {
     *CLANG
 }
 
+pub const HEADER_PROVIDERS: &str = "EASYPP_HEADER_PROVIDERS";
+
 pub const ENVIRONMENT_VARIABLES: &[&str] = &[
+    HEADER_PROVIDERS,
     "LOADEDMODULES",
     "MODULEPATH",
     "CPATH",

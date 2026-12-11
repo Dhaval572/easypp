@@ -85,6 +85,96 @@ fn doctor_explains_installed_header_providers_and_alternatives() {
 }
 
 #[test]
+fn pins_an_exact_header_provider_across_cached_builds() {
+    if !have("pkg-config") {
+        return;
+    }
+    let project = Project::temporary("pinned-provider");
+    project
+        .write(
+            "src/bin/check.cpp",
+            "#include <choicefixture.h>\n#include <aaa_otherfixture.h>\n#include <cstdio>\nextern \"C\" int library_provider();\nint main() { if (library_provider() != PROVIDER) return 1; std::printf(\"provider %d\\n\", PROVIDER); }\n",
+        )
+        .write("sdk/choice-1.0/choicefixture.h", "#define PROVIDER 1\n")
+        .write("sdk/choice-2.0/choicefixture.h", "#define PROVIDER 2\n")
+        .write("sdk/choice-2.0/aaa_otherfixture.h", "");
+    for (name, version) in [("z-choice", 1), ("a-choice", 2)] {
+        let directory = format!("sdk/choice-{version}.0");
+        project.write(
+            &format!("{directory}/choice.c"),
+            &format!("int library_provider(void) {{ return {version}; }}\n"),
+        );
+        let library = Command::new(easypp_core::toolchain::host(easypp_core::source::Lang::C))
+            .current_dir(project.dir.join(&directory))
+            .args(["-shared", "-fPIC", "choice.c", "-o", "libchoicefixture.so"])
+            .output()
+            .unwrap();
+        assert!(library.status.success(), "{}", text(&library));
+        project.write(
+            &format!("pc/{name}.pc"),
+            &format!("Name: {name}\nDescription: Provider fixture\nVersion: {version}\nroot=${{pcfiledir}}/../{directory}\nCflags: -I${{root}}\nLibs: -L${{root}} -Wl,-rpath,${{root}} -lchoicefixture\n"),
+        );
+    }
+    let invoke = |args: &[&str], pin: &str| {
+        Command::new(easypp())
+            .current_dir(&project.dir)
+            .env("PKG_CONFIG_LIBDIR", project.dir.join("pc"))
+            .env_remove("PKG_CONFIG_PATH")
+            .env("EASYPP_HEADER_PROVIDERS", pin)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = ["run", "--release"];
+    let pin = r#"{"choicefixture.h":"z-choice"}"#;
+    for (selection, expected) in [("", "provider 2"), (pin, "provider 1"), ("", "provider 2")] {
+        let output = invoke(&run, selection);
+        assert!(output.status.success(), "{}", text(&output));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+    }
+    let explanation = invoke(&["doctor", "--explain"], pin);
+    let diagnostics = text(&explanation);
+    assert!(explanation.status.success(), "{diagnostics}");
+    assert!(
+        diagnostics.contains("provider pinned by EASYPP_HEADER_PROVIDERS"),
+        "{diagnostics}"
+    );
+    assert!(diagnostics.contains("Provider z-choice"), "{diagnostics}");
+    assert!(
+        diagnostics.contains("/sdk/choice-1.0/choicefixture.h"),
+        "{diagnostics}"
+    );
+    let output = invoke(&["build", "--release", "--report"], pin);
+    assert!(output.status.success(), "{}", text(&output));
+    let frozen = [
+        "build",
+        "--release",
+        "--frozen",
+        "build/release/build-report.json",
+    ];
+    let output = invoke(&frozen, pin);
+    assert!(output.status.success(), "{}", text(&output));
+    let output = invoke(&frozen, "");
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(!text(&output).contains("Compiling"), "{}", text(&output));
+
+    for (pin, message) in [
+        (r#"{"choicefixture.h":"z_choice"}"#, "is unavailable"),
+        (
+            r#"{"aaa_otherfixture.h":"z-choice"}"#,
+            "does not expose that header",
+        ),
+        ("not JSON", "must be a JSON object"),
+    ] {
+        let output = invoke(&run, pin);
+        let diagnostics = text(&output);
+        assert!(!output.status.success(), "{diagnostics}");
+        assert!(diagnostics.contains(message), "{diagnostics}");
+        assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
+    }
+}
+
+#[test]
 fn doctor_reports_missing_cuda_and_conan_without_installing_or_building() {
     let project = Project::new("doctor-missing");
     project.write("src/bin/kernel.cu", "int main() { return 0; }\n");

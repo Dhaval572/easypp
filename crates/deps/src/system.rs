@@ -28,11 +28,72 @@ use easypp_core::{
 };
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
+
+static HEADER_PROVIDERS: LazyLock<Result<BTreeMap<String, String>, String>> = LazyLock::new(|| {
+    let variable = toolchain::HEADER_PROVIDERS;
+    let Some(value) = std::env::var_os(variable).filter(|value| !value.is_empty()) else {
+        return Ok(BTreeMap::new());
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| format!("{variable} must be UTF-8"))?;
+    let pins: BTreeMap<String, String> = serde_json::from_str(value).map_err(|error| {
+        format!("{variable} must be a JSON object mapping headers to pkg-config names: {error}")
+    })?;
+    for (header, package) in &pins {
+        if header.is_empty()
+            || header.contains(['<', '>', '"', '\\', '\n', '\r', '\0'])
+            || !Path::new(header)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(format!("{variable} has an invalid header name {header:?}"));
+        }
+        if package.is_empty()
+            || package.starts_with('-')
+            || !package
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'_' | b'+' | b'-'))
+        {
+            return Err(format!(
+                "{variable} has an invalid pkg-config name {package:?}"
+            ));
+        }
+    }
+    Ok(pins)
+});
+
+pub fn validate_header_providers() -> Result<(), String> {
+    HEADER_PROVIDERS.as_ref().map(|_| ()).map_err(Clone::clone)
+}
+
+fn pinned_provider(header: &str) -> Option<&'static str> {
+    HEADER_PROVIDERS
+        .as_ref()
+        .ok()?
+        .get(header)
+        .map(String::as_str)
+}
+
+fn pinned_first<'a>(
+    deps: impl Iterator<Item = &'a SysDep> + Clone,
+) -> impl Iterator<Item = &'a SysDep> {
+    let is_pinned = |dep: &&SysDep| match dep {
+        SysDep::Pkg(name) => HEADER_PROVIDERS
+            .as_ref()
+            .is_ok_and(|pins| pins.values().any(|pin| pin == name)),
+        _ => false,
+    };
+    deps.clone()
+        .filter(is_pinned)
+        .chain(deps.filter(move |dep| !is_pinned(dep)))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SysDep {
@@ -179,6 +240,9 @@ impl System {
 
     /// Check whether the current compiler and dependency resolver can use a header.
     pub fn has_header(&self, include: &str) -> bool {
+        if pinned_provider(include).is_some() && self.check_header_provider(include).is_err() {
+            return false;
+        }
         let compiler_header = self
             .snapshot
             .include_dirs
@@ -210,6 +274,8 @@ impl System {
         scratch: &Path,
         diagnose: bool,
     ) -> Result<(), Vec<String>> {
+        self.check_header_provider(include)
+            .map_err(|error| vec![error])?;
         if include.contains(['\n', '\r', '>', '\0']) {
             return Err(vec!["invalid header name".into()]);
         }
@@ -277,10 +343,15 @@ impl System {
         };
         let mut matches: Vec<_> = self.header_matches(include).collect();
         matches.sort_by(compare_header_matches);
-        let provider_header = matches
-            .iter()
-            .find(|(package, _)| Some(package.name.as_str()) == selected)
-            .map(|(_, directory)| directory.join(include));
+        let provider_header = pinned_provider(include)
+            .filter(|_| selected.is_some())
+            .and_then(|name| self.pinned_header(include, name))
+            .or_else(|| {
+                matches
+                    .iter()
+                    .find(|(package, _)| Some(package.name.as_str()) == selected)
+                    .map(|(_, directory)| directory.join(include))
+            });
         let mut seen = BTreeSet::new();
         let other_packages = matches
             .into_iter()
@@ -324,6 +395,14 @@ impl System {
     }
 
     fn lookup(&self, include: &str) -> (Option<SysDep>, &'static str) {
+        if let Some(name) = pinned_provider(include) {
+            return (
+                self.by_exact_name
+                    .contains_key(name)
+                    .then(|| SysDep::Pkg(name.into())),
+                "provider pinned by EASYPP_HEADER_PROVIDERS",
+            );
+        }
         if include == "mpi.h"
             && let Some(dep) = easypp_core::source::MPI_PACKAGES
                 .iter()
@@ -483,7 +562,7 @@ impl System {
     /// system headers do not trip `-Werror`.
     pub fn compile_flags(&self, deps: &BTreeSet<SysDep>) -> Vec<String> {
         let mut out = Vec::new();
-        for dep in deps {
+        for dep in pinned_first(deps.iter()) {
             match dep {
                 SysDep::Pkg(name) => {
                     for flag in self.flags_for(name).0 {
@@ -504,6 +583,32 @@ impl System {
         out
     }
 
+    fn pinned_header(&self, include: &str, name: &str) -> Option<PathBuf> {
+        self.flags_for(name)
+            .0
+            .iter()
+            .filter_map(|flag| flag.strip_prefix("-I"))
+            .map(|dir| Path::new(dir).join(include))
+            .find(|path| path.is_file())
+    }
+
+    pub fn check_header_provider(&self, include: &str) -> Result<(), String> {
+        let Some(name) = pinned_provider(include) else {
+            return Ok(());
+        };
+        if !self.by_exact_name.contains_key(name) {
+            return Err(format!(
+                "pkg-config package {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS is unavailable"
+            ));
+        }
+        if self.pinned_header(include, name).is_none() {
+            return Err(format!(
+                "pkg-config package {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS does not expose that header through its include flags"
+            ));
+        }
+        Ok(())
+    }
+
     /// Linker flags, in the order given (dependents before dependencies).
     pub fn link_flags(&self, deps: &[SysDep]) -> Vec<String> {
         if deps.is_empty() {
@@ -513,7 +618,9 @@ impl System {
         if cfg!(target_os = "linux") {
             all.push("-Wl,--as-needed".into());
         }
-        for dep in deps {
+        // Search the pinned package's library paths first, including when a
+        // different package exposes a library with the same basename.
+        for dep in pinned_first(deps.iter()) {
             match dep {
                 SysDep::Pkg(name) => {
                     let flags = self.flags_for(name).1;

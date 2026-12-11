@@ -186,6 +186,7 @@ fn run_action(
 
     // Everything below works from the project root, with paths relative to it.
     let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
+    easypp_deps::system::validate_header_providers()?;
     if let Actions::Doctor { explain } = action {
         return Ok(if doctor::run(&invoked_from, &opts, explain)? {
             ExitCode::SUCCESS
