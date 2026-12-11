@@ -10,7 +10,8 @@ project, compiles and runs it, and runs its tests. Both jobs stage static and
 shared libraries and compile a separate client against each staged package.
 Both jobs also run the classroom grading workflow from separate checkouts and
 check the feedback for a passing submission, a failing submission, and
-changed instructor tests.
+changed instructor tests. They also verify that a missing Conan dependency
+produces an installation hint when provisioning is disabled.
 The Arch job also starts with an empty Conan cache and exercises the zlib,
 nlohmann/json, and GoogleTest example. The separate Linux CI suite covers the
 wider examples and tools.

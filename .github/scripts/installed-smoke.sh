@@ -54,6 +54,19 @@ case "${1-}" in
         fi
         grep -Fq 'test_files.src/tests/score_test.cpp differs' changed-test.md
         printf 'Verified passing, failing, and changed-test grading feedback\n'
+
+        cd "$workspace"
+        easypp new dependency-check
+        cd dependency-check
+        printf '[requires]\nzlib/1.3.1\n' > conanfile.txt
+        if easypp build --release --no-provision > build.log 2>&1; then
+            printf 'Expected the build to require Conan metadata\n' >&2
+            exit 1
+        fi
+        cat build.log
+        grep -Fq 'Conan metadata is missing or out of date' build.log
+        grep -Fq 'easypp deps install --release' build.log
+        test ! -e build/conan
         ;;
     staging)
         mkdir "$workspace/producer"
