@@ -1,6 +1,40 @@
 use super::support::*;
 
 #[test]
+fn qt_source_can_include_the_moc_output_of_its_header() {
+    if !have("pkg-config")
+        || !Command::new("pkg-config")
+            .args(["--exists", "Qt6Core"])
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+    let project = Project::temporary("qt-included-moc");
+    project
+        .write(
+            "src/libs/counter/counter.hpp",
+            "#pragma once\n#include <QObject>\nclass Counter : public QObject {\n    Q_OBJECT\n};\n",
+        )
+        .write(
+            "src/libs/counter/counter.cpp",
+            "#include \"counter.hpp\"\n#include \"moc_counter.cpp\"\n",
+        )
+        .write(
+            "src/bin/check.cpp",
+            "#include \"counter/counter.hpp\"\nint main() { Counter counter; return !counter.inherits(\"Counter\"); }\n",
+        );
+    let result = project.ok(&["run", "--release", "--linkage", "shared"]);
+    assert!(result.contains("Generating moc"), "{result}");
+    assert!(
+        !result
+            .lines()
+            .any(|line| line.contains("Compiling") && line.contains("moc_counter.cpp")),
+        "{result}"
+    );
+}
+
+#[test]
 #[ignore = "requires Qt 6 base development tools"]
 fn qt_designer_form_with_multiline_root_builds() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qt-tasks");

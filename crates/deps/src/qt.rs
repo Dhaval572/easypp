@@ -2,7 +2,8 @@
 //! Qt 5 is not supported: its packages are ignored when resolving headers.
 //!
 //! - A file with `Q_OBJECT`, `Q_GADGET` or `Q_NAMESPACE` goes through moc. A
-//!   header `a.hpp` gives `moc_a.cpp`, compiled into its library or program.
+//!   header `a.hpp` gives `moc_a.cpp`. If a source includes it, that source
+//!   compiles it as part of its own translation unit.
 //!   A source `a.cpp` gives `a.moc`, for the usual `#include "a.moc"` at its end.
 //! - `form.ui` gives `ui_form.h` (uic).
 //! - `res.qrc` gives `qrc_res.cpp` (rcc). Resources of a library are linked
@@ -13,7 +14,11 @@
 //! include path of that component and of everything that uses it.
 
 use crate::{codegen::Step, system::SysDep};
-use easypp_core::{layout, source::Lang, ui};
+use easypp_core::{
+    layout,
+    source::{Lang, include_target, include_tokens},
+    ui,
+};
 use quick_xml::escape::escape;
 use quick_xml::{Reader, events::Event};
 use std::collections::HashSet;
@@ -33,6 +38,7 @@ pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 pub struct QtFiles {
     /// Headers and sources containing Q_OBJECT and friends.
     pub moc: Vec<PathBuf>,
+    included_moc: HashSet<PathBuf>,
     pub ui: Vec<PathBuf>,
     pub qrc: Vec<PathBuf>,
     pub qml: Option<QmlResources>,
@@ -121,8 +127,10 @@ impl QtFiles {
         } else {
             None
         };
+        let included_moc = included_moc_headers(files, &moc)?;
         Ok(QtFiles {
             moc,
+            included_moc,
             ui: with_ext("ui").into_iter().filter(|p| is_qt_ui(p)).collect(),
             qrc,
             qml,
@@ -174,6 +182,63 @@ impl QtFiles {
         }
         parts.join("; ")
     }
+}
+
+fn included_moc_headers(files: &[PathBuf], moc: &[PathBuf]) -> Result<HashSet<PathBuf>, String> {
+    let headers: Vec<_> = moc
+        .iter()
+        .filter(|input| Lang::of(input).is_none())
+        .collect();
+    let mut included = HashSet::new();
+    if headers.is_empty() {
+        return Ok(included);
+    }
+    let mut outputs = std::collections::HashMap::new();
+    for source in files
+        .iter()
+        .filter(|path| Lang::of(path) == Some(Lang::Cpp))
+    {
+        let text = fs::read_to_string(source)
+            .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
+        for token in include_tokens(&text) {
+            let (include, _) = include_target(&token);
+            let Some(stem) = include
+                .strip_prefix("moc_")
+                .and_then(|name| name.strip_suffix(".cpp"))
+            else {
+                continue;
+            };
+            let mut candidates = headers
+                .iter()
+                .copied()
+                .filter(|header| header.file_stem().is_some_and(|name| name == stem));
+            let Some(first) = candidates.next() else {
+                continue;
+            };
+            let header = if let Some(second) = candidates.next() {
+                std::iter::once(first)
+                    .chain(std::iter::once(second))
+                    .chain(candidates)
+                    .find(|header| header.parent() == source.parent())
+                    .ok_or_else(|| {
+                        format!("{}: multiple moc headers match {include}", source.display())
+                    })?
+            } else {
+                first
+            };
+            if let Some(previous) = outputs.insert(stem.to_owned(), header)
+                && previous != header
+            {
+                return Err(format!(
+                    "{} and {} both need the generated {include}",
+                    previous.display(),
+                    header.display()
+                ));
+            }
+            included.insert(header.clone());
+        }
+    }
+    Ok(included)
 }
 
 fn qml_module(base: &Path) -> Result<Option<QmlModule>, String> {
@@ -469,14 +534,26 @@ pub fn plan(tools: &QtTools, files: &QtFiles, gen_dir: &Path, moc_flags: &[Strin
 
     let module = files.qml.as_ref().and_then(|qml| qml.module.as_ref());
     let mut metatypes = Vec::new();
-    for input in &files.moc {
+    // Reserve the exact output name named in the source before giving out
+    // unique names to standalone moc translation units.
+    let inputs = files
+        .moc
+        .iter()
+        .filter(|path| files.included_moc.contains(*path))
+        .chain(
+            files
+                .moc
+                .iter()
+                .filter(|path| !files.included_moc.contains(*path)),
+        );
+    for input in inputs {
         let is_source = Lang::of(input).is_some();
         let output = if is_source {
             gen_dir.join(format!("{}.moc", stem(input)))
         } else {
             unique(format!("moc_{}", stem(input)), ".cpp")
         };
-        if !is_source {
+        if !is_source && !files.included_moc.contains(input) {
             plan.sources.push(output.clone());
         }
         let mut step = moc_step(input, output);
@@ -660,6 +737,7 @@ mod tests {
                 "b/window.hpp".into(),
                 "a/main.cpp".into(),
             ],
+            included_moc: HashSet::new(),
             ui: vec!["a/window.ui".into()],
             qrc: vec![],
             qml: None,
