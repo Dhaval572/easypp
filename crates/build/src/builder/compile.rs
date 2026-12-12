@@ -126,7 +126,7 @@ pub(super) fn compile_header_units<'a>(
             }
         }
     }
-    run_jobs(jobs, opts, project)
+    run_jobs(jobs, opts, Some(project))
 }
 
 fn source_job(
@@ -179,7 +179,7 @@ pub(super) fn compile_units<'a>(
         let jobs = units
             .filter_map(|(src, flags)| source_job(project, opts, src, flags, None))
             .collect();
-        return run_jobs(jobs, opts, project);
+        return run_jobs(jobs, opts, Some(project));
     }
     let compiler = module_compiler_stamp(opts)?;
     let units: Vec<_> = units.collect();
@@ -236,7 +236,7 @@ pub(super) fn compile_units<'a>(
         };
         job.is_none_or(|job| runner.run(job))
     });
-    runner.finish(project, true)?;
+    runner.finish(Some(project), true)?;
     if !complete {
         return Err("could not schedule all compilation dependencies".into());
     }

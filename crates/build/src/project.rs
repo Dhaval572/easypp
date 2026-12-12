@@ -15,7 +15,10 @@ mod include_probe;
 mod includes;
 
 use self::{include_probe::IncludeProbe, includes::Resolver};
-use crate::cache::Cache;
+use crate::{
+    builder::generator_hook::{self, Generated},
+    cache::Cache,
+};
 use easypp_core::{
     layout::{
         BIN_DIR, BUILD_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR,
@@ -31,6 +34,8 @@ use easypp_deps::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+pub use crate::builder::generator_hook::SCRIPT as GENERATOR_SCRIPT;
 
 #[derive(Debug)]
 pub struct Library {
@@ -119,6 +124,7 @@ pub struct Project {
     pub system_includes: Vec<PathBuf>,
     /// The compiler's implicit header search paths, needed by standalone preprocessors.
     pub(crate) compiler_include_dirs: Vec<PathBuf>,
+    pub(crate) generated: Generated,
     /// The code generators some component or catalog needs.
     pub tools: codegen::Tools,
     pub gettext: Vec<gettext::Catalog>,
@@ -127,6 +133,21 @@ pub struct Project {
 }
 
 impl Project {
+    pub fn generator_inputs(&self) -> impl Iterator<Item = &Path> {
+        self.generated.inputs().map(PathBuf::as_path)
+    }
+
+    pub fn generated_files<'a>(
+        &'a self,
+        component: &Path,
+    ) -> impl Iterator<Item = (&'a Path, &'a Path)> {
+        let directory = self.generated.include_dir(component);
+        self.generated
+            .files(component)
+            .iter()
+            .filter_map(move |file| Some((file.strip_prefix(directory?).ok()?, file.as_path())))
+    }
+
     pub fn targets(&self) -> impl Iterator<Item = &Target> {
         self.bins.iter().chain(&self.tests)
     }
@@ -161,6 +182,24 @@ pub fn load_selected(
     opts: &Options,
     executables: ExecutableSelection,
 ) -> Result<Project, String> {
+    load_project(root, opts, executables, false)
+}
+
+/// Discovers a project after making its custom generated inputs available.
+pub fn load_for_build(
+    root: &Path,
+    opts: &Options,
+    executables: ExecutableSelection,
+) -> Result<Project, String> {
+    load_project(root, opts, executables, true)
+}
+
+fn load_project(
+    root: &Path,
+    opts: &Options,
+    executables: ExecutableSelection,
+    run_generator: bool,
+) -> Result<Project, String> {
     if let Some(target) = &opts.cross {
         target.check_sysroot()?;
     }
@@ -169,6 +208,11 @@ pub fn load_selected(
     } else if root.join("conanfile.txt").is_file() {
         return Err("This cross target does not use Conan dependencies. Install the ARM64 packages in its sysroot.".into());
     }
+    let generated = if run_generator {
+        generator_hook::generate(root, opts, &executables)?
+    } else {
+        Generated::default()
+    };
     let mut cache = if opts.cache {
         match Cache::open(&opts.cache_dir()) {
             Ok(cache) => Some(cache),
@@ -182,7 +226,7 @@ pub fn load_selected(
     } else {
         None
     };
-    let project = discover(root, opts, cache.as_mut(), None, executables)?;
+    let project = discover(root, opts, cache.as_mut(), None, executables, generated)?;
     if let Some(cuda) = &project.cuda {
         if let Some(cache) = &cache {
             cuda.restore(cache)?;
@@ -216,7 +260,14 @@ pub fn inspect_headers(
     opts: &Options,
     check: impl Fn(&System, &str, &Path),
 ) -> Result<Project, String> {
-    discover(root, opts, None, Some(&check), ExecutableSelection::ALL)
+    discover(
+        root,
+        opts,
+        None,
+        Some(&check),
+        ExecutableSelection::ALL,
+        Generated::default(),
+    )
 }
 
 type HeaderCheck<'a> = &'a dyn Fn(&System, &str, &Path);
@@ -255,6 +306,7 @@ fn discover(
     mut cache: Option<&mut Cache>,
     check_header: Option<HeaderCheck<'_>>,
     executables: ExecutableSelection,
+    generated: Generated,
 ) -> Result<Project, String> {
     // Libraries.
     let mut libs = BTreeMap::new();
@@ -268,7 +320,7 @@ fn discover(
             }
             continue;
         }
-        let files = walk(&entry);
+        let files = component_files(&entry, &generated);
         let lib = Library::new(file_name(&entry), entry, files, false);
         libs.insert(lib.name.clone(), lib);
     }
@@ -332,6 +384,7 @@ fn discover(
                             executables.name.as_deref(),
                         )
                     })
+                    .chain(generated.program_sources().cloned())
                     .map(|src| (src, None)),
             ),
         opts,
@@ -339,11 +392,13 @@ fn discover(
             let component = owner
                 .map(|name| libs[name].dir.as_path())
                 .unwrap_or_else(|| {
-                    let mut ancestors = src.ancestors();
-                    ancestors
-                        .find(|path| {
-                            path.parent().is_some_and(|parent| {
-                                parent == Path::new(BIN_DIR) || parent == Path::new(TESTS_DIR)
+                    generated
+                        .owner(src)
+                        .or_else(|| {
+                            src.ancestors().find(|path| {
+                                path.parent().is_some_and(|parent| {
+                                    parent == Path::new(BIN_DIR) || parent == Path::new(TESTS_DIR)
+                                })
                             })
                         })
                         .unwrap_or(src)
@@ -361,12 +416,15 @@ fn discover(
                         if !visited.insert(path.clone()) {
                             continue;
                         }
-                        let files = if path.is_file() {
-                            vec![path]
-                        } else {
-                            walk(&path)
-                        };
-                        let scan = resolver.scan(files, None, &empty, None, None);
+                        let files = component_files(&path, &generated);
+                        let scan = resolver.scan(
+                            files,
+                            None,
+                            &empty,
+                            None,
+                            None,
+                            generated.include_dir(&path),
+                        );
                         dependencies.extend(
                             scan.external
                                 .iter()
@@ -374,7 +432,9 @@ fn discover(
                         );
                         pending.extend(scan.libs.iter().map(|name| libs[name].dir.clone()));
                     }
-                    component_compile_flags(&system, opts, &dependencies, owner)
+                    let mut flags = component_compile_flags(&system, opts, &dependencies, owner);
+                    flags.extend(generated.include_flag(component));
+                    flags
                 });
             crate::builder::source_flags(opts, src, &system_includes, flags)
         },
@@ -385,7 +445,7 @@ fn discover(
             let files = if lib.third_party {
                 thirdparty_files(&lib.dir)
             } else {
-                walk(&lib.dir)
+                component_files(&lib.dir, &generated)
             };
             let scan = resolver.scan(
                 files.clone(),
@@ -393,6 +453,7 @@ fn discover(
                 &modules,
                 check_header.map(|check| (&system, check)),
                 Some(&lib.sources),
+                generated.include_dir(&lib.dir),
             );
             (lib.name.clone(), files, scan)
         })
@@ -434,7 +495,8 @@ fn discover(
             for dep in &closure {
                 used.extend(libs[dep].system.iter().cloned());
             }
-            let flags = component_compile_flags(&system, opts, &used, Some(&lib.name));
+            let mut flags = component_compile_flags(&system, opts, &used, Some(&lib.name));
+            flags.extend(generated.include_flag(&lib.dir));
             (lib.name.clone(), flags, closure)
         })
         .collect();
@@ -451,6 +513,7 @@ fn discover(
         modules: &modules,
         includes: &includes,
         check_header,
+        generated: &generated,
     };
     let (mut bins, mut tests) = discover_targets(&ctx, &executables)?;
 
@@ -559,6 +622,7 @@ fn discover(
         tests,
         system_includes,
         compiler_include_dirs: system.snapshot().include_dirs.clone(),
+        generated,
         tools,
         gettext,
         modules,
@@ -574,6 +638,7 @@ struct Context<'a> {
     modules: &'a crate::modules::Modules,
     includes: &'a IncludeProbe<'a>,
     check_header: Option<HeaderCheck<'a>>,
+    generated: &'a Generated,
 }
 
 struct TargetLayout {
@@ -583,7 +648,21 @@ struct TargetLayout {
     sources: Vec<PathBuf>,
 }
 
-fn target_layouts(dir: &Path, selected: Option<&str>) -> Result<Vec<TargetLayout>, String> {
+fn component_files(entry: &Path, generated: &Generated) -> Vec<PathBuf> {
+    let mut files = if entry.is_dir() {
+        walk(entry)
+    } else {
+        vec![entry.to_path_buf()]
+    };
+    files.extend_from_slice(generated.files(entry));
+    files
+}
+
+fn target_layouts(
+    dir: &Path,
+    selected: Option<&str>,
+    generated: &Generated,
+) -> Result<Vec<TargetLayout>, String> {
     let mut targets = Vec::new();
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
 
@@ -594,11 +673,7 @@ fn target_layouts(dir: &Path, selected: Option<&str>) -> Result<Vec<TargetLayout
         if selected.is_some_and(|selected| selected != name) {
             continue;
         }
-        let files = if entry.is_dir() {
-            walk(&entry)
-        } else {
-            vec![entry.clone()]
-        };
+        let files = component_files(&entry, generated);
         let sources: Vec<PathBuf> = files
             .iter()
             .filter(|f| Lang::of(f).is_some())
@@ -633,10 +708,12 @@ fn target_layouts(dir: &Path, selected: Option<&str>) -> Result<Vec<TargetLayout
 }
 
 pub fn test_names(root: &Path) -> Result<Vec<String>, String> {
-    Ok(target_layouts(&root.join(TESTS_DIR), None)?
-        .into_iter()
-        .map(|target| target.name)
-        .collect())
+    Ok(
+        target_layouts(&root.join(TESTS_DIR), None, &Generated::default())?
+            .into_iter()
+            .map(|target| target.name)
+            .collect(),
+    )
 }
 
 fn discover_targets(
@@ -649,13 +726,18 @@ fn discover_targets(
         (executables.tests, Kind::Test, TESTS_DIR),
     ] {
         if enabled {
-            for layout in target_layouts(Path::new(directory), executables.name.as_deref())? {
+            for layout in target_layouts(
+                Path::new(directory),
+                executables.name.as_deref(),
+                ctx.generated,
+            )? {
                 let scan = ctx.resolver.scan(
                     layout.files.clone(),
                     None,
                     ctx.modules,
                     ctx.check_header.map(|check| (ctx.system, check)),
                     Some(&layout.sources),
+                    ctx.generated.include_dir(&layout.entry),
                 );
                 scans.push((kind, layout, scan));
             }
@@ -710,7 +792,8 @@ fn discover_targets(
                 system.push(dep);
             }
         }
-        let cflags = ctx.system.compile_flags(&system.iter().cloned().collect());
+        let mut cflags = ctx.system.compile_flags(&system.iter().cloned().collect());
+        cflags.extend(ctx.generated.include_flag(&entry));
         let link_flags = ctx.system.link_flags(&system);
 
         let targets = match kind {

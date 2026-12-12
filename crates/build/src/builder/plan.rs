@@ -78,6 +78,7 @@ fn component(
     cflags.extend(inputs.include_flags(&gen_dir));
     // Headers of used libraries may include their generated headers.
     for lib in closure {
+        cflags.extend(project.generated.include_flag(&project.libs[lib].dir));
         cflags.extend(
             project.libs[lib]
                 .codegen
@@ -244,7 +245,7 @@ impl<'a> BuildPlan<'a> {
                 component
                     .sources
                     .iter()
-                    .filter(|src| src.starts_with("src"))
+                    .filter(|src| src.starts_with("src") || project.generated.owner(src).is_some())
                     .map(|src| {
                         let obj = object_path(opts, src);
                         serde_json::json!({
@@ -376,7 +377,7 @@ fn run_generated<'a>(
             track_auxiliary: s.track_auxiliary,
         })
         .collect();
-    run_jobs(jobs, opts, project)
+    run_jobs(jobs, opts, Some(project))
 }
 
 fn depfile_stale(path: &Path, output: &Path) -> bool {

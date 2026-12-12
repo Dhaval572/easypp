@@ -193,6 +193,11 @@ impl Inputs {
             "Qt translations need Qt 6 Core development files (Qt6Core via pkg-config)",
         )?;
         package(
+            !self.qt.qrc.is_empty(),
+            "Qt6Core",
+            "Qt resource manifests need Qt 6 Core development files (Qt6Core via pkg-config)",
+        )?;
+        package(
             self.uses_shaders(),
             "Qt6Core",
             "Qt shader resources need Qt 6 Core development files (Qt6Core via pkg-config)",

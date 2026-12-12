@@ -11,7 +11,12 @@
 //! needs no platform-specific API and is cheap for projects this size.
 
 use easypp_build::{builder, project};
-use easypp_core::{layout::walk_all, options::Options, ui};
+use easypp_core::{
+    layout::{ExecutableSelection, walk_all},
+    options::Options,
+    ui,
+};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -26,12 +31,18 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
         &format!("{}/src (Ctrl+C to stop)", root.display()),
     );
     let mut last: Option<Listing> = None;
+    let mut inputs = BTreeSet::from([PathBuf::from(project::GENERATOR_SCRIPT)]);
     loop {
-        let now = listing(Path::new("src"));
+        let mut now = listing(Path::new("src"));
+        for path in &inputs {
+            if let Ok(meta) = path.metadata() {
+                now.push((path.clone(), meta.modified().ok(), meta.len()));
+            }
+        }
         if last.as_ref() != Some(&now) {
             match opts.lock_project(root) {
                 Ok(()) => {
-                    regenerate(root, opts, last.is_none());
+                    regenerate(root, opts, last.is_none(), &mut inputs);
                     opts.release_project();
                 }
                 Err(e) => ui::error(&e),
@@ -42,13 +53,16 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
     }
 }
 
-fn regenerate(root: &Path, opts: &Options, first: bool) {
+fn regenerate(root: &Path, opts: &Options, first: bool, inputs: &mut BTreeSet<PathBuf>) {
     // A broken state (say, a library cycle being edited) is reported, and the
     // watch goes on; the next save will try again.
-    let project = match project::load(root, opts) {
+    let project = match project::load_for_build(root, opts, ExecutableSelection::ALL) {
         Ok(project) => project,
         Err(e) => return ui::error(&e),
     };
+    inputs.clear();
+    inputs.insert(PathBuf::from(project::GENERATOR_SCRIPT));
+    inputs.extend(project.generator_inputs().map(Path::to_path_buf));
     // Generated files go to build/, outside src/, so this cannot retrigger us.
     let plan = builder::BuildPlan::new(&project, opts);
     if let Err(e) = plan.generate() {

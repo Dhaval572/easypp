@@ -417,7 +417,16 @@ fn run_action(
     if write_report || expected.is_some() {
         opts.cache = false;
     }
-    let project = project::load_selected(&root, &opts, executables).map_err(|error| {
+    let loader = match action {
+        Actions::Build { .. }
+        | Actions::Run(_)
+        | Actions::Test(_)
+        | Actions::Debug(_)
+        | Actions::Install { .. }
+        | Actions::Lint => project::load_for_build,
+        _ => project::load_selected,
+    };
+    let project = loader(&root, &opts, executables).map_err(|error| {
         if expected.is_some() {
             format!("frozen build: {error}")
         } else {
@@ -464,6 +473,12 @@ fn run_action(
         }
         Actions::Debug(args) => debug_bin(&project, &mut opts, &args, &invoked_from),
         Actions::ExportCmake { force } => {
+            if Path::new(project::GENERATOR_SCRIPT).exists() {
+                return Err(format!(
+                    "CMake export cannot represent the generator in {}",
+                    project::GENERATOR_SCRIPT
+                ));
+            }
             export::write(&project, force, opts.shared)?;
             ui::status("Wrote", "CMakeLists.txt");
             eprintln!(

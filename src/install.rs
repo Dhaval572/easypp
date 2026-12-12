@@ -262,6 +262,18 @@ fn library_headers(
             }
             Ok(())
         })?;
+        for (relative, path) in project.generated_files(&library.dir) {
+            if is_installable_header(path) {
+                let destination = Path::new("include").join(&library.name).join(relative);
+                if files.contains_key(&destination) {
+                    return Err(format!(
+                        "multiple headers would install to {}",
+                        destination.display()
+                    ));
+                }
+                files.insert(destination, path.to_path_buf());
+            }
+        }
     }
     Ok(())
 }

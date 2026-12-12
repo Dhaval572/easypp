@@ -45,7 +45,13 @@ impl Resolver {
     /// Finds the header the same way the compiler will: next to the including
     /// file, then under src/libs (so `"mylib/header.hpp"`), then in
     /// src/thirdparty. Anything else is left to the system.
-    fn resolve(&self, from: &Path, include: &str, search_here: bool) -> Option<PathBuf> {
+    fn resolve(
+        &self,
+        from: &Path,
+        include: &str,
+        search_here: bool,
+        generated: Option<&Path>,
+    ) -> Option<PathBuf> {
         let here = search_here
             .then(|| from.parent())
             .flatten()
@@ -53,6 +59,7 @@ impl Resolver {
         let candidates = here
             .into_iter()
             .chain(std::iter::once(self.libs_root.join(include)))
+            .chain(generated.map(|dir| dir.join(include)))
             .chain(self.thirdparty.iter().map(|dir| dir.join(include)));
         for candidate in candidates {
             if candidate.is_file() {
@@ -78,7 +85,7 @@ impl Resolver {
                     continue;
                 }
                 let (include, search_here) = include_target(&token);
-                if let Some(next) = self.resolve(&header, include, search_here)
+                if let Some(next) = self.resolve(&header, include, search_here, None)
                     && visited.insert(next.clone())
                 {
                     headers.push(next);
@@ -137,6 +144,7 @@ impl Resolver {
         modules: &Modules,
         check_header: Option<(&System, HeaderCheck<'_>)>,
         probe_sources: Option<&[PathBuf]>,
+        generated: Option<&Path>,
     ) -> Scan {
         let mut found = BTreeSet::new();
         let mut external = BTreeSet::new();
@@ -179,7 +187,7 @@ impl Resolver {
                     macro_include = true;
                     continue;
                 }
-                let Some(header) = self.resolve(&file, include, search_here) else {
+                let Some(header) = self.resolve(&file, include, search_here, generated) else {
                     if let Some(lib) = self.library_with_file(include) {
                         ui::warn(&format!(
                             "{} includes \"{include}\", which is in library '{lib}': \
@@ -231,6 +239,7 @@ impl Resolver {
             moc,
             defines_main,
             macro_sources,
+            generated: generated.map(Path::to_path_buf),
         }
     }
 
@@ -265,4 +274,5 @@ pub(super) struct Scan {
     /// One of its own files defines main().
     pub(super) defines_main: bool,
     pub(super) macro_sources: Vec<PathBuf>,
+    pub(super) generated: Option<PathBuf>,
 }

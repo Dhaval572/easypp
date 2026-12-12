@@ -8,6 +8,7 @@
 
 mod archive;
 mod compile;
+pub(crate) mod generator_hook;
 mod jobs;
 mod plan;
 
@@ -466,6 +467,7 @@ fn link_cuda_device_code(
 fn prune(plan: &BuildPlan<'_>) -> usize {
     let (project, opts) = (plan.project, plan.opts);
     let mut expected: HashSet<PathBuf> = HashSet::new();
+    expected.extend(project.generated.written_files().cloned());
     expected.extend(
         project
             .gettext

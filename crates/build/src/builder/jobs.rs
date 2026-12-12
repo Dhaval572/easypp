@@ -23,7 +23,11 @@ pub(super) struct Job {
     pub(super) compiler: bool,
 }
 
-pub(super) fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), String> {
+pub(super) fn run_jobs(
+    jobs: Vec<Job>,
+    opts: &Options,
+    project: Option<&Project>,
+) -> Result<(), String> {
     let Some(first) = jobs.first() else {
         return Ok(());
     };
@@ -116,11 +120,11 @@ impl<'a> JobRunner<'a> {
         Ok(true)
     }
 
-    pub(super) fn finish(self, project: &Project, compiling: bool) -> Result<(), String> {
+    pub(super) fn finish(self, project: Option<&Project>, compiling: bool) -> Result<(), String> {
         if let Some(error) = self.job_error.into_inner().unwrap() {
             return Err(error);
         }
-        if compiling {
+        if compiling && let Some(project) = project {
             let diagnostics = self.failed_output.into_inner().unwrap();
             if project.cuda.is_some()
                 && let Some(hint) = crate::cuda::host_compiler_hint(&diagnostics)

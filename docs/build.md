@@ -53,6 +53,54 @@ Bison grammars. A C++ grammar named `parser.ypp` produces
 directory for Bison's supporting headers. CMake export supports the C
 grammar layout.
 
+### Project-specific generators
+
+Put a Python script at `easypp/generate.py` when the project needs a custom
+generation step. Python 3 is required for projects with this script. Build,
+run, test, install, lint, and watch can execute the hook with your user
+permissions.
+
+Easypp calls the script with two forms:
+
+```text
+generate.py plan
+generate.py generate JOB OUTPUT_DIR EASYPP
+```
+
+`plan` prints a JSON array to standard output. For example, a job that turns
+a template into a header for the program in `src/bin/demo/` declares:
+
+```json
+[
+  {
+    "name": "messages",
+    "component": "src/bin/demo",
+    "inputs": ["data/messages.txt", "easypp/messages.py"],
+    "outputs": ["messages.h"]
+  }
+]
+```
+
+Paths in `inputs` are relative to the project root. `outputs` and optional
+`generated_inputs` are relative to the component's generated directory.
+Use `generated_inputs` to depend on outputs from another job in the same
+component. Give jobs unique names and each output a single producer. Keep
+`plan` side-effect-free and print any diagnostics to standard error.
+
+The script runs from the project root. On `generate`, it writes the job's
+declared files to the absolute `OUTPUT_DIR` under the current build profile.
+The `EASYPP` argument is the absolute path to the running Easypp executable.
+A hook can use it to build a host tool in a separate Easypp project and then
+use that tool during generation.
+
+Easypp orders the jobs, runs independent jobs in parallel, and reruns jobs
+when their declarations, scripts, or inputs change or an output is missing.
+The component can include generated headers and compile generated C and C++
+sources. A generated `.qrc` goes through `rcc`, which also tracks the assets
+it references. The `info` and `doctor` commands inspect the source tree
+without running the hook. CMake export reports an error for projects with
+this hook.
+
 ### Gettext
 
 Put gettext catalogs in `po/<locale>/<domain>.po` and install the gettext

@@ -61,7 +61,10 @@ impl<'a> IncludeProbe<'a> {
                 .iter()
                 .filter_map(|header| self.system.resolve(header))
                 .collect();
-            let flags = component_compile_flags(self.system, self.opts, &dependencies, library);
+            let mut flags = component_compile_flags(self.system, self.opts, &dependencies, library);
+            if let Some(dir) = &scan.generated {
+                flags.push(format!("-I{}", dir.display()));
+            }
             for src in scan
                 .macro_sources
                 .iter()
