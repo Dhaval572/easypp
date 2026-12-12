@@ -11,6 +11,7 @@ pub(super) struct Input {
     xml: PathBuf,
     output: String,
     adaptor: Option<Adaptor>,
+    types: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -21,6 +22,8 @@ struct Adaptor {
 
 pub(super) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, String> {
     let dbus = base.join("dbus");
+    let types = dbus.join("types.h");
+    let types = files.contains(&types).then_some(types);
     let mut schemas = BTreeMap::<_, Vec<_>>::new();
     for file in files
         .iter()
@@ -117,6 +120,7 @@ pub(super) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, Str
                     xml: (*xml).clone(),
                     output: name.into(),
                     adaptor,
+                    types: types.clone(),
                 },
             );
         }
@@ -140,18 +144,18 @@ impl Input {
         let mut cmd = vec![path(tool), "-m".into()];
         let mut inputs = vec![self.xml.clone()];
         if let Some(adaptor) = &self.adaptor {
-            let from_generated = "../".repeat(dir.components().count());
-            cmd.extend([
-                "-a".into(),
-                path(&base),
-                "-l".into(),
-                adaptor.class.clone(),
-                "-i".into(),
-                format!("{from_generated}{}", adaptor.header.display()),
-            ]);
-            inputs.push(adaptor.header.clone());
+            cmd.extend(["-a".into(), path(&base), "-l".into(), adaptor.class.clone()]);
         } else {
             cmd.extend(["-p".into(), path(&base)]);
+        }
+        let from_generated = "../".repeat(dir.components().count());
+        for header in self
+            .types
+            .iter()
+            .chain(self.adaptor.iter().map(|adaptor| &adaptor.header))
+        {
+            cmd.extend(["-i".into(), format!("{from_generated}{}", header.display())]);
+            inputs.push(header.clone());
         }
         cmd.push(path(&self.xml));
         Step {

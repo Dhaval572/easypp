@@ -19,6 +19,9 @@
     `dbus/ParentClass/example.xml`, keep `parentclass.h` next to `dbus/`, and
     include `"dbus/example_adaptor.h"`. Both headers can come from the same
     XML file. easypp runs `qdbusxml2cpp` and moc and links Qt 6 D-Bus.
+    If the XML names custom C++ types, put their declarations or includes in
+    `dbus/types.h`. Every proxy and adaptor generated for the component
+    includes that header.
     `easypp export-cmake` cannot export this generation step yet.
   - **QML**: a C++ executable directory containing `.qml` files gets an
     automatic resource bundle. For example, `src/bin/app/qml/Main.qml` is

@@ -98,15 +98,20 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
 fn qt_dbus_generates_proxy_and_typed_adaptor_from_the_same_xml() {
     let project = Project::temporary("qt-dbus");
     let schema = "src/bin/echo/dbus/Receiver/echo.xml";
+    let types_header = "src/bin/echo/dbus/types.h";
+    let types = "#pragma once\n#include <QList>\n#include <QStringList>\nusing EchoText = QList<QStringList>;\n";
     let xml = r#"<node><interface name="org.example.Echo">
-    <method name="Echo"><arg type="s" name="message" direction="in"/>
-    <arg type="s" name="reply" direction="out"/></method>
+    <method name="Echo"><arg type="aas" name="message" direction="in"/>
+    <annotation name="org.qtproject.QtDBus.QtTypeName.In0" value="EchoText"/>
+    <arg type="aas" name="reply" direction="out"/>
+    <annotation name="org.qtproject.QtDBus.QtTypeName.Out0" value="EchoText"/></method>
     </interface></node>"#;
     project
         .write(schema, xml)
+        .write(types_header, types)
         .write(
             "src/bin/echo/receiver.h",
-            "#pragma once\n#include <QObject>\nclass Receiver : public QObject {\npublic:\n    QString Echo(const QString &message) { return message; }\n};\n",
+            "#pragma once\n#include <QObject>\n#include <QStringList>\nclass Receiver : public QObject {\npublic:\n    QList<QStringList> Echo(const QList<QStringList> &message) { return message; }\n};\n",
         )
         .write(
             "src/bin/echo/main.cpp",
@@ -117,7 +122,8 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     Receiver receiver;
     EchoAdaptor adaptor(&receiver);
-    return adaptor.Echo(QStringLiteral("hello")) != QStringLiteral("hello")
+    const EchoText message{{QStringLiteral("hello")}};
+    return adaptor.Echo(message) != message
         || QByteArray(org::example::Echo::staticInterfaceName()) != "org.example.Echo";
 }
 "#,
@@ -126,6 +132,11 @@ int main(int argc, char **argv) {
     let build = || project.ok(&["run", "--release", "-j4"]);
     assert_eq!(build().matches("Generating qdbusxml2cpp").count(), 2);
     assert!(!build().contains("Generating qdbusxml2cpp"));
+    project.write(
+        types_header,
+        &format!("{types}// Updated type declarations.\n"),
+    );
+    assert_eq!(build().matches("Generating qdbusxml2cpp").count(), 2);
     project.write(
         schema,
         &xml.replace("</interface>", "<signal name=\"Changed\"/></interface>"),
