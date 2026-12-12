@@ -1,6 +1,6 @@
 //! Run compiler and generator processes and collect their diagnostics.
 
-use super::{prune_outputs, record_outputs, run_command};
+use super::{prune_outputs, record_outputs, run_command, up_to_date};
 use crate::{hints, project::Project};
 use easypp_core::{generated, options::Options, parallel, ui};
 use std::collections::HashSet;
@@ -21,6 +21,18 @@ pub(super) struct Job {
     pub(super) track_auxiliary: bool,
     /// Compiler jobs get colour diagnostics.
     pub(super) compiler: bool,
+}
+
+pub(super) fn outputs_up_to_date(
+    output: &Path,
+    additional_outputs: &[PathBuf],
+    cmd: &[String],
+    inputs: &[PathBuf],
+) -> bool {
+    up_to_date(output, cmd, inputs)
+        && std::iter::once(output)
+            .chain(additional_outputs.iter().map(PathBuf::as_path))
+            .all(|path| fs::symlink_metadata(path).is_ok_and(|info| info.is_file()))
 }
 
 pub(super) fn run_jobs(
@@ -70,12 +82,14 @@ impl<'a> JobRunner<'a> {
         match self.execute(job) {
             Ok(true) => true,
             Ok(false) => false,
-            Err(error) => {
-                self.failures.fetch_add(1, Ordering::Relaxed);
-                self.job_error.lock().unwrap().get_or_insert(error);
-                false
-            }
+            Err(error) => self.fail(error),
         }
+    }
+
+    pub(super) fn fail(&self, error: String) -> bool {
+        self.failures.fetch_add(1, Ordering::Relaxed);
+        self.job_error.lock().unwrap().get_or_insert(error);
+        false
     }
 
     fn execute(&self, job: Job) -> Result<bool, String> {

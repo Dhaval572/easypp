@@ -1,13 +1,14 @@
 //! Optional project-owned generators run before ordinary source discovery.
 
 use super::{
-    jobs::{Job, run_jobs},
-    path_str, prune_outputs, up_to_date,
+    jobs::{Job, JobRunner, outputs_up_to_date},
+    path_str, prune_outputs,
 };
 use easypp_core::{
     generated,
     layout::{BIN_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR, sorted_entries},
     options::Options,
+    parallel::TaskGraph,
     process,
     source::{Lang, executable_name},
     ui,
@@ -226,93 +227,96 @@ pub(crate) fn generate(
 
     let generated = Generated::from_plans(plans.values());
     observe(&generated);
-    let batches = schedule(plans)?;
+    let names: BTreeMap<_, _> = plans
+        .keys()
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect();
+    let prerequisites: Vec<_> = plans
+        .values()
+        .map(|task| task.dependencies.iter().map(|name| names[name]).collect())
+        .collect();
+    let graph = TaskGraph::new(plans.into_values().zip(prerequisites).collect());
+    let blocked = graph.blocked();
+    if !blocked.is_empty() {
+        let names = blocked
+            .iter()
+            .map(|&index| graph.tasks()[index].task.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("{SCRIPT} has a cycle among jobs: {names}"));
+    }
+
     // Remove obsolete paths before a new output needs to use the same path
     // as a directory or vice versa.
     prune_generated(opts, selection, &generated);
     let easypp = std::env::current_exe()
         .map_err(|error| format!("cannot locate easypp for {SCRIPT}: {error}"))?;
-    for batch in batches {
-        let mut jobs = Vec::new();
-        for plan in batch {
-            let name = &plan.task.name;
-            if let Some(path) = plan.task.inputs.iter().find(|path| !path.is_file()) {
-                return Err(format!(
-                    "{SCRIPT} job '{name}' is missing input {}",
-                    path.display()
-                ));
-            }
-            let files: Vec<_> = plan.outputs().collect();
-            let state = serde_json::to_string(&plan.task).map_err(|error| error.to_string())?;
-            generated::write_if_changed(&plan.state, &state)
-                .map_err(|error| format!("cannot record job '{name}': {error}"))?;
-            let inputs: Vec<_> = [PathBuf::from(SCRIPT), plan.state.clone()]
-                .into_iter()
-                .chain(plan.task.inputs.iter().cloned())
-                .chain(
-                    plan.task
-                        .generated_inputs
-                        .iter()
-                        .map(|file| plan.directory.join(file)),
-                )
-                .collect();
-            let cmd = vec![
-                path_str(&python),
-                "-B".into(),
-                SCRIPT.into(),
-                "generate".into(),
-                name.clone(),
-                path_str(&root.join(&plan.directory)),
-                path_str(&easypp),
-            ];
-            if !up_to_date(&files[0], &cmd, &inputs)
-                || files
-                    .iter()
-                    .any(|file| !fs::symlink_metadata(file).is_ok_and(|info| info.is_file()))
-            {
-                jobs.push(Job {
-                    verb: "Generating",
-                    label: format!("{SCRIPT} ({name})"),
-                    output: files[0].clone(),
-                    additional_outputs: files[1..].to_vec(),
-                    cmd,
-                    stdout: false,
-                    track_auxiliary: false,
-                    compiler: false,
-                });
-            }
+    let runner = JobRunner::new(opts);
+    let completed = graph.run(opts.jobs, |plan| {
+        match generation_job(plan, root, &python, &easypp) {
+            Ok(Some(job)) => runner.run(job),
+            Ok(None) => true,
+            Err(error) => runner.fail(error),
         }
-        run_jobs(jobs, opts, None)?;
+    });
+    runner.finish(None, false)?;
+    if !completed {
+        return Err(format!("{SCRIPT} could not schedule all jobs"));
     }
     Ok(generated)
 }
 
-fn schedule(mut pending: BTreeMap<String, TaskPlan>) -> Result<Vec<Vec<TaskPlan>>, String> {
-    let mut batches = Vec::new();
-    while !pending.is_empty() {
-        let ready: Vec<_> = pending
-            .iter()
-            .filter(|(_, plan)| {
-                plan.dependencies
-                    .iter()
-                    .all(|dep| !pending.contains_key(dep))
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        if ready.is_empty() {
-            return Err(format!(
-                "{SCRIPT} has a cycle among jobs: {}",
-                pending.keys().cloned().collect::<Vec<_>>().join(", ")
-            ));
-        }
-        batches.push(
-            ready
-                .into_iter()
-                .map(|name| pending.remove(&name).unwrap())
-                .collect(),
-        );
+fn generation_job(
+    plan: TaskPlan,
+    root: &Path,
+    python: &Path,
+    easypp: &Path,
+) -> Result<Option<Job>, String> {
+    let name = &plan.task.name;
+    if let Some(path) = plan.task.inputs.iter().find(|path| !path.is_file()) {
+        return Err(format!(
+            "{SCRIPT} job '{name}' is missing input {}",
+            path.display()
+        ));
     }
-    Ok(batches)
+    let mut files = plan.outputs();
+    let output = files.next().expect("validated generator output");
+    let additional_outputs: Vec<_> = files.collect();
+    let state = serde_json::to_string(&plan.task).map_err(|error| error.to_string())?;
+    generated::write_if_changed(&plan.state, &state)
+        .map_err(|error| format!("cannot record job '{name}': {error}"))?;
+    let inputs: Vec<_> = [PathBuf::from(SCRIPT), plan.state.clone()]
+        .into_iter()
+        .chain(plan.task.inputs.iter().cloned())
+        .chain(
+            plan.task
+                .generated_inputs
+                .iter()
+                .map(|file| plan.directory.join(file)),
+        )
+        .collect();
+    let cmd = vec![
+        path_str(python),
+        "-B".into(),
+        SCRIPT.into(),
+        "generate".into(),
+        name.clone(),
+        path_str(&root.join(&plan.directory)),
+        path_str(easypp),
+    ];
+    Ok(
+        (!outputs_up_to_date(&output, &additional_outputs, &cmd, &inputs)).then(|| Job {
+            verb: "Generating",
+            label: format!("{SCRIPT} ({name})"),
+            output,
+            additional_outputs,
+            cmd,
+            stdout: false,
+            track_auxiliary: false,
+            compiler: false,
+        }),
+    )
 }
 
 fn prune_generated(opts: &Options, selection: &ExecutableSelection, generated: &Generated) {

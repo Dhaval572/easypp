@@ -3,8 +3,8 @@
 use super::compile::{
     base_includes, compile_command, compile_header_units, compile_units, source_flags,
 };
-use super::jobs::{Job, auxiliary_outputs, run_jobs};
-use super::{mtime, object_path, path_str, up_to_date};
+use super::jobs::{Job, auxiliary_outputs, outputs_up_to_date, run_jobs};
+use super::{mtime, object_path, path_str};
 use crate::project::{Kind, Project, Target};
 use easypp_core::{
     generated,
@@ -357,8 +357,7 @@ fn run_generated<'a>(
 ) -> Result<(), String> {
     let jobs = steps
         .filter(|s| {
-            !up_to_date(&s.output, &s.cmd, &s.inputs)
-                || s.additional_outputs.iter().any(|p| !p.is_file())
+            !outputs_up_to_date(&s.output, &s.additional_outputs, &s.cmd, &s.inputs)
                 || s.depfile
                     .as_ref()
                     .is_some_and(|path| depfile_stale(path, &s.output))

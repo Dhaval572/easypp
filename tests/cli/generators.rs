@@ -328,3 +328,42 @@ print(json.dumps([
     assert!(error.contains("cycle among jobs: first, second"), "{error}");
     assert!(!error.contains("Generating"), "{error}");
 }
+
+#[test]
+fn ready_generators_do_not_wait_for_unrelated_work() {
+    if !have("python3") {
+        return;
+    }
+    let project = Project::temporary("generator-scheduling");
+    project.write("src/bin/demo.cpp", "int main() {}\n").write(
+        "easypp/generate.py",
+        r#"import json
+from pathlib import Path
+import sys
+import time
+
+if sys.argv[1] == "plan":
+    print(json.dumps([
+        {"name": "a-independent", "component": "src/bin/demo.cpp", "outputs": ["end.txt"]},
+        {"name": "b-start", "component": "src/bin/demo.cpp", "outputs": ["start.txt"]},
+        {"name": "c-follow-up", "component": "src/bin/demo.cpp", "outputs": ["ready.txt"],
+         "generated_inputs": ["start.txt"]},
+    ]))
+else:
+    job = sys.argv[2]
+    directory = Path(sys.argv[3])
+    if job == "a-independent":
+        deadline = time.monotonic() + 5
+        while not (directory / "ready.txt").exists():
+            if time.monotonic() > deadline:
+                raise SystemExit("a ready job waited for unrelated work")
+            time.sleep(0.01)
+        (directory / "end.txt").touch()
+    elif job == "b-start":
+        (directory / "start.txt").touch()
+    else:
+        (directory / "ready.txt").touch()
+"#,
+    );
+    project.ok(&["build", "--release", "-j2"]);
+}
