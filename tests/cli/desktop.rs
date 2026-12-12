@@ -482,17 +482,26 @@ fn qt_wayland_generates_and_reuses_client_bindings() {
     let xml = r#"<protocol name="easypp_example">
     <interface name="easypp_ping" version="1">
         <request name="destroy" type="destructor"/>
+        <request name="attach"><arg name="object" type="object" interface="easypp_parent"/></request>
     </interface>
 </protocol>"#;
-    project.write(installed, xml).write(
-        "src/bin/wayland/main.cpp",
-        r#"#include <qwayland-easypp-example.h>
+    project
+        .write(
+            "share/example-wayland-protocols/nested/example-objects.xml",
+            r#"<protocol name="example_objects"><interface name="easypp_parent" version="1">
+                <request name="destroy" type="destructor"/>
+            </interface></protocol>"#,
+        )
+        .write(installed, xml)
+        .write(
+            "src/bin/wayland/main.cpp",
+            r#"#include <qwayland-easypp-example.h>
 #include <cstring>
 int main() {
     return std::strcmp(QtWayland::easypp_ping::interface()->name, "easypp_ping");
 }
 "#,
-    );
+        );
     let run = || {
         let out = Command::new(easypp())
             .args(["run", "--release", "-j4"])
@@ -506,7 +515,7 @@ int main() {
     };
 
     let first = run();
-    assert_eq!(first.matches("Generating wayland-scanner").count(), 2);
+    assert_eq!(first.matches("Generating wayland-scanner").count(), 4);
     assert_eq!(first.matches("Generating qtwaylandscanner").count(), 2);
     assert!(!run().contains("Generating"));
     project.write(local, &xml.replace("version=\"1\"", "version=\"2\""));

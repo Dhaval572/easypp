@@ -14,6 +14,14 @@ use std::process::Stdio;
 pub(crate) struct Input {
     name: String,
     xml: PathBuf,
+    qt_bindings: bool,
+}
+
+#[derive(Default)]
+struct Protocol {
+    name: String,
+    defines: BTreeSet<String>,
+    references: BTreeSet<String>,
 }
 
 pub(crate) fn discover(
@@ -37,6 +45,8 @@ pub(crate) fn discover(
     }
     let mut installed = None;
     let mut inputs = Vec::new();
+    let mut defines = BTreeSet::new();
+    let mut references = BTreeSet::new();
     for name in names {
         let header = format!("qwayland-{name}.h");
         let xml = match local.get(name.as_str()).map(Vec::as_slice) {
@@ -45,65 +55,168 @@ pub(crate) fn discover(
             None if system.has_header(&header) => continue,
             None => installed
                 .get_or_insert_with(installed_protocols)
-                .remove(&name)
+                .get(&name)
+                .cloned()
                 .ok_or_else(|| {
                     format!(
                         "<qwayland-{name}.h> needs {name}.xml. Add the protocol XML to the component or install it in a Wayland protocol package under XDG_DATA_DIRS."
                     )
                 })?,
         };
-        let declared_name = declared_name(&xml)?;
-        if declared_name != name {
+        let protocol = read_protocol(&xml)?
+            .ok_or_else(|| format!("{} is missing a Wayland protocol name", xml.display()))?;
+        if protocol.name != name {
             return Err(format!(
-                "{} declares protocol '{declared_name}', expected '{name}' for <qwayland-{name}.h>",
-                xml.display()
+                "{} declares protocol '{}', expected '{name}' for <qwayland-{name}.h>",
+                xml.display(),
+                protocol.name
             ));
         }
         includes.remove(&header);
-        inputs.push(Input { name, xml });
+        defines.extend(protocol.defines);
+        references.extend(protocol.references);
+        inputs.push(Input {
+            name,
+            xml,
+            qt_bindings: true,
+        });
+    }
+    if !references.is_subset(&defines) {
+        let installed = installed.get_or_insert_with(installed_protocols);
+        resolve_interfaces(
+            local.values().flatten().copied(),
+            installed,
+            &mut inputs,
+            defines,
+            references,
+        )?;
     }
     Ok(inputs)
 }
 
+fn resolve_interfaces<'a>(
+    local: impl Iterator<Item = &'a PathBuf>,
+    installed: &'a BTreeMap<String, PathBuf>,
+    inputs: &mut Vec<Input>,
+    mut defines: BTreeSet<String>,
+    mut references: BTreeSet<String>,
+) -> Result<(), String> {
+    // libwayland-client already provides the core protocol's interface descriptors.
+    if let Some(core) = installed.get("wayland")
+        && let Some(protocol) = read_protocol(core)?
+    {
+        defines.extend(protocol.defines);
+    }
+    if references.is_subset(&defines) {
+        return Ok(());
+    }
+
+    let protocols: Vec<_> = local
+        .chain(installed.values())
+        .filter_map(|path| {
+            let protocol = read_protocol(path).ok().flatten()?;
+            Some((path, protocol))
+        })
+        .collect();
+    let mut providers = BTreeMap::new();
+    for (path, protocol) in &protocols {
+        for interface in &protocol.defines {
+            // Project XML precedes XML provided by the system.
+            providers.entry(interface).or_insert((*path, protocol));
+        }
+    }
+
+    while let Some(interface) = references.difference(&defines).next() {
+        let (path, protocol) = providers.get(interface).ok_or_else(|| {
+            format!("Wayland interface '{interface}' is referenced but no protocol XML defines it")
+        })?;
+        if inputs.iter().any(|input| input.name == protocol.name) {
+            return Err(format!(
+                "multiple XML files declare Wayland protocol '{}'",
+                protocol.name
+            ));
+        }
+        defines.extend(protocol.defines.iter().cloned());
+        references.extend(protocol.references.iter().cloned());
+        inputs.push(Input {
+            name: protocol.name.clone(),
+            xml: (*path).clone(),
+            qt_bindings: false,
+        });
+    }
+    Ok(())
+}
+
 fn protocol_name(header: &str) -> Option<&str> {
     let name = header.strip_prefix("qwayland-")?.strip_suffix(".h")?;
-    (!name.is_empty()
+    valid_protocol_name(name).then_some(name)
+}
+
+fn valid_protocol_name(name: &str) -> bool {
+    !name.is_empty()
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
-    .then_some(name)
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 fn is_xml(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "xml")
 }
 
-fn declared_name(file: &Path) -> Result<String, String> {
+fn read_protocol(file: &Path) -> Result<Option<Protocol>, String> {
     let mut reader =
         Reader::from_file(file).map_err(|error| format!("{}: {error}", file.display()))?;
     let mut buf = Vec::new();
+    let mut protocol = Protocol::default();
     loop {
-        match reader
+        let event = reader
             .read_event_into(&mut buf)
-            .map_err(|error| format!("{}: {error}", file.display()))?
-        {
-            Event::Start(root) if root.name().as_ref() == "protocol" => {
-                if let Ok(Some(name)) = root.try_get_attribute("name") {
-                    return name
-                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                        .map(|name| name.replace('_', "-"))
-                        .map_err(|error| format!("{}: {error}", file.display()));
+            .map_err(|error| format!("{}: {error}", file.display()))?;
+        match event {
+            Event::Start(node) | Event::Empty(node) => {
+                let attribute = |key| -> Result<Option<String>, String> {
+                    let value = node
+                        .try_get_attribute(key)
+                        .map_err(|error| format!("{}: {error}", file.display()))?;
+                    value
+                        .map(|attr| {
+                            attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                .map(|value| value.into_owned())
+                        })
+                        .transpose()
+                        .map_err(|error| format!("{}: {error}", file.display()))
+                };
+                let tag = node.name();
+                if protocol.name.is_empty() {
+                    if tag.as_ref() != "protocol" {
+                        return Ok(None);
+                    }
+                    let Some(name) = attribute("name")? else {
+                        return Ok(None);
+                    };
+                    protocol.name = name.replace('_', "-");
+                    if !valid_protocol_name(&protocol.name) {
+                        return Err(format!(
+                            "{} has an invalid Wayland protocol name",
+                            file.display()
+                        ));
+                    }
+                } else if tag.as_ref() == "interface"
+                    && let Some(name) = attribute("name")?
+                {
+                    protocol.defines.insert(name);
+                } else if tag.as_ref() == "arg"
+                    && let Some(interface) = attribute("interface")?
+                {
+                    protocol.references.insert(interface);
                 }
-                break;
             }
-            Event::Start(_) | Event::Empty(_) | Event::Eof => break,
-            _ => buf.clear(),
+            Event::Eof => break,
+            _ => {}
         }
+        buf.clear();
     }
-    Err(format!(
-        "{} is missing a Wayland protocol name",
-        file.display()
-    ))
+    Ok((!protocol.name.is_empty()).then_some(protocol))
 }
 
 fn installed_protocols() -> BTreeMap<String, PathBuf> {
@@ -153,7 +266,12 @@ fn installed_protocols() -> BTreeMap<String, PathBuf> {
 
 pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], ctx: &Context) {
     let gen_dir = ctx.gen_dir;
-    for Input { name, xml } in inputs {
+    for Input {
+        name,
+        xml,
+        qt_bindings,
+    } in inputs
+    {
         let scanner = ctx.tools.path(Tool::WaylandScanner);
         let header = gen_dir.join(format!("wayland-{name}-client-protocol.h"));
         let code = gen_dir
@@ -171,19 +289,26 @@ pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], ctx: &Context) {
                     .arg(&output),
             );
         }
-        let qt_scanner = ctx.tools.path(Tool::QtWaylandScanner);
+        if !qt_bindings {
+            continue;
+        }
         for (mode, extension, role) in [
             ("client-header", "h", Role::Other),
             ("client-code", "cpp", Role::Source),
         ] {
             let output = gen_dir.join(format!("qwayland-{name}.{extension}"));
             plan.push(
-                Step::new("qtwaylandscanner", qt_scanner, xml, output)
-                    .role(role)
-                    .arg(mode)
-                    .arg(xml)
-                    .arg("--header-path=")
-                    .capture_stdout(),
+                Step::new(
+                    "qtwaylandscanner",
+                    ctx.tools.path(Tool::QtWaylandScanner),
+                    xml,
+                    output,
+                )
+                .role(role)
+                .arg(mode)
+                .arg(xml)
+                .arg("--header-path=")
+                .capture_stdout(),
             );
         }
     }
