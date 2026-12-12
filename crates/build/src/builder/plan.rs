@@ -3,7 +3,7 @@
 use super::compile::{
     base_includes, compile_command, compile_header_units, compile_units, source_flags,
 };
-use super::jobs::{Job, run_jobs};
+use super::jobs::{Job, auxiliary_outputs, run_jobs};
 use super::{object_path, path_str, up_to_date};
 use crate::project::{Kind, Project, Target};
 use easypp_core::{
@@ -92,9 +92,11 @@ fn component(
     } = inputs;
     let mut cflags = system_cflags.to_vec();
     let grammar_dir = gen_dir(opts, key).join("grammar");
-    if !grammars.is_empty() {
-        cflags.push(format!("-I{}", grammar_dir.display()));
-    }
+    cflags.extend(
+        grammar::include_dirs(grammars, &grammar_dir)
+            .iter()
+            .map(|directory| format!("-I{}", directory.display())),
+    );
     if !qt_files.is_empty() || !gresource.is_empty() {
         cflags.push(format!("-I{}", gen_dir(opts, key).display()));
     }
@@ -116,12 +118,14 @@ fn component(
     }
     // Headers of used libraries may include their ui_*.h.
     for lib in closure {
-        if !project.libs[lib].grammar.is_empty() {
-            cflags.push(format!(
-                "-I{}",
-                gen_dir(opts, &lib_key(lib)).join("grammar").display()
-            ));
-        }
+        cflags.extend(
+            grammar::include_dirs(
+                &project.libs[lib].grammar,
+                &gen_dir(opts, &lib_key(lib)).join("grammar"),
+            )
+            .iter()
+            .map(|directory| format!("-I{}", directory.display())),
+        );
         if !project.libs[lib].qt.is_empty() || !project.libs[lib].gresource.is_empty() {
             cflags.push(format!("-I{}", gen_dir(opts, &lib_key(lib)).display()));
         }
@@ -348,6 +352,7 @@ pub(super) fn run_codegen(
         let predefines = CodegenStep {
             tool: "moc predefines",
             stdout: false,
+            track_auxiliary: false,
             input: PathBuf::from(&cmd[0]),
             inputs: vec![],
             output,
@@ -388,6 +393,9 @@ fn run_generated<'a>(
         .filter(|s| {
             !up_to_date(&s.output, &s.cmd, &s.inputs)
                 || s.additional_outputs.iter().any(|p| !p.is_file())
+                || (s.track_auxiliary
+                    && auxiliary_outputs(&s.output)
+                        .is_none_or(|paths| paths.iter().any(|path| !path.is_file())))
         })
         .map(|s| Job {
             verb: "Generating",
@@ -397,6 +405,7 @@ fn run_generated<'a>(
             cmd: s.cmd.clone(),
             compiler: false,
             stdout: s.stdout,
+            track_auxiliary: s.track_auxiliary,
         })
         .collect();
     run_jobs(jobs, opts, project)

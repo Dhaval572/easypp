@@ -1,10 +1,12 @@
 //! Run compiler and generator processes and collect their diagnostics.
 
-use super::{record_outputs, run_command};
+use super::{prune_outputs, record_outputs, run_command};
 use crate::{hints, project::Project};
 use easypp_core::{generated, options::Options, parallel, ui};
-use std::io::Write;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -16,6 +18,7 @@ pub(super) struct Job {
     pub(super) additional_outputs: Vec<PathBuf>,
     pub(super) cmd: Vec<String>,
     pub(super) stdout: bool,
+    pub(super) track_auxiliary: bool,
     /// Compiler jobs get colour diagnostics.
     pub(super) compiler: bool,
 }
@@ -72,6 +75,9 @@ impl<'a> JobRunner<'a> {
     }
 
     fn execute(&self, job: Job) -> Result<bool, String> {
+        if job.track_auxiliary {
+            prune_outputs(job.output.parent().unwrap(), &HashSet::new());
+        }
         let out = run_command(
             &job.output,
             &job.additional_outputs,
@@ -103,6 +109,9 @@ impl<'a> JobRunner<'a> {
             generated::publish(&job.output, contents, false)
                 .map_err(|error| format!("cannot write {}: {error}", job.output.display()))?;
         }
+        if job.track_auxiliary {
+            record_auxiliary(&job.output, &job.additional_outputs)?;
+        }
         record_outputs(&job.output, &job.additional_outputs, &job.cmd)?;
         Ok(true)
     }
@@ -129,4 +138,52 @@ impl<'a> JobRunner<'a> {
             n => Err(format!("{n} files failed to {what}; fix the errors above")),
         }
     }
+}
+
+pub(super) fn auxiliary_manifest(output: &Path) -> PathBuf {
+    output.with_extension("auxiliary.json")
+}
+
+pub(super) fn auxiliary_outputs(output: &Path) -> Option<Vec<PathBuf>> {
+    let mut contents = String::new();
+    generated::open_regular(&auxiliary_manifest(output))
+        .ok()?
+        .read_to_string(&mut contents)
+        .ok()?;
+    let names: Vec<String> = serde_json::from_str(&contents).ok()?;
+    names
+        .iter()
+        .map(|name| {
+            let mut parts = Path::new(name).components();
+            match (parts.next(), parts.next()) {
+                (Some(Component::Normal(name)), None) => Some(output.with_file_name(name)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn record_auxiliary(output: &Path, additional: &[PathBuf]) -> Result<(), String> {
+    let directory = output.parent().unwrap();
+    let list_files = || -> std::io::Result<Vec<String>> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            if entry.path() != output
+                && !additional.contains(&entry.path())
+                && entry.file_type()?.is_file()
+            {
+                files.push(entry.file_name().into_string().map_err(|name| {
+                    std::io::Error::other(format!("invalid generated filename {name:?}"))
+                })?);
+            }
+        }
+        files.sort();
+        Ok(files)
+    };
+    let files =
+        list_files().map_err(|error| format!("cannot list {}: {error}", directory.display()))?;
+    let manifest = auxiliary_manifest(output);
+    generated::publish(&manifest, &serde_json::to_string(&files).unwrap(), false)
+        .map_err(|error| format!("cannot write {}: {error}", manifest.display()))
 }

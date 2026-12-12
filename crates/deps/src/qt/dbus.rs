@@ -161,6 +161,7 @@ impl Input {
         Step {
             tool: "qdbusxml2cpp",
             stdout: false,
+            track_auxiliary: false,
             input: self.xml.clone(),
             output: dir.join(format!("{}.cpp", self.output)),
             additional_outputs: vec![dir.join(format!("{}.h", self.output))],

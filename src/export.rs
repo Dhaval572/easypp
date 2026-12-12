@@ -6,7 +6,7 @@ use easypp_build::{
     builder, cuda,
     project::{Kind, Library, Project, Target, shared_export_symbol},
 };
-use easypp_core::{generated, layout::LIBS_DIR};
+use easypp_core::{generated, layout::LIBS_DIR, source::Lang};
 use easypp_deps::{conan, glib, grammar, kde, qt, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -146,12 +146,14 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
         check_sources(&lib.name, &lib.sources, &lib.qt, &lib.gresource)?;
         for input in &lib.grammar {
             check_path(&input.path)?;
+            check_grammar(input)?;
         }
     }
     for target in project.targets() {
         check_sources(&target.name, &target.sources, &target.qt, &target.gresource)?;
         for input in &target.grammar {
             check_path(&input.path)?;
+            check_grammar(input)?;
         }
     }
     for dep in project
@@ -460,6 +462,16 @@ fn cmake_arguments(args: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     list(args.into_iter().map(|arg| format!("\"{}\"", arg.as_ref())))
 }
 
+fn check_grammar(input: &grammar::Input) -> Result<(), String> {
+    if input.lang == Lang::Cpp {
+        return Err(format!(
+            "cannot export {}: CMake export does not support C++ grammar generation yet",
+            input.path.display()
+        ));
+    }
+    Ok(())
+}
+
 fn grammar_sources(
     w: &mut String,
     inputs: &[grammar::Input],
@@ -485,11 +497,7 @@ fn grammar_sources(
             "${{CMAKE_CURRENT_SOURCE_DIR}}/{}",
             quoted_body(&input.path.to_string_lossy())
         );
-        let args = cmake_arguments(grammar::Input::arguments(
-            &source,
-            header.as_deref(),
-            &input_path,
-        ));
+        let args = cmake_arguments(input.arguments(&source, header.as_deref(), &input_path));
         let _ = writeln!(w, "find_program({variable} {tool} REQUIRED)");
         let _ = writeln!(
             w,

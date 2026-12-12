@@ -56,3 +56,70 @@ fn flex_and_bison_build_and_regenerate_an_expression_parser() {
         assert!(tests.status.success(), "{}", text(&tests));
     }
 }
+
+#[test]
+fn cpp_flex_and_bison_restore_a_missing_location_header() {
+    if !have("flex") || !have("bison") {
+        return;
+    }
+    let p = Project::temporary("cpp-grammar");
+    p.write(
+        "src/bin/parse/scanner.lpp",
+        r#"%option noyywrap
+%{
+#include <cstdlib>
+%}
+%%
+[0-9]+      return std::atoi(YYText());
+[ \t\n]+    ;
+.           return -1;
+%%
+"#,
+    )
+    .write(
+        "src/bin/parse/parser.ypp",
+        r#"%skeleton "lalr1.cc"
+%locations
+%define api.value.type {int}
+%parse-param { yyFlexLexer& scanner } { int& result }
+%lex-param { yyFlexLexer& scanner }
+%code requires { class yyFlexLexer; }
+%code {
+#include <FlexLexer.h>
+static int yylex(int* value, yy::parser::location_type*, yyFlexLexer& scanner) {
+    *value = scanner.yylex();
+    return *value > 0 ? yy::parser::token::VALUE : *value;
+}
+}
+%token VALUE
+%%
+start: VALUE { result = $1; };
+%%
+void yy::parser::error(const location_type&, const std::string&) {}
+"#,
+    )
+    .write(
+        "src/bin/parse/main.cpp",
+        r#"#include <parser.tab.hpp>
+#include <FlexLexer.h>
+#include <sstream>
+
+int main() {
+    std::istringstream input("42");
+    yyFlexLexer scanner(&input);
+    int result = 0;
+    return yy::parser(scanner, result).parse() || result != 42;
+}
+"#,
+    );
+    let run = || p.ok(&["run", "--release", "-j4"]);
+    assert!(run().contains("flex src/bin/parse/scanner.lpp"));
+    let location = "build/release/gen/bin/parse/grammar/parser.bison/location.hh";
+    assert!(p.exists(location));
+    assert!(!run().contains("Generating"));
+    p.remove(location);
+    let regenerated = run();
+    assert!(regenerated.contains("bison src/bin/parse/parser.ypp"));
+    assert!(!regenerated.contains("Generating flex"));
+    assert!(p.exists(location));
+}

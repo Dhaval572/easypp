@@ -101,6 +101,7 @@ fn header_job(
         cmd,
         compiler: true,
         stdout: false,
+        track_auxiliary: false,
     })
 }
 
@@ -165,6 +166,7 @@ fn source_job(
         cmd,
         compiler: true,
         stdout: false,
+        track_auxiliary: false,
     })
 }
 
@@ -288,9 +290,13 @@ pub(crate) fn source_flags(
     // extensions) and no warnings, so it can never break a -Werror build.
     let third_party = src.starts_with("src/thirdparty");
     let generated_grammar = src.starts_with(opts.dir().join("gen"))
-        && src
-            .parent()
-            .is_some_and(|parent| parent.ends_with("grammar"));
+        && src.parent().is_some_and(|parent| {
+            parent.ends_with("grammar")
+                || (parent.extension().is_some_and(|ext| ext == "bison")
+                    && parent
+                        .parent()
+                        .is_some_and(|path| path.ends_with("grammar")))
+        });
     let std = match (lang, third_party) {
         (Lang::C, false) => C_STD,
         (Lang::Cpp, false) => CPP_STD,
@@ -314,7 +320,12 @@ pub(crate) fn source_flags(
         cmd.extend(WARNINGS.map(String::from));
     }
     if generated_grammar {
-        cmd.extend(grammar::C_FLAGS.iter().map(|flag| (*flag).to_owned()));
+        let flags = if lang == Lang::Cpp {
+            grammar::CPP_FLAGS
+        } else {
+            grammar::C_FLAGS
+        };
+        cmd.extend(flags.iter().map(|flag| (*flag).to_owned()));
     }
     if opts.release {
         cmd.extend(["-O2".into(), "-DNDEBUG".into()]);

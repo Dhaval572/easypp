@@ -1,7 +1,7 @@
 //! Flex and Bison sources discovered inside a library or executable folder.
 
 use crate::codegen::Step;
-use easypp_core::process;
+use easypp_core::{process, source::Lang};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,7 @@ pub const C_FLAGS: &[&str] = &[
     "-Wno-unused-but-set-variable",
     "-Wno-error",
 ];
+pub const CPP_FLAGS: &[&str] = &["-Wno-error"];
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Generator {
@@ -21,8 +22,8 @@ pub enum Generator {
 impl Generator {
     pub fn from_path(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()? {
-            "l" => Some(Self::Flex),
-            "y" => Some(Self::Bison),
+            "l" | "ll" | "lpp" => Some(Self::Flex),
+            "y" | "yy" | "ypp" => Some(Self::Bison),
             _ => None,
         }
     }
@@ -39,23 +40,38 @@ impl Generator {
 pub struct Input {
     pub path: PathBuf,
     pub generator: Generator,
+    pub lang: Lang,
     stem: String,
 }
 
 impl Input {
     pub fn source_name(&self) -> String {
-        match self.generator {
-            Generator::Flex => format!("{}.lex.c", self.stem),
-            Generator::Bison => format!("{}.tab.c", self.stem),
-        }
+        let kind = match self.generator {
+            Generator::Flex => "lex",
+            Generator::Bison => "tab",
+        };
+        let extension = if self.lang == Lang::Cpp { "cpp" } else { "c" };
+        format!("{}.{kind}.{extension}", self.stem)
     }
 
     pub fn header_name(&self) -> Option<String> {
-        (self.generator == Generator::Bison).then(|| format!("{}.tab.h", self.stem))
+        let extension = if self.lang == Lang::Cpp { "hpp" } else { "h" };
+        (self.generator == Generator::Bison).then(|| format!("{}.tab.{extension}", self.stem))
     }
 
-    pub fn arguments(source: &str, header: Option<&str>, input: &str) -> Vec<String> {
+    pub fn private_output_dir(&self, directory: &Path) -> Option<PathBuf> {
+        (self.generator == Generator::Bison && self.lang == Lang::Cpp)
+            .then(|| directory.join(format!("{}.bison", self.stem)))
+    }
+
+    pub fn arguments(&self, source: &str, header: Option<&str>, input: &str) -> Vec<String> {
         let mut args = vec!["-o".into(), source.into()];
+        if self.lang == Lang::Cpp {
+            args.push(match self.generator {
+                Generator::Flex => "--c++".into(),
+                Generator::Bison => "--language=c++".into(),
+            });
+        }
         if let Some(header) = header {
             args.push(format!("--defines={header}"));
         }
@@ -75,7 +91,11 @@ pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .ok_or_else(|| format!("invalid grammar filename {}", path.display()))?;
-        if !names.insert((generator, stem)) {
+        let lang = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("l" | "y") => Lang::C,
+            _ => Lang::Cpp,
+        };
+        if !names.insert((generator, stem, lang == Lang::Cpp)) {
             return Err(format!(
                 "{} would generate a duplicate {} source for '{stem}'",
                 path.display(),
@@ -92,31 +112,50 @@ pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
         inputs.push(Input {
             path: path.clone(),
             generator,
+            lang,
             stem: stem.to_owned(),
         });
     }
     Ok(inputs)
 }
 
+pub fn include_dirs(inputs: &[Input], directory: &Path) -> Vec<PathBuf> {
+    if inputs.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once(directory.to_path_buf())
+        .chain(
+            inputs
+                .iter()
+                .filter_map(|input| input.private_output_dir(directory)),
+        )
+        .collect()
+}
+
 pub fn plan(inputs: &[Input], directory: &Path) -> Vec<Step> {
     inputs
         .iter()
         .map(|input| {
-            let output = directory.join(input.source_name());
-            let header = input.header_name().map(|name| directory.join(name));
+            let private = input.private_output_dir(directory);
+            let outputs = private.as_deref().unwrap_or(directory);
+            let output = outputs.join(input.source_name());
+            let header = input.header_name().map(|name| outputs.join(name));
             let tool = input.generator.tool();
             let mut cmd = vec![tool.to_owned()];
-            cmd.extend(Input::arguments(
-                &output.to_string_lossy(),
-                header
-                    .as_ref()
-                    .map(|path| path.to_string_lossy())
-                    .as_deref(),
-                &input.path.to_string_lossy(),
-            ));
+            cmd.extend(
+                input.arguments(
+                    &output.to_string_lossy(),
+                    header
+                        .as_ref()
+                        .map(|path| path.to_string_lossy())
+                        .as_deref(),
+                    &input.path.to_string_lossy(),
+                ),
+            );
             Step {
                 tool,
                 stdout: false,
+                track_auxiliary: private.is_some(),
                 input: input.path.clone(),
                 output,
                 cmd,

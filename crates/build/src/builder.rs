@@ -494,6 +494,10 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
         {
             expected.insert(step.output.clone());
             expected.extend(step.additional_outputs.iter().cloned());
+            if step.track_auxiliary {
+                expected.insert(jobs::auxiliary_manifest(&step.output));
+                expected.extend(jobs::auxiliary_outputs(&step.output).into_iter().flatten());
+            }
         }
         expected.extend(c.plan.generated_files.iter().map(|(path, _)| path.clone()));
     }

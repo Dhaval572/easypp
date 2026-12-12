@@ -190,6 +190,7 @@ pub(super) fn extend(plan: &mut Plan, inputs: &[Input], tools: &QtTools, gen_dir
                     path(&output),
                 ],
                 stdout: false,
+                track_auxiliary: false,
                 inputs: vec![xml.clone()],
                 additional_outputs: vec![],
             });
@@ -210,6 +211,7 @@ pub(super) fn extend(plan: &mut Plan, inputs: &[Input], tools: &QtTools, gen_dir
                     "--header-path=".into(),
                 ],
                 stdout: true,
+                track_auxiliary: false,
                 inputs: vec![xml.clone()],
                 additional_outputs: vec![],
             });

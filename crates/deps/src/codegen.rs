@@ -8,6 +8,8 @@ pub struct Step {
     pub cmd: Vec<String>,
     /// Publish standard output instead of having the command write the file.
     pub stdout: bool,
+    /// Track extra files emitted beside the primary output in a private directory.
+    pub track_auxiliary: bool,
     /// Files whose change makes the output stale.
     pub inputs: Vec<PathBuf>,
     pub additional_outputs: Vec<PathBuf>,

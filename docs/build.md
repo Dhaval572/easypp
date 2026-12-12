@@ -47,6 +47,12 @@ The [calculator example](../examples/flex-bison/) shows both generators
 working together in a library, with an executable and a test. It also works
 with `easypp export-cmake`.
 
+Use `.lpp` or `.ll` for C++ Flex scanners and `.ypp` or `.yy` for C++
+Bison grammars. A C++ grammar named `parser.ypp` produces
+`parser.tab.cpp` and `parser.tab.hpp`. Each C++ parser has its own output
+directory for Bison's supporting headers. CMake export supports the C
+grammar layout.
+
 ### C++ modules and header units
 
 - **C++ named modules**: put interfaces and partitions (for example, `.cppm`

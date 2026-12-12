@@ -547,6 +547,7 @@ pub fn plan(
         Step {
             tool: "moc",
             stdout: false,
+            track_auxiliary: false,
             input: input.to_path_buf(),
             inputs: vec![input.to_path_buf(), predefines.to_path_buf()],
             output,
@@ -566,6 +567,7 @@ pub fn plan(
         Step {
             tool,
             stdout: false,
+            track_auxiliary: false,
             input: input.to_path_buf(),
             inputs: std::iter::once(input.to_path_buf())
                 .chain(dependencies)
@@ -581,6 +583,7 @@ pub fn plan(
         plan.ui.push(Step {
             tool: "uic",
             stdout: false,
+            track_auxiliary: false,
             additional_outputs: vec![],
             cmd: vec![s(&tools.uic), s(ui), "-o".into(), s(&output)],
             input: ui.clone(),
@@ -598,6 +601,7 @@ pub fn plan(
         plan.ui.push(Step {
             tool: "kconfig",
             stdout: false,
+            track_auxiliary: false,
             input: config.clone(),
             cmd: vec![
                 s(&crate::kde::config_compiler().expect("validated KConfig compiler")),
@@ -701,6 +705,7 @@ pub fn plan(
             plan.qml_registration = Some(Step {
                 tool: "qmltyperegistrar",
                 stdout: false,
+                track_auxiliary: false,
                 input: module.qmldir.clone(),
                 inputs: metatypes,
                 output: registration.clone(),
