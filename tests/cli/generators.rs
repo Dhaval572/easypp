@@ -154,6 +154,32 @@ else:
 }
 
 #[test]
+fn qt_resource_manifests_with_the_same_basename_link_together() {
+    if !std::process::Command::new("pkg-config")
+        .args(["--exists", "Qt6Core"])
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+    let project = Project::temporary("qt-resource-names");
+    for prefix in ["first", "second"] {
+        let source = format!("src/bin/demo/{prefix}");
+        project.write(&format!("{source}/value.txt"), prefix).write(
+            &format!("{source}/assets.qrc"),
+            &format!(
+                "<RCC><qresource prefix=\"/{prefix}\"><file>value.txt</file></qresource></RCC>"
+            ),
+        );
+    }
+    project.write(
+        "src/bin/demo/main.cpp",
+        "#include <QFile>\nint main() { Q_INIT_RESOURCE(assets); return !(QFile::exists(\":/first/value.txt\") && QFile::exists(\":/second/value.txt\")); }\n",
+    );
+    project.ok(&["run", "--release", "demo"]);
+}
+
+#[test]
 fn project_generator_rejects_output_paths_outside_the_build_directory() {
     if !have("python3") {
         return;

@@ -542,12 +542,26 @@ pub(crate) fn plan(
         );
     }
 
+    let mut resource_names = HashSet::new();
     for qrc in &files.qrc {
-        let output = unique(format!("qrc_{}", stem(qrc)), ".cpp");
+        let name = stem(qrc);
+        let output = unique(format!("qrc_{name}"), ".cpp");
+        // rcc sanitizes its name into a C++ identifier. Distinct filenames
+        // can still produce the same registration symbols.
+        let mut identifier = name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
+        let name = if resource_names.insert(identifier.clone()) {
+            name
+        } else {
+            identifier = format!("easypp_qrc_{}", component_identifier(&output));
+            while !resource_names.insert(identifier.clone()) {
+                identifier.push('_');
+            }
+            identifier
+        };
         plan.push(rcc_step(
             ctx,
             "rcc",
-            stem(qrc),
+            name,
             qrc,
             &output,
             resource_files(qrc),
