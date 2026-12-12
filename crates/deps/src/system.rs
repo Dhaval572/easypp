@@ -260,6 +260,7 @@ impl System {
                     }))
                     && (!self.snapshot.pkg_config
                         || crate::kde::is_native(&name)
+                        || crate::qt::private_module(&name).is_some()
                         || query_pkg_flags(&name, pkg_config_command).is_ok())
             }
             // A standalone mpi.h does not identify a usable MPI installation.
@@ -416,6 +417,20 @@ impl System {
         // <omp.h> ships with the compiler, so it would otherwise count as a built-in.
         if include == "omp.h" || include == OPENMP_PRAGMA {
             return (Some(SysDep::OpenMp), "OpenMP header or pragma");
+        }
+        if let Some((module, _)) = include.split_once("/private/")
+            && let Some(module) = module.strip_prefix("Qt")
+        {
+            let name = format!("Qt6::{module}Private");
+            let present = self.by_exact_name.get(&name).is_some_and(|&index| {
+                self.snapshot.packages[index]
+                    .include_dirs
+                    .iter()
+                    .any(|dir| dir.join(include).is_file())
+            });
+            if present {
+                return (Some(SysDep::Pkg(name)), "version-matched Qt private header");
+            }
         }
         if let Some(dep) = self.qt_module(include) {
             return (Some(dep), "Qt module name");
@@ -662,8 +677,27 @@ impl System {
         if let Some(flags) = self.pkg_flags.borrow().get(name) {
             return flags.clone();
         }
-        let from_tool = (self.snapshot.pkg_config && !crate::kde::is_native(name))
-            .then(|| query_pkg_flags(name, pkg_config_command));
+        let from_tool = if let Some(module) = crate::qt::private_module(name) {
+            let (mut cflags, libs) = self.flags_for(&format!("Qt6{module}"));
+            let package = &self.snapshot.packages[self.by_exact_name[name]];
+            let version = package.include_dirs[0].file_name().unwrap();
+            let private_includes: Vec<_> = cflags
+                .iter()
+                .filter_map(|flag| flag.strip_prefix("-I"))
+                .filter_map(|dir| discovery::qt_private_dir(Path::new(dir), version))
+                .flat_map(|dir| {
+                    let module = dir.parent().unwrap().file_name().unwrap();
+                    let legacy = dir.join(module);
+                    [dir, legacy]
+                })
+                .map(|dir| format!("-I{}", dir.display()))
+                .collect();
+            cflags.extend(private_includes);
+            Some(Ok((cflags, libs)))
+        } else {
+            (self.snapshot.pkg_config && !crate::kde::is_native(name))
+                .then(|| query_pkg_flags(name, pkg_config_command))
+        };
         let flags = match from_tool {
             Some(Ok(flags)) => flags,
             other => {

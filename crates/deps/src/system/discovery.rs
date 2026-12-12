@@ -3,13 +3,13 @@
 use super::Flags;
 use easypp_core::{cross, process, source::Lang, toolchain};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 11; // 11: bzip2 header aliases
+const RULES_VERSION: u32 = 12; // 12: version-matched Qt private headers
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -192,6 +192,22 @@ impl Snapshot {
                 process::file_stamp(Some(dir))
             ));
         }
+        // Qt installs private headers under the public module's include directory.
+        // Include that directory in the fingerprint so installing them refreshes
+        // an existing project's snapshot.
+        let qt_dirs: BTreeSet<_> = self
+            .packages
+            .iter()
+            .filter(|package| package.name.starts_with("Qt6") && !package.name.contains("::"))
+            .flat_map(|package| &package.include_dirs)
+            .collect();
+        for dir in qt_dirs {
+            parts.push(format!(
+                "{} {}",
+                dir.display(),
+                process::file_stamp(Some(dir))
+            ));
+        }
         for file in crate::conan::metadata_files() {
             parts.push(format!(
                 "{} {}",
@@ -235,12 +251,15 @@ impl Snapshot {
                 .collect();
             files.sort();
             for file in files {
-                let Some(mut package) = parse_pc(&file) else {
+                let Some((mut package, version)) = parse_pc(&file) else {
                     continue;
                 };
                 // Earlier folders win, like pkg-config itself.
                 if !seen.insert(package.name.clone()) {
                     continue;
+                }
+                if let Some(private) = qt_private_package(&package, &version) {
+                    self.packages.push(private);
                 }
                 package
                     .include_dirs
@@ -249,6 +268,37 @@ impl Snapshot {
             }
         }
     }
+}
+
+fn qt_private_package(public: &Package, version: &str) -> Option<Package> {
+    let module = public.name.strip_prefix("Qt6")?;
+    if !version
+        .split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|ch| ch.is_ascii_digit()))
+    {
+        return None;
+    }
+    let include = format!("Qt{module}");
+    let dir = public
+        .include_dirs
+        .iter()
+        .find(|dir| dir.ends_with(&include))?;
+    let private = qt_private_dir(dir, OsStr::new(version))?;
+    Some(Package {
+        name: format!("Qt6::{module}Private"),
+        include_dirs: vec![private],
+        cflags: Vec::new(),
+        libs: Vec::new(),
+    })
+}
+
+pub(super) fn qt_private_dir(module: &Path, version: &OsStr) -> Option<PathBuf> {
+    let name = module.file_name()?.to_str()?;
+    if !name.starts_with("Qt") {
+        return None;
+    }
+    let dir = module.join(version);
+    dir.join(name).join("private").is_dir().then_some(dir)
 }
 
 pub(crate) fn split_flags(s: &str) -> Vec<String> {
@@ -407,7 +457,7 @@ fn capture(command: &mut Command) -> Option<String> {
 }
 
 /// Minimal `.pc` reader: variables, `Cflags:` and `Libs:`.
-fn parse_pc(path: &Path) -> Option<Package> {
+fn parse_pc(path: &Path) -> Option<(Package, String)> {
     let text = fs::read_to_string(path).ok()?;
     let name = path.file_stem()?.to_string_lossy().into_owned();
     let mut vars: HashMap<String, String> = HashMap::new();
@@ -415,6 +465,7 @@ fn parse_pc(path: &Path) -> Option<Package> {
         vars.insert("pcfiledir".into(), dir.to_string_lossy().into_owned());
     }
     let (mut cflags, mut libs) = (String::new(), String::new());
+    let mut version = String::new();
 
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -426,6 +477,7 @@ fn parse_pc(path: &Path) -> Option<Package> {
                 match line[..c].trim() {
                     "Cflags" | "CFlags" => cflags = value,
                     "Libs" => libs = value,
+                    "Version" => version = value,
                     _ => {}
                 }
             }
@@ -444,12 +496,15 @@ fn parse_pc(path: &Path) -> Option<Package> {
             .filter_map(|f| f.strip_prefix("-I"))
             .map(PathBuf::from),
     );
-    Some(Package {
-        name,
-        include_dirs,
-        cflags,
-        libs: split_flags(&libs),
-    })
+    Some((
+        Package {
+            name,
+            include_dirs,
+            cflags,
+            libs: split_flags(&libs),
+        },
+        version,
+    ))
 }
 
 fn expand(value: &str, vars: &HashMap<String, String>) -> String {
@@ -481,5 +536,55 @@ mod tests {
             expand("-I${includedir}/SDL2 -D_REENTRANT", &vars),
             "-I/usr/include/SDL2 -D_REENTRANT"
         );
+    }
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn resolves_private_headers_for_the_selected_qt_version() {
+        let root = std::env::temp_dir().join(format!("easypp-qt-private-{}", std::process::id()));
+        let gui = root.join("QtGui");
+        let core = root.join("QtCore");
+        let current = "6.12.1";
+        let header = "QtGui/private/qtx11extras_p.h";
+        for path in [
+            gui.join(current).join(header),
+            gui.join("6.11.0").join(header),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        fs::create_dir_all(core.join(current).join("QtCore/private")).unwrap();
+        let public = Package {
+            name: "Qt6Gui".into(),
+            include_dirs: vec![gui.clone()],
+            cflags: vec![
+                format!("-I{}", gui.display()),
+                format!("-I{}", core.display()),
+            ],
+            libs: vec!["-lQt6Gui".into(), "-lQt6Core".into()],
+        };
+        assert!(qt_private_package(&public, "6.12.0").is_none());
+        let private = qt_private_package(&public, current).unwrap();
+        let snapshot = Snapshot {
+            include_dirs: vec![],
+            builtin_dirs: vec![],
+            lib_dirs: vec![],
+            default_lib_dirs: vec![],
+            pc_dirs: vec![],
+            packages: vec![public, private],
+            pkg_config: false,
+        };
+        let system = super::super::System::new(snapshot, HashMap::new(), HashMap::new());
+        let dependency = system.resolve(header).unwrap();
+        assert_eq!(dependency.label(), "Qt6::GuiPrivate");
+        let flags = system.compile_flags(&[dependency.clone()].into());
+        assert!(flags.contains(&gui.join(current).to_string_lossy().into_owned()));
+        assert!(flags.contains(&core.join(current).to_string_lossy().into_owned()));
+        assert!(!flags.iter().any(|flag| flag.contains("6.11.0")));
+        assert!(
+            system
+                .link_flags(&[dependency])
+                .contains(&"-lQt6Gui".into())
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

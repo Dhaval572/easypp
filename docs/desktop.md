@@ -38,6 +38,8 @@
   Generated files go to `build/<profile>/gen/`, which is on the include path of
   the component and of everything that uses it. The tools are found through
   pkg-config (`/usr/lib/qt6/moc` and so on), not PATH.
+  Module-qualified private headers such as `<QtGui/private/qtx11extras_p.h>`
+  select the installed private headers that match the public module's Qt version.
 - **KDE Frameworks 6**: installed KDE imported-target metadata supplies include
   paths and public library dependencies when no pkg-config package is available.
   This reads literal system export properties, without invoking CMake or requiring

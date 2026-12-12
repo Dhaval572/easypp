@@ -319,6 +319,10 @@ pub fn is_qt(dep: &SysDep) -> bool {
     matches!(dep, SysDep::Pkg(name) if name.starts_with("Qt6") || crate::kde::is_native(name))
 }
 
+pub(crate) fn private_module(name: &str) -> Option<&str> {
+    name.strip_prefix("Qt6::")?.strip_suffix("Private")
+}
+
 /// Qt 5 packages are ignored entirely when resolving headers.
 pub fn is_unsupported_package(name: &str) -> bool {
     name.starts_with("Qt5")

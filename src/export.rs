@@ -37,7 +37,7 @@ pub fn write(project: &Project, force: bool, shared: bool) -> Result<(), String>
 /// What a system dependency is called in CMake.
 fn cmake_dep(dep: &SysDep) -> String {
     match dep {
-        SysDep::Pkg(name) if kde::is_native(name) => name.clone(),
+        SysDep::Pkg(name) if kde::is_native(name) || name.starts_with("Qt6::") => name.clone(),
         SysDep::Pkg(name) if name.starts_with("Qt6") => format!("Qt6::{}", &name[3..]),
         SysDep::Pkg(name) => format!("PkgConfig::{}", pkg_var(name)),
         SysDep::Lib { name, .. } => name.clone(),
@@ -145,7 +145,7 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
         .chain(project.targets().flat_map(|target| &target.system))
     {
         match dep {
-            SysDep::Pkg(name) if kde::is_native(name) => {
+            SysDep::Pkg(name) if kde::is_native(name) || name.starts_with("Qt6::") => {
                 for part in name.split("::") {
                     check_name(part)?;
                 }
@@ -207,7 +207,10 @@ fn cmake(project: &Project, shared: bool) -> Result<String, String> {
     let mut qt: BTreeSet<String> = all_deps
         .iter()
         .filter_map(|d| match d {
-            SysDep::Pkg(n) if n.starts_with("Qt6") => Some(n[3..].to_string()),
+            SysDep::Pkg(n) => n
+                .strip_prefix("Qt6::")
+                .or_else(|| n.strip_prefix("Qt6"))
+                .map(str::to_owned),
             _ => None,
         })
         .collect();
