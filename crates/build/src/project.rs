@@ -441,23 +441,6 @@ fn discover(
         lib.cflags = cflags;
         lib.closure = closure;
     }
-    if opts.shared {
-        for name in &lib_order {
-            let lib = &libs[name];
-            let mut deps = Vec::new();
-            for dep in lib
-                .system
-                .iter()
-                .chain(lib.closure.iter().flat_map(|name| &libs[name].system))
-            {
-                if !deps.contains(dep) {
-                    deps.push(dep.clone());
-                }
-            }
-            libs.get_mut(name).unwrap().link_flags = system.link_flags(&deps);
-        }
-    }
-
     let ctx = Context {
         resolver: &resolver,
         system: &system,
@@ -467,7 +450,7 @@ fn discover(
         includes: &includes,
         check_header,
     };
-    let (bins, tests) = discover_targets(&ctx, &executables)?;
+    let (mut bins, mut tests) = discover_targets(&ctx, &executables)?;
 
     includes.save();
 
@@ -499,6 +482,46 @@ fn discover(
             .chain(gettext::needs(&gettext).map(|need| ("po", need))),
         uses_qt,
     )?;
+    let sdk_metatypes = tools
+        .find(codegen::Tool::QmlTypeRegistrar)
+        .and_then(qt::sdk_metatypes_directory);
+    for name in &lib_order {
+        let lib = &libs[name];
+        let qml = sdk_metatypes
+            .as_deref()
+            .filter(|_| lib.codegen.qt.qml_module().is_some());
+        if !opts.shared && qml.is_none() {
+            continue;
+        }
+        let mut deps = Vec::new();
+        for dep in lib
+            .system
+            .iter()
+            .chain(lib.closure.iter().flat_map(|name| &libs[name].system))
+        {
+            if !deps.contains(dep) {
+                deps.push(dep.clone());
+            }
+        }
+        let flags = system.link_flags(&deps);
+        let lib = libs.get_mut(name).unwrap();
+        if let Some(directory) = qml {
+            lib.codegen.qt.set_sdk_metatypes(directory, &flags);
+        }
+        if opts.shared {
+            lib.link_flags = flags;
+        }
+    }
+    if let Some(directory) = sdk_metatypes {
+        for target in bins.iter_mut().chain(&mut tests) {
+            if target.codegen.qt.qml_module().is_some() {
+                target
+                    .codegen
+                    .qt
+                    .set_sdk_metatypes(&directory, &target.link_flags);
+            }
+        }
+    }
 
     let cuda = (libs
         .values()

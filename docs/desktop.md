@@ -46,8 +46,9 @@
     `qrc:/qt/qml/`. A library's registered types are
     available to programs that link it. `QML_FOREIGN` can expose types from a
     sibling library when the module includes that library's headers. Easypp
-    passes the library's moc metadata to Qt's type registrar. For executable
-    modules, `easypp lint` runs `qmllint` and `easypp export-cmake` can export the build.
+    passes the library's moc metadata and any installed metadata from linked
+    Qt modules to the type registrar. For executable modules, `easypp lint`
+    runs `qmllint` and `easypp export-cmake` can export the build.
     See the [named module example](../examples/qt-qml-module).
     If a QML app fails to start because Qt reports a missing import,
     `easypp run` names the module and explains how to make it available.

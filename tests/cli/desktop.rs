@@ -634,18 +634,18 @@ int main(int argc, char **argv) {
 }
 
 #[test]
-#[ignore = "requires Qt 6 declarative development tools"]
+#[ignore = "requires Qt 6 declarative development tools and Qt metatype files"]
 fn qt_qml_foreign_library_types_track_changes_in_the_provider() {
     let project = Project::temporary("qt-qml-foreign");
     let provider = "src/libs/models/model.h";
     let header = r#"#pragma once
-#include <QObject>
+#include <QSortFilterProxyModel>
 
-class Model : public QObject {
+class Model : public QSortFilterProxyModel {
     Q_OBJECT
-    Q_PROPERTY(int count READ count CONSTANT)
+    Q_PROPERTY(int modelCount READ modelCount CONSTANT)
 public:
-    int count() const { return 7; }
+    int modelCount() const { return 7; }
 };
 "#;
     project
@@ -671,14 +671,15 @@ struct ModelForeign {
     let build = || project.ok(&["build", "--release", "--libs", "--linkage", "shared", "-j4"]);
     assert!(build().contains("Generating qmltyperegistrar"));
     let types = fs::read_to_string(&typeinfo).unwrap();
-    assert!(types.contains("Easypp.Foreign/Model 1.0"), "{types}");
-    assert!(types.contains("name: \"count\""), "{types}");
+    assert!(types.contains("Easypp.Foreign/Model 1.0"));
+    assert!(types.contains("name: \"modelCount\""));
+    assert!(types.contains("name: \"QSortFilterProxyModel\""));
     assert!(!build().contains("Generating"));
-    project.write(provider, &header.replace("count", "size"));
+    project.write(provider, &header.replace("modelCount", "modelSize"));
     assert!(build().contains("Generating qmltyperegistrar"));
     let types = fs::read_to_string(typeinfo).unwrap();
-    assert!(types.contains("name: \"size\""), "{types}");
-    assert!(!types.contains("name: \"count\""), "{types}");
+    assert!(types.contains("name: \"modelSize\""));
+    assert!(!types.contains("name: \"modelCount\""));
 }
 
 #[test]

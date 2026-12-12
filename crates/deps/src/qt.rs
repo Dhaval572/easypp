@@ -40,6 +40,19 @@ pub(crate) mod shaders;
 pub(crate) mod translations;
 pub(crate) mod wayland;
 
+/// Find the SDK's metatype directory relative to the Qt installation's registrar.
+pub fn sdk_metatypes_directory(registrar: &Path) -> Option<PathBuf> {
+    let tools = registrar.parent()?;
+    let prefix = tools.parent()?;
+    [
+        tools.join("metatypes"),
+        prefix.join("metatypes"),
+        prefix.join("lib/metatypes"),
+    ]
+    .into_iter()
+    .find(|dir| dir.is_dir())
+}
+
 /// The Qt inputs of one library or program.
 #[derive(Debug, Default, Clone)]
 pub struct QtFiles {
@@ -49,6 +62,7 @@ pub struct QtFiles {
     pub ui: Vec<PathBuf>,
     pub qrc: Vec<PathBuf>,
     pub qml: Option<QmlResources>,
+    sdk_metatypes: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +87,16 @@ impl QtFiles {
 
     pub fn has_moc_headers(&self) -> bool {
         self.moc.iter().any(|path| Lang::of(path).is_none())
+    }
+
+    /// Read the metadata shipped by the Qt modules this component links to.
+    pub fn set_sdk_metatypes(&mut self, directory: &Path, link_flags: &[String]) {
+        self.sdk_metatypes = link_flags
+            .iter()
+            .filter_map(|flag| flag.strip_prefix("-lQt6"))
+            .map(|module| directory.join(format!("qt6{}_metatypes.json", module.to_lowercase())))
+            .filter(|file| file.is_file())
+            .collect();
     }
 
     pub fn from_files(base: &Path, files: &[PathBuf], moc: Vec<PathBuf>) -> Result<Self, String> {
@@ -149,6 +173,7 @@ impl QtFiles {
             ui: with_ext("ui").into_iter().filter(|p| is_qt_ui(p)).collect(),
             qrc,
             qml,
+            sdk_metatypes: Vec::new(),
         })
     }
 
@@ -545,19 +570,16 @@ pub(crate) fn plan(
             .arg("-o")
             .arg(&registration)
             .args(&metatypes);
-            if !ctx.foreign_qml_metatypes.is_empty() {
-                let paths: Vec<_> = ctx
-                    .foreign_qml_metatypes
-                    .iter()
-                    .map(|path| path.to_string_lossy())
-                    .collect();
+            let foreign = files.sdk_metatypes.iter().chain(ctx.foreign_qml_metatypes);
+            if foreign.clone().next().is_some() {
+                let paths: Vec<_> = foreign.clone().map(|path| path.to_string_lossy()).collect();
                 step = step.arg("--foreign-types").arg(paths.join(","));
             }
             plan.push(
                 step.dependencies(
                     std::iter::once(module.qmldir.clone())
                         .chain(metatypes)
-                        .chain(ctx.foreign_qml_metatypes.iter().cloned()),
+                        .chain(foreign.cloned()),
                 ),
             );
             inputs.push(typeinfo);
@@ -689,6 +711,7 @@ mod tests {
             ui: vec!["a/window.ui".into()],
             qrc: vec![],
             qml: None,
+            sdk_metatypes: Vec::new(),
         };
         let ctx = Context {
             release: true,
