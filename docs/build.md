@@ -157,7 +157,12 @@ locale directory to `bindtextdomain`.
   with 0. Tests run in parallel (`-j`), each with a time limit (`--timeout`,
   60 s by default), and only failing tests show their output. GoogleTest and
   Catch2 work out of the box: a test that includes them without defining
-  `main()` is linked with `gtest_main` or `catch2-with-main`.
+  `main()` is linked with `gtest_main` or `catch2-with-main`. Qt Test works
+  too: write the test class with `QTEST_MAIN` and end the file with
+  `#include "<file>.moc"`. Tests that use Qt run on the `offscreen` platform,
+  so widget tests need no display and open no windows, and Qt's warnings
+  appear in the test output. Set `QT_QPA_PLATFORM` yourself to use another
+  platform. `easypp test name -- slotName` runs a single test function.
 - **Errors explained**: after a compiler or linker error, easypp adds `help:`
   lines in plain language. A missing header gets the right `"library/header"`
   form, a note that Qt 5 is unsupported, or this distribution's command to find

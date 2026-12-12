@@ -742,6 +742,7 @@ fn run_tests(
         .map(|t| testrun::Test {
             name: t.name.clone(),
             exe: project.root.join(builder::exe_path(opts, t)),
+            qt: t.system.iter().any(easypp_deps::qt::is_qt),
         })
         .collect();
     let libraries = project

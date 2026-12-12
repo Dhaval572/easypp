@@ -251,6 +251,49 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
 }
 
 #[test]
+fn qt_tests_run_headless_and_report_qt_warnings() {
+    if !have("pkg-config")
+        || !Command::new("pkg-config")
+            .args(["--exists", "Qt6Test", "Qt6Widgets"])
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+    let project = Project::temporary("qt-test");
+    project.write(
+        "src/tests/line_edit_test.cpp",
+        "#include <QTest>\n#include <QLineEdit>\n\nclass LineEditTest : public QObject {\n    Q_OBJECT\nprivate slots:\n    void types()\n    {\n        QLineEdit edit;\n        QTest::keyClicks(&edit, \"hello\");\n        QCOMPARE(edit.text(), QStringLiteral(\"hello\"));\n    }\n};\n\nQTEST_MAIN(LineEditTest)\n#include \"line_edit_test.moc\"\n",
+    );
+    let test = |platform: Option<&str>| {
+        let mut command = Command::new(easypp());
+        command
+            .args(["test", "--release"])
+            .current_dir(&project.dir)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("QT_FORCE_STDERR_LOGGING");
+        match platform {
+            Some(platform) => command.env("QT_QPA_PLATFORM", platform),
+            None => command.env_remove("QT_QPA_PLATFORM"),
+        };
+        command.output().unwrap()
+    };
+    let headless = test(None);
+    assert!(headless.status.success(), "{}", text(&headless));
+    assert!(text(&headless).contains("1 passed"), "{}", text(&headless));
+
+    // The user's platform wins, and Qt's reason for failing reaches the report.
+    let missing = test(Some("easypp-missing-platform"));
+    assert!(!missing.status.success(), "{}", text(&missing));
+    assert!(
+        text(&missing).contains("easypp-missing-platform"),
+        "{}",
+        text(&missing)
+    );
+}
+
+#[test]
 #[ignore = "requires Qt 6 D-Bus development tools"]
 fn qt_dbus_generates_proxy_and_typed_adaptor_from_the_same_xml() {
     let project = Project::temporary("qt-dbus");

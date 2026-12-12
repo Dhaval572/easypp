@@ -26,6 +26,27 @@ const RESULTS_SCHEMA_VERSION: u64 = 1;
 pub struct Test {
     pub name: String,
     pub exe: PathBuf,
+    /// Links Qt, so it runs with Qt's test defaults.
+    pub qt: bool,
+}
+
+/// Qt tests run without a display and report Qt's own warnings. Without a
+/// platform, Qt aborts before the first test function; without stderr
+/// logging, it sends the reason to the system journal. Variables the user
+/// set win, so `QT_QPA_PLATFORM=xcb easypp test` shows the windows.
+pub const QT_TEST_ENVIRONMENT: [(&str, &str); 2] = [
+    ("QT_QPA_PLATFORM", "offscreen"),
+    ("QT_FORCE_STDERR_LOGGING", "1"),
+];
+
+fn test_environment(command: &mut std::process::Command, test: &Test) {
+    if test.qt {
+        for (name, value) in QT_TEST_ENVIRONMENT {
+            if std::env::var_os(name).is_none() {
+                command.env(name, value);
+            }
+        }
+    }
 }
 
 /// Keep tests, their shared libraries, and already built project programs
@@ -416,6 +437,7 @@ fn run_one(
     let start = Instant::now();
     let child = cross::command(cross, &test.exe).and_then(|mut command| {
         crate::runtime_data(&mut command, root, &test.exe);
+        test_environment(&mut command, test);
         command
             .args(args)
             .current_dir(root)
@@ -532,6 +554,7 @@ fn run_one(
     let outcome = cross::command(cross, &test.exe)
         .and_then(|mut command| {
             crate::runtime_data(&mut command, root, &test.exe);
+            test_environment(&mut command, test);
             let mut child = command
                 .args(args)
                 .current_dir(root)
@@ -715,14 +738,17 @@ mod tests {
             Test {
                 name: "missing-b".into(),
                 exe: root.join("missing-b"),
+                qt: false,
             },
             Test {
                 name: "pass".into(),
                 exe: PathBuf::from("/bin/true"),
+                qt: false,
             },
             Test {
                 name: "missing-a".into(),
                 exe: root.join("missing-a"),
+                qt: false,
             },
         ];
         let suite = run(&tests, &[], root, 3, Duration::from_secs(10), None).unwrap();

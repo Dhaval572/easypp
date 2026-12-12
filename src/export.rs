@@ -750,6 +750,15 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
             "add_test(NAME {name} COMMAND {name} WORKING_DIRECTORY ${{CMAKE_SOURCE_DIR}})"
         );
         let _ = writeln!(w, "set_tests_properties({name} PROPERTIES TIMEOUT 60)");
+        if target.system.iter().any(qt::is_qt) {
+            let environment = crate::testrun::QT_TEST_ENVIRONMENT
+                .map(|(name, value)| format!("{name}=set:{value}"))
+                .join(";");
+            let _ = writeln!(
+                w,
+                "set_tests_properties({name} PROPERTIES ENVIRONMENT_MODIFICATION \"{environment}\")"
+            );
+        }
     }
     let _ = writeln!(w);
 }
