@@ -92,6 +92,10 @@ fn component(
     if !qt_files.is_empty() || !gresource.is_empty() {
         cflags.push(format!("-I{}", gen_dir(opts, key).display()));
     }
+    if qt_files.needs_dbus() {
+        // qdbusxml2cpp names its generated header relative to the project root.
+        cflags.extend(["-iquote".into(), ".".into()]);
+    }
     if qt_files
         .qml
         .as_ref()

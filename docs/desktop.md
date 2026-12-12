@@ -13,6 +13,13 @@
   - **rcc**: `res.qrc` gives `qrc_res.cpp`. For a library, the resources are
     linked straight into each program that uses it (in a static archive they
     would be dropped), and editing a file the `.qrc` lists regenerates it.
+  - **D-Bus**: put introspection XML under a library or executable's `dbus/`
+    directory. Include `"dbus/example_proxy.h"` to generate a proxy from
+    `dbus/example.xml`. For a typed adaptor, put the XML in
+    `dbus/ParentClass/example.xml`, keep `parentclass.h` next to `dbus/`, and
+    include `"dbus/example_adaptor.h"`. Both headers can come from the same
+    XML file. easypp runs `qdbusxml2cpp` and moc and links Qt 6 D-Bus.
+    `easypp export-cmake` cannot export this generation step yet.
   - **QML**: a C++ executable directory containing `.qml` files gets an
     automatic resource bundle. For example, `src/bin/app/qml/Main.qml` is
     available at `qrc:/qml/Main.qml` to `QQmlApplicationEngine`. The bundle

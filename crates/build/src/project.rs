@@ -487,6 +487,15 @@ fn discover(
             })?)
         }
     };
+    if needs_qt.iter().any(|(_, files)| files.needs_dbus())
+        && qt_tools
+            .as_ref()
+            .is_none_or(|tools| tools.qdbusxml2cpp.is_none())
+    {
+        return Err(
+            "Qt D-Bus generation needs qdbusxml2cpp from the Qt 6 D-Bus development tools".into(),
+        );
+    }
     if needs_qt
         .iter()
         .any(|(_, files)| files.qml.as_ref().is_some_and(|qml| qml.module.is_some()))
@@ -552,6 +561,11 @@ struct Context<'a> {
 /// Dependencies implied by code-generation inputs, even without an include.
 fn framework_deps(files: &QtFiles, system: &System) -> Result<Vec<SysDep>, String> {
     let mut deps = Vec::new();
+    if files.needs_dbus() {
+        deps.push(system.package("Qt6DBus").ok_or(
+            "D-Bus XML generation needs Qt 6 D-Bus development files (Qt6DBus via pkg-config)",
+        )?);
+    }
     if !files.kconfig.is_empty() {
         deps.extend(system.resolve("KConfigSkeleton"));
     }

@@ -80,6 +80,48 @@ fn qt_designer_form_with_multiline_root_builds() {
 }
 
 #[test]
+#[ignore = "requires Qt 6 D-Bus development tools"]
+fn qt_dbus_generates_proxy_and_typed_adaptor_from_the_same_xml() {
+    let project = Project::temporary("qt-dbus");
+    let schema = "src/bin/echo/dbus/Receiver/echo.xml";
+    let xml = r#"<node><interface name="org.example.Echo">
+    <method name="Echo"><arg type="s" name="message" direction="in"/>
+    <arg type="s" name="reply" direction="out"/></method>
+    </interface></node>"#;
+    project
+        .write(schema, xml)
+        .write(
+            "src/bin/echo/receiver.h",
+            "#pragma once\n#include <QObject>\nclass Receiver : public QObject {\npublic:\n    QString Echo(const QString &message) { return message; }\n};\n",
+        )
+        .write(
+            "src/bin/echo/main.cpp",
+            r#"#include "dbus/echo_adaptor.h"
+#include "dbus/echo_proxy.h"
+#include <QCoreApplication>
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    Receiver receiver;
+    EchoAdaptor adaptor(&receiver);
+    return adaptor.Echo(QStringLiteral("hello")) != QStringLiteral("hello")
+        || QByteArray(org::example::Echo::staticInterfaceName()) != "org.example.Echo";
+}
+"#,
+        );
+
+    let build = || project.ok(&["run", "--release", "-j4"]);
+    assert_eq!(build().matches("Generating qdbusxml2cpp").count(), 2);
+    assert!(!build().contains("Generating qdbusxml2cpp"));
+    project.write(
+        schema,
+        &xml.replace("</interface>", "<signal name=\"Changed\"/></interface>"),
+    );
+    assert_eq!(build().matches("Generating qdbusxml2cpp").count(), 2);
+    project.remove("build/release/gen/bin/echo/dbus/echo_proxy.h");
+    assert_eq!(build().matches("Generating qdbusxml2cpp").count(), 1);
+}
+
+#[test]
 #[ignore = "requires Qt 6 declarative development tools and Qt Quick runtime modules"]
 fn qt_qml_resources_build_and_regenerate() {
     let p = Project::new("qt-qml");

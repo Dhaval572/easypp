@@ -96,28 +96,35 @@ fn check_path(path: &Path) -> Result<(), String> {
 }
 
 fn validate_inputs(project: &Project) -> Result<(), String> {
-    let check_sources =
-        |name: &str, sources: &[PathBuf], files: &qt::QtFiles, gresource: &[PathBuf]| {
-            check_name(name)?;
-            for source in sources
-                .iter()
-                .chain(&files.moc)
-                .chain(&files.ui)
-                .chain(&files.qrc)
-                .chain(&files.kconfig)
-                .chain(gresource)
-            {
-                check_path(source)?;
+    let check_sources = |name: &str,
+                         sources: &[PathBuf],
+                         files: &qt::QtFiles,
+                         gresource: &[PathBuf]| {
+        check_name(name)?;
+        if files.needs_dbus() {
+            return Err(format!(
+                "cannot export {name:?}: CMake export does not support Qt D-Bus XML generation yet"
+            ));
+        }
+        for source in sources
+            .iter()
+            .chain(&files.moc)
+            .chain(&files.ui)
+            .chain(&files.qrc)
+            .chain(&files.kconfig)
+            .chain(gresource)
+        {
+            check_path(source)?;
+        }
+        if let Some(qml) = &files.qml {
+            check_literal(&qml.prefix)?;
+            check_path(&qml.base)?;
+            for file in &qml.files {
+                check_path(file)?;
             }
-            if let Some(qml) = &files.qml {
-                check_literal(&qml.prefix)?;
-                check_path(&qml.base)?;
-                for file in &qml.files {
-                    check_path(file)?;
-                }
-            }
-            Ok::<_, String>(())
-        };
+        }
+        Ok::<_, String>(())
+    };
     for lib in project.libs.values() {
         check_path(&lib.dir)?;
         check_sources(&lib.name, &lib.sources, &lib.qt, &lib.gresource)?;

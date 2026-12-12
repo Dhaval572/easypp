@@ -33,6 +33,8 @@ use std::time::Duration;
 pub const QML_MANIFEST: &str = "easypp_qml.qrc";
 pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 
+mod dbus;
+
 /// The Qt inputs of one library or program.
 #[derive(Debug, Default, Clone)]
 pub struct QtFiles {
@@ -43,6 +45,7 @@ pub struct QtFiles {
     pub qrc: Vec<PathBuf>,
     pub qml: Option<QmlResources>,
     pub kconfig: Vec<PathBuf>,
+    dbus: Vec<dbus::Input>,
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +138,7 @@ impl QtFiles {
             qrc,
             qml,
             kconfig: with_ext("kcfgc"),
+            dbus: dbus::discover(base, files)?,
         })
     }
 
@@ -143,11 +147,16 @@ impl QtFiles {
             && self.ui.is_empty()
             && self.qrc.is_empty()
             && self.qml.is_none()
-            && self.kconfig.is_empty())
+            && self.kconfig.is_empty()
+            && self.dbus.is_empty())
     }
 
     pub fn is_empty(&self) -> bool {
         !self.needs_qt()
+    }
+
+    pub fn needs_dbus(&self) -> bool {
+        !self.dbus.is_empty()
     }
 
     pub fn moc_headers(&self) -> impl Iterator<Item = &Path> {
@@ -179,6 +188,9 @@ impl QtFiles {
         }
         if let Some(qml) = &self.qml {
             parts.push(format!("qml: {} files", qml.files.len()));
+        }
+        if self.needs_dbus() {
+            parts.push(format!("qdbusxml2cpp: {} outputs", self.dbus.len()));
         }
         parts.join("; ")
     }
@@ -297,6 +309,7 @@ pub struct QtTools {
     pub moc: PathBuf,
     pub uic: PathBuf,
     pub rcc: PathBuf,
+    pub qdbusxml2cpp: Option<PathBuf>,
     pub qmltyperegistrar: Option<PathBuf>,
     pub qmllint: Option<PathBuf>,
 }
@@ -413,6 +426,7 @@ pub fn find_tools<'a>(mut deps: impl Iterator<Item = &'a SysDep>) -> Option<QtTo
         moc: find("moc")?,
         uic: find("uic")?,
         rcc: find("rcc")?,
+        qdbusxml2cpp: find("qdbusxml2cpp"),
         qmltyperegistrar: find("qmltyperegistrar"),
         qmllint: find("qmllint"),
     })
@@ -421,7 +435,7 @@ pub fn find_tools<'a>(mut deps: impl Iterator<Item = &'a SysDep>) -> Option<QtTo
 /// Everything generated for one component.
 #[derive(Default)]
 pub struct Plan {
-    /// uic: run first, sources and moc may include the headers.
+    /// Generate headers first for sources and moc that include them.
     pub ui: Vec<Step>,
     /// moc and rcc.
     pub generate: Vec<Step>,
@@ -530,6 +544,21 @@ pub fn plan(tools: &QtTools, files: &QtFiles, gen_dir: &Path, moc_flags: &[Strin
         // KConfig includes this file itself when it generates a Q_OBJECT class.
         let output = gen_dir.join(format!("moc_{base}.cpp"));
         plan.generate.push(moc_step(&header, output));
+    }
+
+    for input in &files.dbus {
+        let step = input.step(
+            tools
+                .qdbusxml2cpp
+                .as_deref()
+                .expect("validated Qt D-Bus tool"),
+            gen_dir,
+        );
+        let header = &step.additional_outputs[0];
+        let moc = header.with_file_name(format!("moc_{}.cpp", stem(header)));
+        plan.generate.push(moc_step(header, moc));
+        plan.sources.push(step.output.clone());
+        plan.ui.push(step);
     }
 
     let module = files.qml.as_ref().and_then(|qml| qml.module.as_ref());
@@ -728,6 +757,7 @@ mod tests {
             moc: "/qt/moc".into(),
             uic: "/qt/uic".into(),
             rcc: "/qt/rcc".into(),
+            qdbusxml2cpp: None,
             qmltyperegistrar: None,
             qmllint: None,
         };
@@ -742,6 +772,7 @@ mod tests {
             qrc: vec![],
             qml: None,
             kconfig: vec![],
+            dbus: vec![],
         };
         let plan = plan(&tools, &files, Path::new("gen"), &["-DX".into()]);
         assert_eq!(plan.ui[0].output, PathBuf::from("gen/ui_window.h"));
