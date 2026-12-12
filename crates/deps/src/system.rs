@@ -238,6 +238,21 @@ impl System {
         dep
     }
 
+    /// Direct linker names for an inferred header provider. Explicit pins and
+    /// compiler runtime libraries do not imply a copy of a project library.
+    pub fn inferred_library_names<'a>(&'a self, include: &str, dep: &'a SysDep) -> &'a [String] {
+        if pinned_provider(include).is_some() {
+            return &[];
+        }
+        match dep {
+            SysDep::Pkg(name) => self.by_exact_name.get(name).map_or(&[], |&index| {
+                &self.snapshot.packages[index].declared_libraries
+            }),
+            SysDep::Lib { name, .. } if libc_extra(include).is_none() => std::slice::from_ref(name),
+            _ => &[],
+        }
+    }
+
     /// Check whether the current compiler and dependency resolver can use a header.
     pub fn has_header(&self, include: &str) -> bool {
         if pinned_provider(include).is_some() && self.check_header_provider(include).is_err() {
@@ -808,6 +823,49 @@ fn normalize(name: &str) -> String {
         .collect()
 }
 
+pub(crate) fn library_artifact_name(path: &str) -> Option<&str> {
+    let file = Path::new(path).file_name()?.to_str()?;
+    let stem = [".so", ".dll.a", ".a", ".dylib", ".lib", ".dll", ".tbd"]
+        .into_iter()
+        .find_map(|suffix| file.strip_suffix(suffix))
+        .or_else(|| {
+            let (stem, version) = file.rsplit_once(".so.")?;
+            version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|ch| ch.is_ascii_digit()))
+                .then_some(stem)
+        })?;
+    let name = stem.strip_prefix("lib").unwrap_or(stem);
+    (!name.is_empty()).then_some(name)
+}
+
+fn declared_library_names(flags: &[String]) -> Vec<String> {
+    fn from_linker_name(name: &str) -> Option<&str> {
+        match name.strip_prefix(':') {
+            Some(file) => library_artifact_name(file),
+            None => (!name.is_empty()).then_some(name),
+        }
+    }
+    let mut names = Vec::new();
+    let mut flags = flags.iter().map(String::as_str);
+    while let Some(flag) = flags.next() {
+        let name = match flag {
+            "-l" => flags.next().and_then(from_linker_name),
+            "-L" | "-F" | "-R" | "-T" | "-u" | "-framework" | "-Xlinker" => {
+                flags.next();
+                None
+            }
+            _ if flag.starts_with("-l") => from_linker_name(&flag[2..]),
+            _ if !flag.starts_with('-') => library_artifact_name(flag),
+            _ => None,
+        };
+        if let Some(name) = name {
+            push_unique(&mut names, name.to_owned());
+        }
+    }
+    names
+}
+
 /// Removes repeated link flags without breaking static linking: a library
 /// (`-lfoo`, `libfoo.a`, `libfoo.so`) keeps its *last* occurrence, so it
 /// still comes after every library that needs it. Keep opaque linker options
@@ -860,6 +918,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identifies_declared_linker_inputs_by_library_name() {
+        let flags = [
+            "-L",
+            "/opt/lib/libdirectory.so",
+            "-lcodec",
+            "-l",
+            "decoder",
+            "-l:libcodec.so.3",
+            "/opt/lib/libvendor.so.2.1",
+            "/opt/lib/libplug.dll.a",
+            "-Wl,-rpath,/opt/lib",
+        ];
+        assert_eq!(
+            declared_library_names(&flags.map(str::to_owned)),
+            ["codec", "decoder", "vendor", "plug"]
+        );
+    }
+
+    #[test]
     fn header_name_candidates() {
         assert_eq!(candidates("SDL2/SDL.h"), vec!["SDL2", "SDL"]);
         assert_eq!(candidates("zlib.h"), vec!["zlib"]);
@@ -905,6 +982,7 @@ mod tests {
             include_dirs: dirs.iter().map(|d| root.join(d)).collect(),
             cflags: vec![],
             libs: vec![],
+            declared_libraries: vec![],
         };
         let snapshot = Snapshot {
             include_dirs: vec![],
@@ -946,6 +1024,7 @@ mod tests {
                     include_dirs: vec![],
                     cflags: vec![],
                     libs: vec![],
+                    declared_libraries: vec![],
                 })
                 .collect(),
             pkg_config: false,
@@ -978,6 +1057,7 @@ mod tests {
                 include_dirs: vec![],
                 cflags: vec![],
                 libs: vec!["-lbz2".into()],
+                declared_libraries: vec!["bz2".into()],
             }],
             pkg_config: false,
         };

@@ -1,8 +1,8 @@
 //! Compiler search paths, pkg-config metadata, and the discovery cache snapshot.
 
-use super::Flags;
+use super::{Flags, declared_library_names};
 use easypp_core::{cross, process, source::Lang, toolchain};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{ffi::OsStr, fs};
@@ -35,6 +35,8 @@ pub struct Package {
     pub include_dirs: Vec<PathBuf>,
     pub cflags: Vec<String>,
     pub libs: Vec<String>,
+    /// Library names declared by this provider before expanding dependencies.
+    pub declared_libraries: Vec<String>,
 }
 
 /// Everything learned by asking clang and reading pkg-config files. This is
@@ -133,17 +135,21 @@ impl Snapshot {
     }
 
     fn load_target_packages(&mut self, target: &cross::Target) {
-        let names: BTreeSet<_> = self
+        let files = self
             .pc_dirs
             .iter()
             .filter_map(|dir| fs::read_dir(dir).ok())
             .flatten()
             .flatten()
             .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "pc"))
-            .filter_map(|path| path.file_stem()?.to_str().map(str::to_owned))
-            .collect();
-        for name in names {
+            .filter(|path| path.extension().is_some_and(|ext| ext == "pc"));
+        let mut packages = BTreeMap::new();
+        for path in files {
+            if let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) {
+                packages.entry(name.to_owned()).or_insert(path);
+            }
+        }
+        for (name, path) in packages {
             let Ok((cflags, libs)) = query_pkg_flags(&name, || target.pkg_config(&self.pc_dirs))
             else {
                 continue;
@@ -159,6 +165,9 @@ impl Snapshot {
                 include_dirs,
                 cflags,
                 libs,
+                declared_libraries: parse_pc(&path)
+                    .map(|(package, _)| package.declared_libraries)
+                    .unwrap_or_default(),
             });
         }
     }
@@ -289,6 +298,7 @@ fn qt_private_package(public: &Package, version: &str) -> Option<Package> {
         include_dirs: vec![private],
         cflags: Vec::new(),
         libs: Vec::new(),
+        declared_libraries: public.declared_libraries.clone(),
     })
 }
 
@@ -496,12 +506,14 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
             .filter_map(|f| f.strip_prefix("-I"))
             .map(PathBuf::from),
     );
+    let libs = split_flags(&libs);
     Some((
         Package {
             name,
             include_dirs,
             cflags,
-            libs: split_flags(&libs),
+            declared_libraries: declared_library_names(&libs),
+            libs,
         },
         version,
     ))
@@ -561,6 +573,7 @@ mod tests {
                 format!("-I{}", core.display()),
             ],
             libs: vec!["-lQt6Gui".into(), "-lQt6Core".into()],
+            declared_libraries: vec!["Qt6Gui".into()],
         };
         assert!(qt_private_package(&public, "6.12.0").is_none());
         let private = qt_private_package(&public, current).unwrap();

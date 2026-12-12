@@ -382,9 +382,7 @@ fn discover(
             .map(|(name, _, scan)| (Some(name.as_str()), scan)),
     );
     for (name, files, scan) in scans {
-        let header_libraries = header_libraries(&system, scan.external, &name, |local| {
-            libs.contains_key(local)
-        })?;
+        let header_libraries = header_libraries(&system, scan.external, &name, &libs)?;
         let lib = libs.get_mut(&name).unwrap();
         lib.deps = scan.libs;
         lib.deps
@@ -694,9 +692,7 @@ fn discover_targets(
         let grammar = grammar::discover(&files)?;
 
         let mut system: Vec<SysDep> = Vec::new();
-        let header_libraries = header_libraries(ctx.system, scan.external, &name, |local| {
-            ctx.libs.contains_key(local)
-        })?;
+        let header_libraries = header_libraries(ctx.system, scan.external, &name, ctx.libs)?;
         let own = header_libraries.values().flatten().cloned();
         let from_libs = libs.iter().flat_map(|l| ctx.libs[l].system.iter().cloned());
         for dep in own.chain(from_libs) {
@@ -751,22 +747,25 @@ fn header_libraries(
     system: &System,
     headers: BTreeSet<String>,
     component: &str,
-    local_library: impl Fn(&str) -> bool,
+    local_libraries: &BTreeMap<String, Library>,
 ) -> Result<BTreeMap<String, Option<SysDep>>, String> {
     let snapshot = system.snapshot();
     let mut libraries = BTreeMap::new();
     for header in headers {
         system.check_header_provider(&header)?;
         let dependency = system.resolve(&header);
-        if let Some(SysDep::Pkg(installed)) = &dependency
-            && let Some(target) = installed.strip_prefix("KF6::")
+        if let Some(installed) = &dependency
+            && let Some(local) = system
+                .inferred_library_names(&header, installed)
+                .iter()
+                .find_map(|name| local_libraries.get(name))
         {
-            let local = format!("KF6{target}");
-            if local_library(&local) {
-                return Err(format!(
-                    "{component} needs <{header}>, but it was only found through installed target {installed}. Use a header from src/libs/{local} or generate it as part of this build."
-                ));
-            }
+            return Err(format!(
+                "{component} needs <{header}>, but provider {} links an installed library with the same name as '{}'. Use a header from {} or generate it as part of this build.",
+                installed.label(),
+                local.name,
+                local.dir.display()
+            ));
         }
         let is_system_header = || {
             snapshot

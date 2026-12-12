@@ -30,7 +30,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use turso::{Connection, Database, Value};
 
 /// Bump when the tables or the saved source-scan results change.
-const SCHEMA_VERSION: &str = "8"; // Invalidate provider choices from before exact package lookup.
+const SCHEMA_VERSION: &str = "9"; // Store each provider's direct library names.
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS toolchain (
     pkg_config INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS packages (
     ord INTEGER PRIMARY KEY, name TEXT NOT NULL, include_dirs TEXT NOT NULL,
-    cflags TEXT NOT NULL, libs TEXT NOT NULL);
+    cflags TEXT NOT NULL, libs TEXT NOT NULL, declared_libraries TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS headers (
     include_name TEXT PRIMARY KEY, kind TEXT, name TEXT, dir TEXT);
 CREATE TABLE IF NOT EXISTS pkg_flags (name TEXT PRIMARY KEY, cflags TEXT NOT NULL, libs TEXT NOT NULL);
@@ -264,13 +264,14 @@ impl Cache {
         .first()
         {
             let packages = self
-                .rows("SELECT name, include_dirs, cflags, libs FROM packages ORDER BY ord")?
+                .rows("SELECT name, include_dirs, cflags, libs, declared_libraries FROM packages ORDER BY ord")?
                 .iter()
                 .map(|r| Package {
                     name: text(&r[0]),
                     include_dirs: paths(&r[1]),
                     cflags: list(&r[2]),
                     libs: list(&r[3]),
+                    declared_libraries: list(&r[4]),
                 })
                 .collect();
             let snapshot = Snapshot {
@@ -383,12 +384,13 @@ impl Cache {
                     .enumerate()
                     .map(|(i, p)| {
                         format!(
-                            "({}, {}, {}, {}, {})",
+                            "({}, {}, {}, {}, {}, {})",
                             n * 200 + i,
                             quote(&p.name),
                             quote(&join_paths(&p.include_dirs)),
                             quote(&p.cflags.join("\n")),
-                            quote(&p.libs.join("\n"))
+                            quote(&p.libs.join("\n")),
+                            quote(&p.declared_libraries.join("\n"))
                         )
                     })
                     .collect();
@@ -563,6 +565,7 @@ mod tests {
                 include_dirs: vec!["/x/y".into()],
                 cflags: vec!["-I/x/y".into(), "-DA=1".into()],
                 libs: vec!["-lfoo".into()],
+                declared_libraries: vec!["foo".into()],
             }],
             pkg_config: true,
         };

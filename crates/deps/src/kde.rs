@@ -1,6 +1,6 @@
 //! KDE's installed library metadata. Read literal imported-target properties;
 //! never execute a project's CMake files or invoke CMake to build it.
-use crate::system::Package;
+use crate::system::{Package, library_artifact_name};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,7 +44,9 @@ fn properties(text: &str, prefix: &Path, targets: &mut BTreeMap<String, Target>)
                 "INTERFACE_INCLUDE_DIRECTORIES" => target.includes = values(),
                 "INTERFACE_LINK_LIBRARIES" => target.links = values(),
                 "INTERFACE_COMPILE_DEFINITIONS" => target.definitions = values(),
-                k if k.starts_with("IMPORTED_LOCATION_") => target.location = Some(value),
+                k if k == "IMPORTED_LOCATION" || k.starts_with("IMPORTED_LOCATION_") => {
+                    target.location = Some(value);
+                }
                 _ => {}
             }
         }
@@ -125,6 +127,13 @@ pub fn packages(lib_dirs: &[PathBuf], packages: &mut Vec<Package>) -> Vec<PathBu
             include_dirs: target.includes.iter().map(PathBuf::from).collect(),
             cflags,
             libs,
+            declared_libraries: target
+                .location
+                .as_deref()
+                .and_then(library_artifact_name)
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
         });
     }
     tracked

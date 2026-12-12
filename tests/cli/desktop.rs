@@ -9,11 +9,11 @@ fn a_kde_library_cannot_borrow_its_own_installed_headers() {
     project
         .write("src/libs/KF6Trial/trial.cpp", "#include <trial_export.h>\nint trial() { return 1; }\n")
         .write("sdk/include/trial_export.h", "")
-        .write("sdk/lib/libKF6Trial.so", "")
+        .write("sdk/lib/libKF6Trial.so.6", "")
         .write(
             "sdk/lib/cmake/KF6Trial/KF6TrialTargets.cmake",
             &format!(
-                "add_library(KF6::Trial SHARED IMPORTED)\nset_target_properties(KF6::Trial PROPERTIES\n  INTERFACE_INCLUDE_DIRECTORIES \"{}/sdk/include\"\n  IMPORTED_LOCATION \"{}/sdk/lib/libKF6Trial.so\"\n)\n",
+                "add_library(KF6::TrialSDK SHARED IMPORTED)\nset_target_properties(KF6::TrialSDK PROPERTIES\n  INTERFACE_INCLUDE_DIRECTORIES \"{}/sdk/include\"\n  IMPORTED_LOCATION \"{}/sdk/lib/libKF6Trial.so.6\"\n)\n",
                 project.dir.display(), project.dir.display(),
             ),
         );
@@ -27,7 +27,9 @@ fn a_kde_library_cannot_borrow_its_own_installed_headers() {
     let diagnostics = text(&output);
     assert!(!output.status.success(), "{diagnostics}");
     assert!(
-        diagnostics.contains("only found through installed target KF6::Trial"),
+        diagnostics.contains(
+            "provider KF6::TrialSDK links an installed library with the same name as 'KF6Trial'"
+        ),
         "{diagnostics}"
     );
     assert!(!diagnostics.contains("Compiling"), "{diagnostics}");

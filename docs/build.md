@@ -99,6 +99,12 @@ with `easypp export-cmake`.
   `-Wl,--as-needed`, so an unnecessary guess is dropped by the linker.
   `easypp info` shows what was picked.
 
+  If an inferred provider links a library with the same linker name as a
+  library in the checkout, Easypp asks for a checkout header. For example,
+  `#include "codec/codec.h"` selects the library under `src/libs/codec`.
+  Set `EASYPP_HEADER_PROVIDERS` for the header if you intend to use an
+  installed pkg-config provider.
+
   If several installed pkg-config packages provide a header, set
   `EASYPP_HEADER_PROVIDERS` to a JSON object mapping the header spelling to
   the exact package name. For example, on a machine that has both the GTK 3

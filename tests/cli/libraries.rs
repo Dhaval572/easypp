@@ -32,6 +32,107 @@ fn angled_includes_do_not_resolve_to_an_adjacent_header() {
 }
 
 #[test]
+fn rejects_an_installed_library_whose_linker_name_matches_the_checkout() {
+    if !have("pkg-config") || !have("ar") {
+        return;
+    }
+    let p = Project::temporary("installed-library-shadowing");
+    let test_source = "src/tests/client.c";
+    p.write("src/libs/shadowcodec/shadowcodec.h", "int codec_value(void);\n")
+        .write("src/libs/shadowcodec/codec.c", "int codec_value(void) { return 42; }\n")
+        .write("sdk/include/shadowcodec.h", "#define SDK_VALUE 17\n")
+        .write("sdk/bridge/bridge.h", "#define SDK_VALUE 17\n")
+        .write(
+            "sdk/pc/vendor-codec-sdk.pc",
+            "Name: Vendor Codec SDK\nDescription: fixture\nVersion: 1\nCflags: -I${pcfiledir}/../include\nLibs: -L${pcfiledir}/.. -lshadowcodec\n",
+        )
+        .write(
+            "sdk/pc/bridge.pc",
+            "Name: Bridge\nDescription: fixture\nVersion: 1\nCflags: -I${pcfiledir}/../bridge\nRequires: vendor-codec-sdk\n",
+        )
+        .write(test_source, "#include <shadowcodec.h>\nint main(void) { return SDK_VALUE != 17; }\n");
+    let archive = Command::new("ar")
+        .arg("rcs")
+        .arg(p.dir.join("sdk/libshadowcodec.a"))
+        .output()
+        .unwrap();
+    assert!(archive.status.success(), "{}", text(&archive));
+
+    let test = |pin: Option<&str>| {
+        let mut command = Command::new(easypp());
+        command
+            .args(["test", "--release"])
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", p.dir.join("sdk/pc"))
+            .env_remove("LMOD_CMD");
+        match pin {
+            Some(pin) => command.env("EASYPP_HEADER_PROVIDERS", pin),
+            None => command.env_remove("EASYPP_HEADER_PROVIDERS"),
+        };
+        command.output().unwrap()
+    };
+    let out = test(None);
+    let diagnostics = text(&out);
+    assert!(!out.status.success(), "{diagnostics}");
+    assert!(diagnostics.contains("provider vendor-codec-sdk links an installed library with the same name as 'shadowcodec'"), "{diagnostics}");
+    assert!(
+        diagnostics.contains("Use a header from src/libs/shadowcodec"),
+        "{diagnostics}"
+    );
+
+    let out = test(Some(r#"{"shadowcodec.h":"vendor-codec-sdk"}"#));
+    assert!(out.status.success(), "{}", text(&out));
+
+    p.write(
+        test_source,
+        "#include <bridge.h>\nint main(void) { return SDK_VALUE != 17; }\n",
+    );
+    let out = test(None);
+    assert!(out.status.success(), "{}", text(&out));
+
+    p.write(
+        test_source,
+        "#include <shadowcodec/shadowcodec.h>\nint main(void) { return codec_value() != 42; }\n",
+    );
+    let out = test(None);
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+#[test]
+fn rejects_an_inferred_archive_with_the_same_name_as_the_checkout() {
+    if !have("gcc") || !have("g++") {
+        return;
+    }
+    let p = Project::temporary("archive-shadowing");
+    p.write(
+        "src/libs/barecodec/local.c",
+        "int codec_value(void) { return 42; }\n",
+    )
+    .write("sdk/include/barecodec.h", "")
+    .write("sdk/lib/libbarecodec.a", "")
+    .write(
+        "src/bin/client.c",
+        "#include <barecodec.h>\nint main(void) { return 0; }\n",
+    );
+    let out = Command::new(easypp())
+        .args(["build", "--release"])
+        .current_dir(&p.dir)
+        .env("CC", "gcc")
+        .env("CXX", "g++")
+        .env("C_INCLUDE_PATH", p.dir.join("sdk/include"))
+        .env("LIBRARY_PATH", p.dir.join("sdk/lib"))
+        .env_remove("EASYPP_HEADER_PROVIDERS")
+        .output()
+        .unwrap();
+    let diagnostics = text(&out);
+    assert!(!out.status.success(), "{diagnostics}");
+    assert!(
+        diagnostics.contains("provider -lbarecodec"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
 fn links_a_chain_of_libraries_in_order() {
     let p = Project::new("chain");
     p.write("src/libs/c/c.hpp", "#pragma once\nint c();\n")
