@@ -1,7 +1,7 @@
 //! The code-generation inputs of one library or program.
 
 use super::{Need, Plan, Tool, Tools};
-use crate::qt::{self, QtFiles, dbus, translations, wayland};
+use crate::qt::{self, QtFiles, dbus, shaders, translations, wayland};
 use crate::system::{SysDep, System};
 use crate::{glib, grammar, kde};
 use std::collections::BTreeSet;
@@ -16,12 +16,14 @@ pub struct Inputs {
     dbus: Vec<dbus::Input>,
     translations: Vec<translations::Input>,
     wayland: Vec<wayland::Input>,
+    shaders: Vec<shaders::Input>,
     pub gresource: Vec<PathBuf>,
     pub grammar: Vec<grammar::Input>,
 }
 
 /// What a component's generators need to plan their commands.
 pub struct Context<'a> {
+    pub release: bool,
     pub tools: &'a Tools,
     /// The component's private output directory.
     pub gen_dir: &'a Path,
@@ -54,6 +56,7 @@ impl Inputs {
             dbus: dbus::discover(base, files)?,
             translations: translations::discover(base, files)?,
             wayland: wayland::discover(files, unresolved, system)?,
+            shaders: shaders::discover(base, files),
             gresource: glib::manifests(files),
             grammar: grammar::discover(files)?,
         })
@@ -65,7 +68,8 @@ impl Inputs {
             && self.kconfig.is_empty()
             && self.dbus.is_empty()
             && self.translations.is_empty()
-            && self.wayland.is_empty())
+            && self.wayland.is_empty()
+            && self.shaders.is_empty())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -84,6 +88,10 @@ impl Inputs {
         !self.wayland.is_empty()
     }
 
+    pub fn uses_shaders(&self) -> bool {
+        !self.shaders.is_empty()
+    }
+
     /// Generators these inputs run.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
@@ -95,8 +103,12 @@ impl Inputs {
         let moc = !self.qt.moc.is_empty() || !self.kconfig.is_empty() || self.uses_dbus();
         need(moc, Tool::Moc, "Qt code generation");
         need(!self.qt.ui.is_empty(), Tool::Uic, "Qt code generation");
-        let rcc = !self.qt.qrc.is_empty() || self.qt.qml.is_some() || !self.translations.is_empty();
+        let rcc = !self.qt.qrc.is_empty()
+            || self.qt.qml.is_some()
+            || !self.translations.is_empty()
+            || self.uses_shaders();
         need(rcc, Tool::Rcc, "Qt code generation");
+        need(self.uses_shaders(), Tool::Qsb, "Qt shader compilation");
         need(self.uses_dbus(), Tool::QDBusXml2Cpp, "Qt D-Bus generation");
         need(
             self.qt.qml.as_ref().is_some_and(|qml| qml.module.is_some()),
@@ -179,6 +191,11 @@ impl Inputs {
             "Qt translations need Qt 6 Core development files (Qt6Core via pkg-config)",
         )?;
         package(
+            self.uses_shaders(),
+            "Qt6Core",
+            "Qt shader resources need Qt 6 Core development files (Qt6Core via pkg-config)",
+        )?;
+        package(
             !self.gresource.is_empty(),
             "gio-2.0",
             "GResource manifests need GIO development headers",
@@ -230,6 +247,8 @@ impl Inputs {
                 input.plan(&mut plan, ctx);
             }
             qt::plan(&mut plan, &self.qt, &self.translations, ctx);
+            let module = self.qt.qml.as_ref().and_then(|qml| qml.module.as_ref());
+            shaders::plan(&mut plan, &self.shaders, module, ctx);
         }
         glib::plan(&mut plan, &self.gresource, ctx);
         grammar::plan(&mut plan, &self.grammar, &ctx.gen_dir.join("grammar"));
@@ -271,6 +290,9 @@ impl Inputs {
         }
         if !parts.is_empty() {
             lines.push(format!("qt: {}", parts.join("; ")));
+        }
+        if self.uses_shaders() {
+            lines.push(format!("qsb: {} shaders", self.shaders.len()));
         }
         lines.extend(
             self.gresource

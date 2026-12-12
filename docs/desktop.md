@@ -49,6 +49,13 @@
     See the [named module example](../examples/qt-qml-module).
     If a QML app fails to start because Qt reports a missing import,
     `easypp run` names the module and explains how to make it available.
+  - **Shaders** in a component's `shaders/` directory compile with Qt Shader
+    Tools (`qsb`). Easypp bundles `.vert`, `.frag`, and `.comp` sources as
+    shader packs and rebuilds them when an included shader file changes. For
+    example, `shaders/effects/tint.frag` is available at
+    `qrc:/shaders/effects/tint.frag.qsb`. Named QML modules get their shader
+    packs under `qrc:/qt/qml/<module path>/shaders/`. CMake export does not
+    support shader compilation yet.
   - **Translations** use `i18n/<locale>/<catalog>.ts` or `.po` within a library
     or executable directory. The Qt 6 Linguist tools compile and embed the catalogs.
     Qt loads an English catalog for plural forms and selects the preferred

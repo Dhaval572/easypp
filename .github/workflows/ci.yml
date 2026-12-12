@@ -41,7 +41,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             git rust clang gcc lld lldb openmp openmpi pkgconf cmake make ninja flex bison gettext diffutils cuda fftw hdf5 xxhash \
-            zlib sdl2-compat gtk4 boost boost-libs qt6-base qt6-declarative qt6-tools qt6-wayland wayland gtest catch2 \
+            zlib sdl2-compat gtk4 boost boost-libs qt6-base qt6-declarative qt6-shadertools qt6-tools qt6-wayland wayland gtest catch2 \
             libkdegames kcrash kdbusaddons kiconthemes vte4 fmt pcre2 python-pipx \
             aarch64-linux-gnu-gcc qemu-user arm-none-eabi-gcc qemu-system-arm
           /opt/cuda/bin/nvcc --version

@@ -117,6 +117,11 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
                 "cannot export {name:?}: CMake export does not support Qt translation generation yet"
             ));
         }
+        if inputs.uses_shaders() {
+            return Err(format!(
+                "cannot export {name:?}: CMake export does not support Qt shader compilation yet"
+            ));
+        }
         for source in sources
             .iter()
             .chain(&files.moc)

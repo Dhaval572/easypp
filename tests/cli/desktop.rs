@@ -590,6 +590,51 @@ int main(int argc, char **argv) {
 }
 
 #[test]
+#[ignore = "requires Qt 6 Shader Tools"]
+fn qt_shaders_rebuild_when_an_include_changes() {
+    let project = Project::temporary("qt-shader");
+    let include = "src/bin/check/shaders/colors.glsl";
+    project
+        .write(
+            "src/bin/check/main.cpp",
+            r#"#include <QCoreApplication>
+#include <QFile>
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    QFile shader(":/shaders/effects/sample.frag.qsb");
+    return !shader.open(QIODevice::ReadOnly) || shader.readAll().isEmpty();
+}
+"#,
+        )
+        .write(
+            "src/bin/check/shaders/effects/sample.frag",
+            r#"#version 440
+#extension GL_GOOGLE_include_directive: enable
+#include "../tint.glsl"
+
+layout(location = 0) out vec4 color;
+
+void main() { color = tint(); }
+"#,
+        )
+        .write(
+            "src/bin/check/shaders/tint.glsl",
+            "#include \"colors.glsl\"\n",
+        )
+        .write(include, "vec4 tint() { return vec4(1, 0, 0, 1); }\n");
+
+    let run = || project.ok(&["run", "-j4"]);
+    assert!(run().contains("Generating qsb"));
+    assert!(!run().contains("Generating"));
+    project.write(include, "vec4 tint() { return vec4(0, 1, 0, 1); }\n");
+    let output = run();
+    assert!(output.contains("Generating qsb"));
+    assert!(output.contains("Generating rcc (shaders)"));
+    assert!(!run().contains("Generating"));
+}
+
+#[test]
 #[ignore = "requires Qt 6 declarative tools, Qt Quick, and clang-tidy"]
 fn qt_qml_named_module_registers_and_lints_cpp_types() {
     let p = Project::new("qt-qml-module");

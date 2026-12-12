@@ -87,6 +87,7 @@ fn component(
     let mut moc_flags = base_includes();
     moc_flags.extend(cflags.iter().cloned());
     let plan = inputs.plan(&codegen::Context {
+        release: opts.release,
         tools: &project.tools,
         gen_dir: &gen_dir,
         moc_flags: &qt::moc_flags(&moc_flags),

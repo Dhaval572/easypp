@@ -35,6 +35,7 @@ pub const QML_MANIFEST: &str = "easypp_qml.qrc";
 pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 
 pub(crate) mod dbus;
+pub(crate) mod shaders;
 pub(crate) mod translations;
 pub(crate) mod wayland;
 
@@ -650,6 +651,7 @@ mod tests {
             qml: None,
         };
         let ctx = Context {
+            release: true,
             tools: &tools,
             gen_dir: Path::new("gen"),
             moc_flags: &["-DX".into()],

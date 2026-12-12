@@ -11,6 +11,7 @@ pub enum Tool {
     Moc,
     Uic,
     Rcc,
+    Qsb,
     QDBusXml2Cpp,
     QmlTypeRegistrar,
     QmlLint,
@@ -43,6 +44,7 @@ impl Tool {
             Self::Moc => "moc",
             Self::Uic => "uic",
             Self::Rcc => "rcc",
+            Self::Qsb => "qsb",
             Self::QDBusXml2Cpp => "qdbusxml2cpp",
             Self::QmlTypeRegistrar => "qmltyperegistrar",
             Self::QmlLint => "qmllint",
@@ -63,6 +65,7 @@ impl Tool {
             Self::Moc
             | Self::Uic
             | Self::Rcc
+            | Self::Qsb
             | Self::QDBusXml2Cpp
             | Self::QmlTypeRegistrar
             | Self::QmlLint
@@ -82,6 +85,7 @@ impl Tool {
     fn install(self) -> &'static str {
         match self {
             Self::Moc | Self::Uic | Self::Rcc => "install the Qt 6 base development tools",
+            Self::Qsb => "install the Qt 6 Shader Tools package",
             Self::QDBusXml2Cpp => "install the Qt 6 D-Bus development tools",
             Self::QmlTypeRegistrar | Self::QmlLint => {
                 "install the Qt 6 declarative development tools"
