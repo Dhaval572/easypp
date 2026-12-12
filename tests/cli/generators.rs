@@ -171,6 +171,37 @@ print(json.dumps([{"name": "escape", "component": "src/bin/demo",
 }
 
 #[test]
+fn project_generator_handles_replaced_files_and_directories() {
+    if !have("python3") {
+        return;
+    }
+    let project = Project::temporary("generator-output-layout");
+    project.write("src/bin/demo.cpp", "int main() {}\n").write(
+        "easypp/generate.py",
+        r#"import json
+from pathlib import Path
+import sys
+
+name = Path("data/output").read_text()
+if sys.argv[1] == "plan":
+    print(json.dumps([{"name": "config", "component": "src/bin/demo.cpp",
+                       "inputs": ["data/output"], "outputs": [name]}]))
+else:
+    (Path(sys.argv[3]) / name).write_text("generated")
+"#,
+    );
+    for path in ["config", "config/version.txt", "config"] {
+        project.write("data/output", path);
+        project.ok(&["build", "--release"]);
+        let output = project
+            .dir
+            .join("build/release/gen/project/src/bin/demo.cpp")
+            .join(path);
+        assert!(output.is_file(), "missing {}", output.display());
+    }
+}
+
+#[test]
 fn project_generator_rejects_a_cycle_before_running_any_jobs() {
     if !have("python3") {
         return;

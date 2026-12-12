@@ -41,6 +41,25 @@ struct ComponentFiles {
 }
 
 impl Generated {
+    fn from_plans<'a>(plans: impl Iterator<Item = &'a TaskPlan>) -> Self {
+        let mut generated = Self::default();
+        generated.inputs.insert(PathBuf::from(SCRIPT));
+        for plan in plans {
+            generated
+                .components
+                .entry(plan.task.component.clone())
+                .or_insert_with(|| ComponentFiles {
+                    directory: plan.directory.clone(),
+                    files: Vec::new(),
+                })
+                .files
+                .extend(plan.outputs());
+            generated.metadata.push(plan.state.clone());
+            generated.inputs.extend(plan.task.inputs.iter().cloned());
+        }
+        generated
+    }
+
     pub(crate) fn files(&self, component: &Path) -> &[PathBuf] {
         self.components
             .get(component)
@@ -116,6 +135,15 @@ struct TaskPlan {
     dependencies: BTreeSet<String>,
 }
 
+impl TaskPlan {
+    fn outputs(&self) -> impl Iterator<Item = PathBuf> {
+        self.task
+            .outputs
+            .iter()
+            .map(|file| self.directory.join(file))
+    }
+}
+
 pub(crate) fn generate(
     root: &Path,
     opts: &Options,
@@ -168,11 +196,14 @@ pub(crate) fn generate(
                 }))
     });
 
-    let mut generated = Generated::default();
-    generated.inputs.insert(PathBuf::from(SCRIPT));
+    let batches = schedule(plans)?;
+    let generated = Generated::from_plans(batches.iter().flatten());
+    // Remove obsolete paths before a new output needs to use the same path
+    // as a directory or vice versa.
+    prune_generated(opts, selection, &generated);
     let easypp = std::env::current_exe()
         .map_err(|error| format!("cannot locate easypp for {SCRIPT}: {error}"))?;
-    for batch in schedule(plans)? {
+    for batch in batches {
         let mut jobs = Vec::new();
         for plan in batch {
             let name = &plan.task.name;
@@ -182,12 +213,7 @@ pub(crate) fn generate(
                     path.display()
                 ));
             }
-            let files = plan
-                .task
-                .outputs
-                .iter()
-                .map(|file| plan.directory.join(file))
-                .collect::<Vec<_>>();
+            let files: Vec<_> = plan.outputs().collect();
             let state = serde_json::to_string(&plan.task).map_err(|error| error.to_string())?;
             generated::write_if_changed(&plan.state, &state)
                 .map_err(|error| format!("cannot record job '{name}': {error}"))?;
@@ -226,21 +252,9 @@ pub(crate) fn generate(
                     compiler: false,
                 });
             }
-            generated
-                .components
-                .entry(plan.task.component)
-                .or_insert_with(|| ComponentFiles {
-                    directory: plan.directory,
-                    files: Vec::new(),
-                })
-                .files
-                .extend(files);
-            generated.metadata.push(plan.state);
-            generated.inputs.extend(plan.task.inputs);
         }
         run_jobs(jobs, opts, None)?;
     }
-    prune_generated(opts, selection, &generated);
     Ok(generated)
 }
 
