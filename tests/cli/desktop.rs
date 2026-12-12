@@ -1,5 +1,55 @@
 use super::support::*;
 
+#[cfg(unix)]
+#[test]
+fn gettext_catalogs_are_generated_available_to_tests_and_installed() {
+    if !have("msgfmt") {
+        return;
+    }
+    let p = Project::temporary("gettext");
+    let catalog = "po/fr/hello.po";
+    let compiled = "locale/fr/LC_MESSAGES/hello.mo";
+    let source = r#"#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(void) {
+    const char *data = getenv("XDG_DATA_DIRS");
+    if (!data) return 1;
+    size_t length = strcspn(data, ":");
+    char path[4096];
+    if (snprintf(path, sizeof(path), "%.*s/locale/fr/LC_MESSAGES/hello.mo",
+            (int)length, data) >= (int)sizeof(path)) return 1;
+    FILE *catalog = fopen(path, "rb");
+    if (!catalog) return 1;
+    unsigned char magic[4];
+    size_t count = fread(magic, 1, sizeof(magic), catalog);
+    fclose(catalog);
+    return count != sizeof(magic) ||
+        (memcmp(magic, "\xde\x12\x04\x95", 4) &&
+         memcmp(magic, "\x95\x04\x12\xde", 4));
+}
+"#;
+    p.write(catalog, "msgid \"hello\"\nmsgstr \"bonjour\"\n")
+        .write("src/bin/check.c", source)
+        .write("src/tests/check_catalog.c", source);
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("Generating msgfmt"));
+    assert!(!run().contains("Generating msgfmt"));
+    assert!(p.ok(&["test", "--release"]).contains("1 passed; 0 failed"));
+    let prefix = p.dir.join("prefix");
+    p.ok(&["install", "--release", "--prefix", prefix.to_str().unwrap()]);
+    assert!(prefix.join("share").join(compiled).is_file());
+    p.remove(catalog);
+    p.ok(&["build", "--release"]);
+    assert!(
+        !p.dir
+            .join("build/release/gen/share")
+            .join(compiled)
+            .exists()
+    );
+}
+
 #[test]
 fn qt_translation_catalogs_work_in_static_and_shared_libraries() {
     let Ok(bindir) = Command::new("pkg-config")

@@ -257,6 +257,12 @@ fn snapshot(
         "dependencies": dependencies.into_iter().map(|dep| dependency(dep, opts)).collect::<Vec<_>>(),
         "libraries": libraries,
     });
+    if !project.gettext.is_empty() {
+        report["gettext"] = json!({
+            "msgfmt": process::program_identity("msgfmt"),
+            "catalogs": project.gettext.iter().map(|catalog| catalog.source()).collect::<Vec<_>>(),
+        });
+    }
     if matches!(
         kind,
         TargetKind::Programs | TargetKind::TestBuild { binaries: true }

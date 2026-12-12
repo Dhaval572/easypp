@@ -13,6 +13,9 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 pub fn write(project: &Project, force: bool, shared: bool) -> Result<(), String> {
+    if !project.gettext.is_empty() {
+        return Err("CMake export does not support gettext catalog generation yet".into());
+    }
     if project.modules.has_header_units() {
         return Err(
             "CMake export does not support C++ header units. Build this project with easypp."

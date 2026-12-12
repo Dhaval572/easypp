@@ -53,6 +53,15 @@ Bison grammars. A C++ grammar named `parser.ypp` produces
 directory for Bison's supporting headers. CMake export supports the C
 grammar layout.
 
+### Gettext
+
+Put gettext catalogs in `po/<locale>/<domain>.po` and install the gettext
+tools to make `msgfmt` available. Easypp compiles catalogs to the standard
+`locale/<locale>/LC_MESSAGES/<domain>.mo` layout. It adds the generated data
+directory to `XDG_DATA_DIRS` for programs and tests and installs the catalogs
+under `share/locale`. Projects that use plain libintl can pass the generated
+locale directory to `bindtextdomain`.
+
 ### C++ modules and header units
 
 - **C++ named modules**: put interfaces and partitions (for example, `.cppm`

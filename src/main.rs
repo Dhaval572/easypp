@@ -603,7 +603,7 @@ fn debug_bin(
         "Debugging",
         &builder::exe_path(opts, target).display().to_string(),
     );
-    runtime_data(&mut command, &project.root);
+    runtime_data(&mut command, &project.root, &exe);
     let status = command
         .args(&args.args)
         .current_dir(invoked_from)
@@ -616,13 +616,21 @@ fn debug_bin(
     Ok(exit_code(status))
 }
 
-/// data/ mirrors a shared-data installation prefix (e.g. data/kmines/themes).
-fn runtime_data(command: &mut Command, root: &Path) {
-    let data = root.join("data");
-    if data.is_dir() {
-        let mut paths = vec![data];
+/// Make generated shared data and the project's data/ available at runtime.
+fn runtime_data(command: &mut Command, root: &Path, exe: &Path) {
+    let generated = exe
+        .parent()
+        .and_then(Path::parent)
+        .map(|build| build.join("gen/share"));
+    let mut paths: Vec<_> = generated
+        .into_iter()
+        .chain(std::iter::once(root.join("data")))
+        .filter(|path| path.is_dir())
+        .collect();
+    if !paths.is_empty() {
         paths.extend(std::env::split_paths(
             &std::env::var_os("XDG_DATA_DIRS")
+                .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "/usr/local/share:/usr/share".into()),
         ));
         if let Ok(value) = std::env::join_paths(paths) {
@@ -679,7 +687,7 @@ fn launch_program(
     let mut command = cross::command(target, &exe)?;
     #[cfg(target_os = "linux")]
     slurm::clear_launch_environment(&mut command);
-    runtime_data(&mut command, root);
+    runtime_data(&mut command, root, &exe);
     command.args(&args.args).current_dir(invoked_from);
     let status = if qml {
         qt::run_qml(&mut command)
@@ -742,7 +750,15 @@ fn run_tests(
         .filter(|_| opts.shared)
         .map(|name| project.root.join(builder::library_path(opts, name)));
     let binaries = project.root.join(opts.dir()).join("bin");
-    let _stage = testrun::snapshot(&project.root, &mut tests, libraries, &binaries)?;
+    let generated = project.root.join(builder::generated_share(opts));
+    let catalogs = project.gettext.iter().map(|catalog| {
+        let relative = catalog.destination();
+        (
+            generated.join(relative),
+            Path::new("gen/share").join(relative),
+        )
+    });
+    let _stage = testrun::snapshot(&project.root, &mut tests, libraries, &binaries, catalogs)?;
     opts.release_project();
     if let Some(file) = results {
         file.phase = testrun::Phase::Run;

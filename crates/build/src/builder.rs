@@ -466,6 +466,12 @@ fn link_cuda_device_code(
 fn prune(plan: &BuildPlan<'_>) -> usize {
     let (project, opts) = (plan.project, plan.opts);
     let mut expected: HashSet<PathBuf> = HashSet::new();
+    expected.extend(
+        project
+            .gettext
+            .iter()
+            .map(|catalog| generated_share(opts).join(catalog.destination())),
+    );
     if plan.components().any(|c| c.plan.needs_moc()) {
         expected.insert(moc_predefines_path(opts));
     }
@@ -527,6 +533,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             "obj/thirdparty",
             "obj/gen/libs",
             "gen/libs",
+            "gen/share",
         ];
         if project.executables.binaries && project.executables.name.is_none() {
             directories.extend(["bin", "obj/bin", "obj/gen/bin", "gen/bin"]);
@@ -884,4 +891,8 @@ pub fn up_to_date(output: &Path, cmd: &[String], inputs: &[PathBuf]) -> bool {
         return false;
     }
     inputs.iter().all(|i| mtime(i).is_some_and(|m| m <= built))
+}
+
+pub fn generated_share(opts: &Options) -> PathBuf {
+    opts.dir().join("gen/share")
 }

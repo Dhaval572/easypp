@@ -26,7 +26,7 @@ use easypp_core::{
     ui,
 };
 use easypp_deps::{
-    conan, glib, grammar, kde,
+    conan, gettext, glib, grammar, kde,
     qt::{self, QtFiles, QtTools},
     system::{SysDep, System},
 };
@@ -126,6 +126,7 @@ pub struct Project {
     pub system_includes: Vec<PathBuf>,
     /// moc/uic/rcc, when some component needs them.
     pub qt_tools: Option<QtTools>,
+    pub gettext: Vec<gettext::Catalog>,
     pub modules: crate::modules::Modules,
     pub(crate) executables: ExecutableSelection,
 }
@@ -595,6 +596,7 @@ fn discover(
         tests,
         system_includes,
         qt_tools,
+        gettext: gettext::discover()?,
         modules,
         executables,
     })

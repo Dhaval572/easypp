@@ -35,15 +35,15 @@ pub fn snapshot(
     tests: &mut [Test],
     libraries: impl Iterator<Item = PathBuf>,
     binaries: &Path,
+    catalogs: impl Iterator<Item = (PathBuf, PathBuf)>,
 ) -> std::result::Result<tempfile::TempDir, String> {
     let stage = tempfile::Builder::new()
         .prefix(".easypp-tests-")
         .tempdir_in(root)
         .map_err(|error| format!("cannot prepare test executables: {error}"))?;
-    let link = |source: &Path, directory: &str| {
-        let directory = stage.path().join(directory);
-        let destination = directory.join(source.file_name().unwrap());
-        std::fs::create_dir_all(&directory)
+    let link = |source: &Path, relative: &Path| {
+        let destination = stage.path().join(relative);
+        std::fs::create_dir_all(destination.parent().unwrap())
             .and_then(|()| {
                 std::fs::hard_link(source, &destination)
                     .or_else(|_| std::fs::copy(source, &destination).map(|_| ()))
@@ -51,18 +51,24 @@ pub fn snapshot(
             .map_err(|error| format!("cannot stage {} for testing: {error}", source.display()))?;
         Ok::<_, String>(destination)
     };
+    for (source, relative) in catalogs {
+        link(&source, &relative)?;
+    }
     for lib in libraries.filter(|path| path.is_file()) {
-        link(&lib, "lib")?;
+        link(&lib, &Path::new("lib").join(lib.file_name().unwrap()))?;
     }
     if std::fs::symlink_metadata(binaries).is_ok_and(|metadata| metadata.is_dir()) {
         for binary in layout::sorted_entries(binaries) {
             if std::fs::symlink_metadata(&binary).is_ok_and(|metadata| metadata.is_file()) {
-                link(&binary, "bin")?;
+                link(&binary, &Path::new("bin").join(binary.file_name().unwrap()))?;
             }
         }
     }
     for test in tests {
-        test.exe = link(&test.exe, "tests")?;
+        test.exe = link(
+            &test.exe,
+            &Path::new("tests").join(test.exe.file_name().unwrap()),
+        )?;
     }
     Ok(stage)
 }
@@ -409,6 +415,7 @@ fn run_one(
 ) -> Result {
     let start = Instant::now();
     let child = cross::command(cross, &test.exe).and_then(|mut command| {
+        crate::runtime_data(&mut command, root, &test.exe);
         command
             .args(args)
             .current_dir(root)
@@ -524,6 +531,7 @@ fn run_one(
     let (mut out, mut err) = (Capture::default(), Capture::default());
     let outcome = cross::command(cross, &test.exe)
         .and_then(|mut command| {
+            crate::runtime_data(&mut command, root, &test.exe);
             let mut child = command
                 .args(args)
                 .current_dir(root)

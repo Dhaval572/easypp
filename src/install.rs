@@ -115,6 +115,17 @@ pub fn run(
     if fs::symlink_metadata(data).is_ok_and(|metadata| !metadata.is_dir()) {
         return Err("data/ must be a directory".into());
     }
+    let mut add_data = |source: PathBuf, destination: PathBuf| {
+        if let Some(other) = files.insert(destination.clone(), source.clone()) {
+            return Err(format!(
+                "{} and {} would both install as {}",
+                other.display(),
+                source.display(),
+                destination.display()
+            ));
+        }
+        Ok(())
+    };
     walk(data, true, &mut |path, kind| {
         if !kind.is_file() {
             return Err(format!(
@@ -123,17 +134,14 @@ pub fn run(
             ));
         }
         let relative = path.strip_prefix("data").unwrap();
-        let dest = data_destination(relative);
-        if let Some(other) = files.insert(dest.clone(), path.to_path_buf()) {
-            return Err(format!(
-                "{} and {} would both install as {}",
-                other.display(),
-                path.display(),
-                dest.display()
-            ));
-        }
-        Ok(())
+        add_data(path.to_path_buf(), data_destination(relative))
     })?;
+    let generated = builder::generated_share(opts);
+    for catalog in &project.gettext {
+        let destination = Path::new("share").join(catalog.destination());
+        let source = generated.join(catalog.destination());
+        add_data(source, destination)?;
+    }
     if files.is_empty() {
         return Err("there are no programs, libraries, headers, or data files to install".into());
     }

@@ -365,6 +365,13 @@ pub(super) fn run_codegen(
         generated::write_if_changed(path, contents)
             .map_err(|e| format!("cannot write Qt generated input {}: {e}", path.display()))?;
     }
+    let share = super::generated_share(opts);
+    let catalogs: Vec<_> = project
+        .gettext
+        .iter()
+        .map(|catalog| catalog.step(&share))
+        .collect();
+    run_generated(project, opts, catalogs.iter())?;
     run_generated(
         project,
         opts,
