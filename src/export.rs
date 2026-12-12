@@ -137,6 +137,12 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
     };
     for lib in project.libs.values() {
         check_path(&lib.dir)?;
+        if lib.qt.qml.as_ref().is_some_and(|qml| qml.module.is_some()) {
+            return Err(format!(
+                "cannot export {:?}: CMake export does not support named QML libraries yet",
+                lib.name
+            ));
+        }
         check_sources(&lib.name, &lib.sources, &lib.qt, &lib.gresource)?;
         for input in &lib.grammar {
             check_path(&input.path)?;

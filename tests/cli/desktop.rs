@@ -396,6 +396,58 @@ fn qt_qml_resources_build_and_regenerate() {
 }
 
 #[test]
+#[ignore = "requires Qt 6 declarative development tools"]
+fn qt_qml_named_library_registers_cpp_types_under_both_linkages() {
+    let project = Project::temporary("qt-qml-library");
+    project
+        .write(
+            "src/libs/counter/qml/qmldir",
+            "module Easypp.Library\ntypeinfo easypp.qmltypes\n",
+        )
+        .write(
+            "src/libs/counter/counter.h",
+            r#"#pragma once
+#include <QObject>
+#include <QtQml/qqmlregistration.h>
+
+class Counter : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    Q_PROPERTY(int value READ value CONSTANT)
+public:
+    int value() const { return 7; }
+};
+"#,
+        )
+        .write(
+            "src/bin/check.cpp",
+            r#"#include <counter/counter.h>
+#include <QCoreApplication>
+#include <QFile>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QVariant>
+#include <memory>
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData("import Easypp.Library 1.0\nCounter {}", QUrl());
+    std::unique_ptr<QObject> object(component.create());
+    return !object || object->property("value").toInt() != 7
+        || !QFile::exists(":/qt/qml/Easypp/Library/qmldir");
+}
+"#,
+        );
+    for linkage in ["static", "shared"] {
+        let run = || project.ok(&["run", "--release", "--linkage", linkage, "-j4"]);
+        assert!(run().contains("Generating qmltyperegistrar"));
+        assert!(!run().contains("Generating"));
+    }
+}
+
+#[test]
 #[ignore = "requires Qt 6 declarative tools, Qt Quick, and clang-tidy"]
 fn qt_qml_named_module_registers_and_lints_cpp_types() {
     let p = Project::new("qt-qml-module");

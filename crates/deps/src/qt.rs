@@ -292,7 +292,10 @@ fn included_moc_headers(files: &[PathBuf], moc: &[PathBuf]) -> Result<HashSet<Pa
 }
 
 fn qml_module(base: &Path) -> Result<Option<QmlModule>, String> {
-    if !base.starts_with(layout::BIN_DIR) && !base.starts_with(layout::TESTS_DIR) {
+    if ![layout::BIN_DIR, layout::LIBS_DIR, layout::TESTS_DIR]
+        .iter()
+        .any(|dir| base.starts_with(dir))
+    {
         return Ok(None);
     }
     let qmldir = base.join("qml/qmldir");
@@ -491,7 +494,7 @@ pub struct Plan {
     pub generate: Vec<Step>,
     /// Generated sources compiled into the component itself (moc_*.cpp).
     pub sources: Vec<PathBuf>,
-    /// Generated resource sources (qrc_*.cpp), linked directly into programs.
+    /// Generated resource and registration sources, linked directly into programs.
     pub resources: Vec<PathBuf>,
     pub generated_files: Vec<(PathBuf, String)>,
     pub qml_registration: Option<Step>,
@@ -704,7 +707,9 @@ pub fn plan(
                 additional_outputs: vec![typeinfo.clone()],
                 cmd,
             });
-            plan.sources.push(registration);
+            // The initializer must run even when the program does not use a
+            // symbol from this object, as with a resource in a static archive.
+            plan.resources.push(registration);
             inputs.push(typeinfo);
             let _ = writeln!(contents, "  <file>{QML_TYPEINFO}</file>");
         }
