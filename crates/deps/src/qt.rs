@@ -17,12 +17,12 @@ use crate::codegen::{Context, Plan, Role, Stage, Step, Tool};
 use crate::system::SysDep;
 use easypp_core::{
     layout,
-    source::{Lang, include_target, include_tokens},
+    source::{Lang, include_target, include_tokens, is_header},
     ui,
 };
 use quick_xml::escape::escape;
 use quick_xml::{Reader, events::Event};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -56,7 +56,7 @@ pub fn sdk_metatypes_directory(registrar: &Path) -> Option<PathBuf> {
 /// The Qt inputs of one library or program.
 #[derive(Debug, Default, Clone)]
 pub struct QtFiles {
-    /// Headers and sources containing Q_OBJECT and friends.
+    /// Headers and sources containing Q_OBJECT and friends, or requested by an explicit include.
     pub moc: Vec<PathBuf>,
     included_moc: HashSet<PathBuf>,
     pub ui: Vec<PathBuf>,
@@ -99,7 +99,12 @@ impl QtFiles {
             .collect();
     }
 
-    pub fn from_files(base: &Path, files: &[PathBuf], moc: Vec<PathBuf>) -> Result<Self, String> {
+    pub fn from_files(
+        base: &Path,
+        files: &[PathBuf],
+        mut moc: Vec<PathBuf>,
+        unresolved: &BTreeSet<String>,
+    ) -> Result<Self, String> {
         let with_ext = |ext: &str| -> Vec<PathBuf> {
             files
                 .iter()
@@ -166,7 +171,14 @@ impl QtFiles {
         } else {
             None
         };
-        let included_moc = included_moc_headers(files, &moc)?;
+        let included_moc = included_moc_headers(files, unresolved)?;
+        for header in &included_moc {
+            if !moc.contains(header) {
+                moc.push(header.clone());
+            }
+        }
+        moc.sort_unstable();
+        moc.dedup();
         Ok(QtFiles {
             moc,
             included_moc,
@@ -193,15 +205,22 @@ impl QtFiles {
     }
 }
 
-fn included_moc_headers(files: &[PathBuf], moc: &[PathBuf]) -> Result<HashSet<PathBuf>, String> {
-    let headers: Vec<_> = moc
-        .iter()
-        .filter(|input| Lang::of(input).is_none())
-        .collect();
+fn moc_header_stem(include: &str) -> Option<&str> {
+    include.strip_prefix("moc_")?.strip_suffix(".cpp")
+}
+
+fn included_moc_headers(
+    files: &[PathBuf],
+    unresolved: &BTreeSet<String>,
+) -> Result<HashSet<PathBuf>, String> {
     let mut included = HashSet::new();
-    if headers.is_empty() {
+    if !unresolved
+        .iter()
+        .any(|name| moc_header_stem(name).is_some())
+    {
         return Ok(included);
     }
+    let headers: Vec<_> = files.iter().filter(|input| is_header(input)).collect();
     let mut outputs = std::collections::HashMap::new();
     for source in files
         .iter()
@@ -211,9 +230,7 @@ fn included_moc_headers(files: &[PathBuf], moc: &[PathBuf]) -> Result<HashSet<Pa
             .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
         for token in include_tokens(&text) {
             let (include, _) = include_target(&token);
-            let Some(stem) = include
-                .strip_prefix("moc_")
-                .and_then(|name| name.strip_suffix(".cpp"))
+            let Some(stem) = moc_header_stem(include).filter(|_| unresolved.contains(include))
             else {
                 continue;
             };

@@ -320,7 +320,7 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
     project
         .write(
             "src/libs/counter/counter.hpp",
-            "#pragma once\n#include <QObject>\n#ifdef __GNUC__\nclass Counter : public QObject {\n    Q_OBJECT\n};\n#endif\n",
+            "#pragma once\n#include <QObject>\n#ifdef __GNUC__\n#define DECLARE_COUNTER(Name) class Name : public QObject { Q_OBJECT };\nDECLARE_COUNTER(Counter)\n#endif\n",
         )
         .write(
             "src/libs/counter/counter.cpp",

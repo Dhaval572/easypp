@@ -53,7 +53,7 @@ impl Inputs {
             kde::kconfig_schema(config)?;
         }
         Ok(Self {
-            qt: QtFiles::from_files(base, files, moc)?,
+            qt: QtFiles::from_files(base, files, moc, unresolved)?,
             kconfig,
             dbus: dbus::discover(base, files)?,
             translations: translations::discover(base, files)?,
