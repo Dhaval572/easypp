@@ -201,6 +201,50 @@ msgstr[1] "%n files"
         changed.lines().any(|line| line == "un document"),
         "{changed}"
     );
+
+    p.write(
+        "src/bin/late.cpp",
+        r#"#include <QCoreApplication>
+#include <QLibrary>
+#include <thread>
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    bool loaded = false;
+    std::thread loader([&] {
+        QLibrary library(QString::fromLocal8Bit(argv[1]));
+        library.setLoadHints(QLibrary::PreventUnloadHint);
+        loaded = library.load();
+    });
+    loader.join();
+    QCoreApplication::processEvents();
+    return !loaded || QCoreApplication::translate("Phrases", "%n file(s)", nullptr, 1)
+        != QStringLiteral("un document");
+}
+"#,
+    );
+    let output = Command::new(easypp())
+        .args([
+            "run",
+            "--release",
+            "--linkage",
+            "shared",
+            "late",
+            "--",
+            "./build/shared/release/lib/phrases",
+        ])
+        .current_dir(&p.dir)
+        .env("LANGUAGE", "fr_CA")
+        .env("QT_FORCE_STDERR_LOGGING", "1")
+        .output()
+        .unwrap();
+    let diagnostics = text(&output);
+    assert!(output.status.success(), "{diagnostics}");
+    assert!(
+        !diagnostics.contains("Cannot create children"),
+        "{diagnostics}"
+    );
 }
 
 #[test]
