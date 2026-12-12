@@ -110,7 +110,7 @@ fn run_action(
     {
         let current = std::env::current_dir().map_err(|error| error.to_string())?;
         let root = layout::find_root(&current)?;
-        let mut names = project::test_names(&root)?;
+        let mut names = project::test_names(&root, &Options::try_from(build)?)?;
         names.retain(|name| args.matches(name));
         if names.is_empty() {
             eprintln!("{}", args.no_matches());

@@ -144,13 +144,14 @@ impl TaskPlan {
     }
 }
 
-pub(crate) fn generate(
-    root: &Path,
-    opts: &Options,
-    selection: &ExecutableSelection,
-) -> Result<Generated, String> {
+struct HookPlan {
+    python: PathBuf,
+    tasks: BTreeMap<String, TaskPlan>,
+}
+
+fn read_plan(root: &Path, opts: &Options) -> Result<Option<HookPlan>, String> {
     if !exists(root)? {
-        return Ok(Generated::default());
+        return Ok(None);
     }
     let script = root.join(SCRIPT);
     generated::open_regular(&script).map_err(|error| format!("cannot read {SCRIPT}: {error}"))?;
@@ -184,7 +185,34 @@ pub(crate) fn generate(
     let tasks: Vec<Task> = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("{SCRIPT} plan must print a JSON array of jobs: {error}"))?;
 
-    let mut plans = plan_tasks(root, opts, tasks)?;
+    let tasks = plan_tasks(root, opts, tasks)?;
+    Ok(Some(HookPlan { python, tasks }))
+}
+
+/// Read declared files without running generation jobs.
+pub(crate) fn declared_files(root: &Path, opts: &Options) -> Result<Generated, String> {
+    Ok(
+        read_plan(root, opts)?.map_or_else(Generated::default, |plan| {
+            Generated::from_plans(plan.tasks.values())
+        }),
+    )
+}
+
+pub(crate) fn generate(
+    root: &Path,
+    opts: &Options,
+    selection: &ExecutableSelection,
+    observe: impl FnOnce(&Generated),
+) -> Result<Generated, String> {
+    let Some(HookPlan {
+        python,
+        tasks: mut plans,
+    }) = read_plan(root, opts)?
+    else {
+        let generated = Generated::default();
+        observe(&generated);
+        return Ok(generated);
+    };
     plans.retain(|_, plan| {
         let component = &plan.task.component;
         component.starts_with(LIBS_DIR)
@@ -196,8 +224,9 @@ pub(crate) fn generate(
                 }))
     });
 
+    let generated = Generated::from_plans(plans.values());
+    observe(&generated);
     let batches = schedule(plans)?;
-    let generated = Generated::from_plans(batches.iter().flatten());
     // Remove obsolete paths before a new output needs to use the same path
     // as a directory or vice versa.
     prune_generated(opts, selection, &generated);

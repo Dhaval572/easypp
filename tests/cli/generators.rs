@@ -1,4 +1,10 @@
-use super::support::{Project, have};
+use super::support::{Project, easypp, have};
+use std::{
+    fs,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn generated_library_headers_use_the_public_include_namespace() {
@@ -199,6 +205,74 @@ else:
             .join(path);
         assert!(output.is_file(), "missing {}", output.display());
     }
+}
+
+#[test]
+fn lists_generated_tests_without_running_generation_jobs() {
+    if !have("python3") {
+        return;
+    }
+    let project = Project::temporary("list-generated-tests");
+    project.write("src/tests/generated/.keep", "").write(
+        "easypp/generate.py",
+        r#"import json
+from pathlib import Path
+import sys
+
+if sys.argv[1] == "plan":
+    print(json.dumps([{"name": "test", "component": "src/tests/generated",
+                       "outputs": ["main.cpp"]}]))
+else:
+    (Path(sys.argv[3]) / "main.cpp").write_text("int main() {}\n")
+"#,
+    );
+    assert_eq!(project.ok(&["test", "--list"]).trim(), "generated");
+    assert!(!project.exists("build"));
+    assert!(project.ok(&["test", "--release"]).contains("1 passed"));
+}
+
+#[test]
+fn watch_recovers_when_a_missing_generator_input_is_created() {
+    if !have("python3") {
+        return;
+    }
+    let project = Project::temporary("watch-generator-inputs");
+    project.write("src/bin/demo.cpp", "int main() {}\n").write(
+        "easypp/generate.py",
+        r#"import json
+from pathlib import Path
+import sys
+
+if sys.argv[1] == "plan":
+    print(json.dumps([{"name": "data", "component": "src/bin/demo.cpp",
+                       "inputs": ["data/input"], "outputs": ["data.txt"]}]))
+else:
+    (Path(sys.argv[3]) / "data.txt").write_text(Path("data/input").read_text())
+"#,
+    );
+    let log_path = project.dir.join("watch.log");
+    let mut watch = Command::new(easypp())
+        .current_dir(&project.dir)
+        .args(["watch", "--release"])
+        .stderr(fs::File::create(&log_path).unwrap())
+        .spawn()
+        .unwrap();
+    let wait = |condition: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !condition() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(25));
+        }
+        condition()
+    };
+    let reported_missing = wait(&|| {
+        fs::read_to_string(&log_path).is_ok_and(|log| log.contains("missing input data/input"))
+    });
+    project.write("data/input", "created");
+    let generated = wait(&|| project.exists("build/release/gen/project/src/bin/demo.cpp/data.txt"));
+    let _ = watch.kill();
+    watch.wait().unwrap();
+    let log = fs::read_to_string(log_path).unwrap();
+    assert!(reported_missing && generated, "{log}");
 }
 
 #[test]

@@ -133,10 +133,6 @@ pub struct Project {
 }
 
 impl Project {
-    pub fn generator_inputs(&self) -> impl Iterator<Item = &Path> {
-        self.generated.inputs().map(PathBuf::as_path)
-    }
-
     pub fn generated_files<'a>(
         &'a self,
         component: &Path,
@@ -182,7 +178,7 @@ pub fn load_selected(
     opts: &Options,
     executables: ExecutableSelection,
 ) -> Result<Project, String> {
-    load_project(root, opts, executables, false)
+    load_project(root, opts, executables, || Ok(Generated::default()))
 }
 
 /// Discovers a project after making its custom generated inputs available.
@@ -191,14 +187,31 @@ pub fn load_for_build(
     opts: &Options,
     executables: ExecutableSelection,
 ) -> Result<Project, String> {
-    load_project(root, opts, executables, true)
+    load_project(root, opts, executables.clone(), || {
+        generator_hook::generate(root, opts, &executables, |_| {})
+    })
+}
+
+/// Publish watched inputs as soon as the hook declares them, even on a failed build.
+pub fn load_for_watch(
+    root: &Path,
+    opts: &Options,
+    inputs: &mut BTreeSet<PathBuf>,
+) -> Result<Project, String> {
+    load_project(root, opts, ExecutableSelection::ALL, || {
+        generator_hook::generate(root, opts, &ExecutableSelection::ALL, |generated| {
+            inputs.clear();
+            inputs.insert(PathBuf::from(GENERATOR_SCRIPT));
+            inputs.extend(generated.inputs().cloned());
+        })
+    })
 }
 
 fn load_project(
     root: &Path,
     opts: &Options,
     executables: ExecutableSelection,
-    run_generator: bool,
+    generate: impl FnOnce() -> Result<Generated, String>,
 ) -> Result<Project, String> {
     if let Some(target) = &opts.cross {
         target.check_sysroot()?;
@@ -208,11 +221,7 @@ fn load_project(
     } else if root.join("conanfile.txt").is_file() {
         return Err("This cross target does not use Conan dependencies. Install the ARM64 packages in its sysroot.".into());
     }
-    let generated = if run_generator {
-        generator_hook::generate(root, opts, &executables)?
-    } else {
-        Generated::default()
-    };
+    let generated = generate()?;
     let mut cache = if opts.cache {
         match Cache::open(&opts.cache_dir()) {
             Ok(cache) => Some(cache),
@@ -320,7 +329,7 @@ fn discover(
             }
             continue;
         }
-        let files = component_files(&entry, &generated);
+        let files = component_files(&entry, generated.files(&entry));
         let lib = Library::new(file_name(&entry), entry, files, false);
         libs.insert(lib.name.clone(), lib);
     }
@@ -422,7 +431,7 @@ fn discover(
                         if !visited.insert(path.clone()) {
                             continue;
                         }
-                        let files = component_files(&path, &generated);
+                        let files = component_files(&path, generated.files(&path));
                         let scan = resolver.scan(
                             files,
                             None,
@@ -451,7 +460,7 @@ fn discover(
             let files = if lib.third_party {
                 thirdparty_files(&lib.dir)
             } else {
-                component_files(&lib.dir, &generated)
+                component_files(&lib.dir, generated.files(&lib.dir))
             };
             let scan = resolver.scan(
                 files.clone(),
@@ -659,13 +668,13 @@ struct TargetLayout {
     sources: Vec<PathBuf>,
 }
 
-fn component_files(entry: &Path, generated: &Generated) -> Vec<PathBuf> {
+fn component_files(entry: &Path, generated: &[PathBuf]) -> Vec<PathBuf> {
     let mut files = if entry.is_dir() {
         walk(entry)
     } else {
         vec![entry.to_path_buf()]
     };
-    files.extend_from_slice(generated.files(entry));
+    files.extend_from_slice(generated);
     files
 }
 
@@ -673,6 +682,7 @@ fn target_layouts(
     dir: &Path,
     selected: Option<&str>,
     generated: &Generated,
+    root: &Path,
 ) -> Result<Vec<TargetLayout>, String> {
     let mut targets = Vec::new();
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
@@ -684,7 +694,8 @@ fn target_layouts(
         if selected.is_some_and(|selected| selected != name) {
             continue;
         }
-        let files = component_files(&entry, generated);
+        let relative = entry.strip_prefix(root).unwrap_or(&entry);
+        let files = component_files(&entry, generated.files(relative));
         let sources: Vec<PathBuf> = files
             .iter()
             .filter(|f| Lang::of(f).is_some())
@@ -718,9 +729,10 @@ fn target_layouts(
     Ok(targets)
 }
 
-pub fn test_names(root: &Path) -> Result<Vec<String>, String> {
+pub fn test_names(root: &Path, opts: &Options) -> Result<Vec<String>, String> {
+    let generated = generator_hook::declared_files(root, opts)?;
     Ok(
-        target_layouts(&root.join(TESTS_DIR), None, &Generated::default())?
+        target_layouts(&root.join(TESTS_DIR), None, &generated, root)?
             .into_iter()
             .map(|target| target.name)
             .collect(),
@@ -741,6 +753,7 @@ fn discover_targets(
                 Path::new(directory),
                 executables.name.as_deref(),
                 ctx.generated,
+                Path::new(""),
             )? {
                 let scan = ctx.resolver.scan(
                     layout.files.clone(),
