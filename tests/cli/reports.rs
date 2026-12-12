@@ -15,6 +15,27 @@ fn frozen_build_rejects_an_unsupported_report_schema_before_compiling() {
 }
 
 #[test]
+fn frozen_commands_reject_project_generators_before_planning() {
+    let project = Project::temporary("frozen-project-generator");
+    project
+        .write("src/bin/check.cpp", "int main() {}\n")
+        .write("src/tests/check.cpp", "int main() {}\n")
+        .write("expected.json", r#"{"schema_version":1}"#)
+        .write(
+            "easypp/generate.py",
+            "from pathlib import Path\nPath('generator-ran').touch()\nprint('[]')\n",
+        );
+    for action in ["build", "test"] {
+        let diagnostics = project.fails(&[action, "--frozen", "expected.json"]);
+        assert!(
+            diagnostics.contains("--frozen cannot verify projects that use easypp/generate.py"),
+            "{diagnostics}"
+        );
+        assert!(!project.exists("generator-ran"));
+    }
+}
+
+#[test]
 fn frozen_build_detects_flag_changes_in_cached_package_metadata() {
     if !have("pkg-config") {
         return;

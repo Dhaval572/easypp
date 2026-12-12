@@ -35,7 +35,7 @@ use easypp_deps::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub use crate::builder::generator_hook::SCRIPT as GENERATOR_SCRIPT;
+pub use crate::builder::generator_hook::{SCRIPT as GENERATOR_SCRIPT, exists as has_generator};
 
 #[derive(Debug)]
 pub struct Library {

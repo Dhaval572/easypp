@@ -19,6 +19,14 @@ use std::path::{Component, Path, PathBuf};
 
 pub const SCRIPT: &str = "easypp/generate.py";
 
+pub fn exists(root: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(root.join(SCRIPT)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("cannot read {SCRIPT}: {error}")),
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Generated {
     components: BTreeMap<PathBuf, ComponentFiles>,
@@ -99,14 +107,10 @@ pub(crate) fn generate(
     opts: &Options,
     selection: &ExecutableSelection,
 ) -> Result<Generated, String> {
-    let script = root.join(SCRIPT);
-    match fs::symlink_metadata(&script) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Generated::default());
-        }
-        Err(error) => return Err(format!("cannot read {SCRIPT}: {error}")),
+    if !exists(root)? {
+        return Ok(Generated::default());
     }
+    let script = root.join(SCRIPT);
     generated::open_regular(&script).map_err(|error| format!("cannot read {SCRIPT}: {error}"))?;
     let python = process::find_in_path("python3")
         .or_else(|| {

@@ -255,6 +255,7 @@ fn run_action(
         );
     }
     let expected = if let Some(path) = environment.and_then(|args| args.frozen.as_deref()) {
+        let report = report::read(path)?;
         if matches!(action, Actions::Build { .. })
             && !selected_build
             && (opts.board.is_some()
@@ -263,7 +264,13 @@ fn run_action(
         {
             return Err("--frozen currently supports user-space projects only".into());
         }
-        Some(report::read(path)?)
+        if project::has_generator(&root)? {
+            return Err(format!(
+                "--frozen cannot verify projects that use {}",
+                project::GENERATOR_SCRIPT
+            ));
+        }
+        Some(report)
     } else {
         None
     };
@@ -473,7 +480,7 @@ fn run_action(
         }
         Actions::Debug(args) => debug_bin(&project, &mut opts, &args, &invoked_from),
         Actions::ExportCmake { force } => {
-            if Path::new(project::GENERATOR_SCRIPT).exists() {
+            if project::has_generator(&root)? {
                 return Err(format!(
                     "CMake export cannot represent the generator in {}",
                     project::GENERATOR_SCRIPT

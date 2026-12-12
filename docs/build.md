@@ -99,7 +99,8 @@ The component can include generated headers and compile generated C and C++
 sources. A generated `.qrc` goes through `rcc`, which also tracks the assets
 it references. The `info` and `doctor` commands inspect the source tree
 without running the hook. CMake export reports an error for projects with
-this hook.
+this hook. Frozen builds and tests reject projects with a hook before invoking
+Python because the frozen report cannot verify custom generation.
 
 ### Gettext
 
