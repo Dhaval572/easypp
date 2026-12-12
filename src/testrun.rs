@@ -1,7 +1,7 @@
 //! Runs test programs: in parallel, with a time limit each, output shown only
 //! for the ones that fail.
 
-use easypp_core::{cross, parallel, ui};
+use easypp_core::{cross, layout, parallel, ui};
 #[cfg(unix)]
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 #[cfg(unix)]
@@ -28,12 +28,13 @@ pub struct Test {
     pub exe: PathBuf,
 }
 
-/// Keep the built executables and their shared libraries available after the
-/// project lock is released, including while another process runs clean.
+/// Keep tests, their shared libraries, and already built project programs
+/// available after the project lock is released.
 pub fn snapshot(
     root: &Path,
     tests: &mut [Test],
     libraries: impl Iterator<Item = PathBuf>,
+    binaries: &Path,
 ) -> std::result::Result<tempfile::TempDir, String> {
     let stage = tempfile::Builder::new()
         .prefix(".easypp-tests-")
@@ -52,6 +53,13 @@ pub fn snapshot(
     };
     for lib in libraries.filter(|path| path.is_file()) {
         link(&lib, "lib")?;
+    }
+    if std::fs::symlink_metadata(binaries).is_ok_and(|metadata| metadata.is_dir()) {
+        for binary in layout::sorted_entries(binaries) {
+            if std::fs::symlink_metadata(&binary).is_ok_and(|metadata| metadata.is_file()) {
+                link(&binary, "bin")?;
+            }
+        }
     }
     for test in tests {
         test.exe = link(&test.exe, "tests")?;

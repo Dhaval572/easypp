@@ -242,6 +242,11 @@ The test report is written after compilation. The test command returns the test
 suite's exit status. With `--frozen`, a mismatch stops the command before
 compilation or test execution.
 
+Tests can launch a project executable from `../bin/` relative to the test
+executable. Build it with `easypp build --binaries` using the same profile,
+target, and linkage. Easypp keeps already built programs available throughout
+the test run, including during a concurrent clean.
+
 Use `easypp build --libs`, `easypp build --binaries`, or `easypp build --test`
 to select user-space targets. You can combine the flags. Binaries and tests
 also build project libraries. Selective builds remove stale outputs from

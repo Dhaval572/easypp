@@ -21,7 +21,25 @@ fn running_tests_keep_their_executables_across_clean() {
     use std::time::{Duration, Instant};
     let p = Project::temporary("tests-concurrent-clean");
     p.write("src/tests/a.c", "#include <stdio.h>\n#include <unistd.h>\nint main(void) { FILE *file = fopen(\"started\", \"w\"); if (!file) return 1; fclose(file); for (int i = 0; i < 10 && access(\"cleaned\", F_OK); ++i) sleep(1); return access(\"cleaned\", F_OK) != 0; }\n");
-    p.write("src/tests/b.c", "int main(void) { return 0; }\n");
+    p.write("src/bin/helper.c", "int main(void) { return 0; }\n");
+    p.write(
+        "src/tests/b.c",
+        r#"#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv)
+{
+    if (argc != 1) return 1;
+    char *slash = strrchr(argv[0], '/');
+    if (!slash) return 2;
+    *slash = '\0';
+    if (chdir(argv[0]) != 0) return 3;
+    execl("../bin/helper", "helper", (char *)0);
+    return 4;
+}
+"#,
+    );
+    p.ok(&["build", "--binaries", "--release"]);
     let runner = Command::new(easypp())
         .args(["test", "--release", "-j1"])
         .current_dir(&p.dir)

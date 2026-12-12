@@ -741,7 +741,8 @@ fn run_tests(
         .keys()
         .filter(|_| opts.shared)
         .map(|name| project.root.join(builder::library_path(opts, name)));
-    let _stage = testrun::snapshot(&project.root, &mut tests, libraries)?;
+    let binaries = project.root.join(opts.dir()).join("bin");
+    let _stage = testrun::snapshot(&project.root, &mut tests, libraries, &binaries)?;
     opts.release_project();
     if let Some(file) = results {
         file.phase = testrun::Phase::Run;
