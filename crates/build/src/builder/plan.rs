@@ -28,7 +28,7 @@ pub(super) struct Component {
     pub(super) sources: Vec<PathBuf>,
     /// Generated qrc_*.cpp: linked straight into programs, never archived.
     pub(super) resources: Vec<PathBuf>,
-    /// System flags plus the generated-file folders on the include path.
+    /// Compiler flags for the component, including generated include paths.
     pub(super) cflags: Vec<String>,
     pub(super) plan: qt::Plan,
     pub(super) glib: Vec<CodegenStep>,

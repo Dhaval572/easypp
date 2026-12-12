@@ -241,7 +241,7 @@ impl Resolver {
         components: impl Iterator<Item = (Option<&'a str>, &'a mut Scan)>,
     ) {
         let components: Vec<_> = components.collect();
-        let headers = probe.headers(components.iter().map(|(_, scan)| &**scan));
+        let headers = probe.headers(components.iter().map(|(library, scan)| (*library, &**scan)));
         for ((own_lib, scan), paths) in components.into_iter().zip(headers) {
             for path in paths {
                 if let Some(lib) = self.owner(&path)

@@ -1,6 +1,6 @@
 //! Compiler dependency probes for macro-expanded includes and their cached results.
 
-use super::includes::Scan;
+use super::{component_compile_flags, includes::Scan};
 use crate::builder;
 use easypp_core::{depfile, generated, options::Options, parallel, process, source::Lang, ui};
 use easypp_deps::system::System;
@@ -38,11 +38,11 @@ impl<'a> IncludeProbe<'a> {
 
     pub(super) fn headers<'s>(
         &self,
-        scans: impl Iterator<Item = &'s Scan>,
+        scans: impl Iterator<Item = (Option<&'s str>, &'s Scan)>,
     ) -> Vec<HashSet<PathBuf>> {
         let scans: Vec<_> = scans.collect();
         let mut headers = vec![HashSet::new(); scans.len()];
-        if scans.iter().all(|scan| scan.macro_sources.is_empty()) {
+        if scans.iter().all(|(_, scan)| scan.macro_sources.is_empty()) {
             return headers;
         }
         let mut cache = self.cache.as_ref().map(|cache| {
@@ -52,7 +52,7 @@ impl<'a> IncludeProbe<'a> {
         });
         let mut inputs = HashMap::new();
         let mut jobs = Vec::new();
-        for (index, scan) in scans.into_iter().enumerate() {
+        for (index, (library, scan)) in scans.into_iter().enumerate() {
             if scan.macro_sources.is_empty() {
                 continue;
             }
@@ -61,7 +61,7 @@ impl<'a> IncludeProbe<'a> {
                 .iter()
                 .filter_map(|header| self.system.resolve(header))
                 .collect();
-            let flags = self.system.compile_flags(&dependencies);
+            let flags = component_compile_flags(self.system, self.opts, &dependencies, library);
             for src in scan
                 .macro_sources
                 .iter()

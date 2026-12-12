@@ -1,6 +1,63 @@
 use super::support::*;
 
 #[test]
+fn shared_library_export_definition_is_private_and_available_during_discovery() {
+    let p = Project::temporary("shared-export-symbol");
+    p.write("src/libs/4codec-core/codec.h", "int codec_value(void);\n")
+        .write(
+            "src/libs/4codec-core/codec.c",
+            r#"#include "codec.h"
+#ifdef _4codec_core_EXPORTS
+#define BACKEND_HEADER "backend/backend.h"
+#include BACKEND_HEADER
+int codec_value(void) { return backend_value(); }
+#else
+int codec_value(void) { return 17; }
+#endif
+"#,
+        )
+        .write("src/libs/backend/backend.h", "int backend_value(void);\n")
+        .write(
+            "src/libs/backend/backend.c",
+            "int backend_value(void) { return 42; }\n",
+        )
+        .write("src/libs/client/client.h", "int client_value(void);\n")
+        .write(
+            "src/libs/client/client.c",
+            r#"#include "client.h"
+#include "4codec-core/codec.h"
+#ifdef _4codec_core_EXPORTS
+#error codec export definition leaked into a dependent library
+#endif
+int client_value(void) { return codec_value(); }
+"#,
+        )
+        .write(
+            "src/bin/4codec-core.c",
+            r#"#include "client/client.h"
+#include <stdio.h>
+#if defined(_4codec_core_EXPORTS) || defined(client_EXPORTS)
+#error a library export definition leaked into an executable
+#endif
+int main(void) { printf("%d\n", client_value()); }
+"#,
+        );
+
+    for (linkage, expected) in [("shared", "42"), ("static", "17")] {
+        let out = p.ok(&["run", "--release", "--linkage", linkage]);
+        assert!(out.lines().any(|line| line == expected), "{out}");
+    }
+    p.ok(&["export-cmake", "--linkage", "shared"]);
+    let cmake = fs::read_to_string(p.dir.join("CMakeLists.txt")).unwrap();
+    assert!(
+        cmake.contains(
+            "set_property(TARGET 4codec-core_lib PROPERTY DEFINE_SYMBOL _4codec_core_EXPORTS)"
+        ),
+        "{cmake}"
+    );
+}
+
+#[test]
 fn links_used_components_of_a_split_pkg_config_library() {
     if !have("pkg-config") || !have("readelf") {
         return;

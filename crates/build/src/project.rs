@@ -44,8 +44,8 @@ pub struct Library {
     /// System libraries this library includes headers from.
     pub system: BTreeSet<SysDep>,
     pub(crate) header_libraries: BTreeMap<String, Option<SysDep>>,
-    /// Compiler flags for the system libraries used by this library and by
-    /// the internal libraries it uses (their headers may include them).
+    /// Compiler flags for this library, including flags for transitive system
+    /// dependencies and private definitions for its own sources.
     pub cflags: Vec<String>,
     /// Linker flags used when this library is built as a shared object.
     pub link_flags: Vec<String>,
@@ -225,6 +225,32 @@ pub fn inspect_headers(
 
 type HeaderCheck<'a> = &'a dyn Fn(&System, &str, &Path);
 
+/// CMake's default preprocessor symbol for a shared library target.
+pub fn shared_export_symbol(name: &str) -> String {
+    let identifier = name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
+    let prefix = if name.starts_with(|c: char| c.is_ascii_digit()) {
+        "_"
+    } else {
+        ""
+    };
+    format!("{prefix}{identifier}_EXPORTS")
+}
+
+fn component_compile_flags(
+    system: &System,
+    opts: &Options,
+    deps: &BTreeSet<SysDep>,
+    library: Option<&str>,
+) -> Vec<String> {
+    let mut flags = system.compile_flags(deps);
+    if opts.shared
+        && let Some(name) = library
+    {
+        flags.push(format!("-D{}", shared_export_symbol(name)));
+    }
+    flags
+}
+
 /// Discovers the project from the current directory. With a cache,
 /// unchanged files are not re-read and the system is not re-detected.
 fn discover(
@@ -352,7 +378,7 @@ fn discover(
                         );
                         pending.extend(scan.libs.iter().map(|name| libs[name].dir.clone()));
                     }
-                    system.compile_flags(&dependencies)
+                    component_compile_flags(&system, opts, &dependencies, owner)
                 });
             crate::builder::source_flags(opts, src, &system_includes, flags)
         },
@@ -409,7 +435,8 @@ fn discover(
             for dep in &closure {
                 used.extend(libs[dep].system.iter().cloned());
             }
-            (lib.name.clone(), system.compile_flags(&used), closure)
+            let flags = component_compile_flags(&system, opts, &used, Some(&lib.name));
+            (lib.name.clone(), flags, closure)
         })
         .collect();
     for (name, cflags, closure) in lib_cflags {

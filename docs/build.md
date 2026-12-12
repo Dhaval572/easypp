@@ -282,6 +282,12 @@ Use the same source layout and includes for static and shared builds. On Linux,
 position-independent code and records relative runtime search paths so programs
 and tests can find their libraries from any working directory.
 
+When compiling a shared library, easypp defines `<target>_EXPORTS` from the
+library directory name. For example, `src/libs/codec-core/` gets
+`codec_core_EXPORTS`. The library's export header can use this definition to
+select the appropriate visibility attributes. Static builds and consumers of
+the library compile without its definition.
+
 ```sh
 easypp build                          # static archives in build/debug/lib/
 easypp build --linkage shared         # shared objects in build/shared/debug/lib/

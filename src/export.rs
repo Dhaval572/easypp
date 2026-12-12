@@ -4,7 +4,7 @@
 
 use easypp_build::{
     builder, cuda,
-    project::{Kind, Library, Project, Target},
+    project::{Kind, Library, Project, Target, shared_export_symbol},
 };
 use easypp_core::{generated, layout::LIBS_DIR};
 use easypp_deps::{conan, glib, grammar, kde, qt, system::SysDep};
@@ -561,6 +561,13 @@ fn library(
         }
         export_modules(w, target, "PUBLIC", modules);
         if target != &lib.name {
+            if shared {
+                let symbol = shared_export_symbol(&lib.name);
+                let _ = writeln!(
+                    w,
+                    "set_property(TARGET {target} PROPERTY DEFINE_SYMBOL {symbol})"
+                );
+            }
             let _ = writeln!(
                 w,
                 "set_target_properties({target} PROPERTIES OUTPUT_NAME {})",
