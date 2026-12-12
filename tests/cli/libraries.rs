@@ -1,6 +1,85 @@
 use super::support::*;
 
 #[test]
+fn links_used_components_of_a_split_pkg_config_library() {
+    if !have("pkg-config") || !have("readelf") {
+        return;
+    }
+    let p = Project::temporary("split-pkg-config");
+    p.write("sdk/include/splitcodec/codec.h", "int codec_value(void);\n")
+        .write("sdk/include/splitcodec/decoder.h", "int decode(void);\n")
+        .write("src/libs/example/example.h", "int example(void);\n")
+        .write("src/libs/example/example.c", "#include <splitcodec/codec.h>\n#include <splitcodec/decoder.h>\n#include \"example.h\"\nint example(void) { return decode() + codec_value(); }\n")
+        .write("src/tests/client.c", "#include \"example/example.h\"\nint main(void) { return example() != 42; }\n");
+
+    for (name, source, requires) in [
+        ("splitcodec", "int codec_value(void) { return 1; }", ""),
+        (
+            "splitcodec-decode",
+            "int decode(void) { return 41; }",
+            "splitcodec",
+        ),
+        (
+            "splitcodec-encode",
+            "int encode(void) { return 0; }",
+            "splitcodec",
+        ),
+        ("splitcodec-unrelated", "int decode(void) { return 0; }", ""),
+        ("splitcodec-missing", "", "splitcodec"),
+    ] {
+        p.write(
+            &format!("sdk/pc/{name}.pc"),
+            &format!("Name: {name}\nDescription: fixture\nVersion: 1\nRequires: {requires}\nCflags: -I${{pcfiledir}}/../include\nLibs: -L${{pcfiledir}}/.. -l{name}\n"),
+        );
+        if source.is_empty() {
+            continue;
+        }
+        p.write("sdk/fixture.c", source);
+        let out = Command::new("clang")
+            .current_dir(&p.dir)
+            .args(["-shared", "-fPIC", "sdk/fixture.c", "-o"])
+            .arg(format!("sdk/lib{name}.so"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    }
+
+    for (linkage, artifact) in [
+        ("static", "build/release/tests/client"),
+        ("shared", "build/shared/release/lib/libexample.so"),
+    ] {
+        let out = Command::new(easypp())
+            .args(["test", "--release", "--linkage", linkage])
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", p.dir.join("sdk/pc"))
+            .env("LD_LIBRARY_PATH", p.dir.join("sdk"))
+            .env_remove("LMOD_CMD")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let out = Command::new("readelf")
+            .arg("-d")
+            .arg(p.dir.join(artifact))
+            .output()
+            .unwrap();
+        let dependencies = text(&out);
+        assert!(out.status.success(), "{dependencies}");
+        assert!(
+            dependencies.contains("libsplitcodec-decode.so"),
+            "{dependencies}"
+        );
+        assert!(
+            !dependencies.contains("libsplitcodec-encode.so"),
+            "{dependencies}"
+        );
+        assert!(
+            !dependencies.contains("libsplitcodec-unrelated.so"),
+            "{dependencies}"
+        );
+    }
+}
+
+#[test]
 fn angled_includes_do_not_resolve_to_an_adjacent_header() {
     if !have("pkg-config") {
         return;

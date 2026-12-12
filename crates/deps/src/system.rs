@@ -168,6 +168,7 @@ pub struct System {
     conan_packages: Vec<usize>,
     resolved: RefCell<HashMap<String, Option<SysDep>>>,
     pkg_flags: RefCell<HashMap<String, Flags>>,
+    component_flags: RefCell<HashMap<String, Vec<String>>>,
 }
 
 impl System {
@@ -204,6 +205,7 @@ impl System {
             conan_packages,
             resolved: RefCell::new(resolved),
             pkg_flags: RefCell::new(pkg_flags),
+            component_flags: RefCell::new(HashMap::new()),
         }
     }
 
@@ -670,6 +672,7 @@ impl System {
                                 }),
                         );
                     }
+                    all.extend(self.component_link_flags(name, &flags));
                     all.extend(flags);
                 }
                 SysDep::Lib { name, dir } => {
@@ -686,6 +689,80 @@ impl System {
             }
         }
         dedup_link_flags(all)
+    }
+
+    /// Some projects publish their headers under one include directory, but
+    /// split their symbols across several pkg-config packages. Offer those
+    /// libraries to the linker as candidates; --as-needed drops unused ones.
+    fn component_link_flags(&self, name: &str, libs: &[String]) -> Vec<String> {
+        if !cfg!(target_os = "linux")
+            || !self.snapshot.pkg_config
+            || crate::conan::provides(name)
+            || HEADER_PROVIDERS
+                .as_ref()
+                .is_ok_and(|pins| pins.values().any(|pin| pin == name))
+        {
+            return Vec::new();
+        }
+        if let Some(flags) = self.component_flags.borrow().get(name) {
+            return flags.clone();
+        }
+        let base = &self.snapshot.packages[self.by_exact_name[name]];
+        let mut flags = Vec::new();
+        if let [base_library] = base.declared_libraries.as_slice() {
+            let base_flag = format!("-l{base_library}");
+            for package in &self.snapshot.packages {
+                if crate::conan::provides(&package.name)
+                    || package.name.len() <= name.len()
+                    || !package.name.starts_with(name)
+                    || package.cflags != base.cflags
+                {
+                    continue;
+                }
+                let [library] = package.declared_libraries.as_slice() else {
+                    continue;
+                };
+                if library == base_library || !library.starts_with(base_library) {
+                    continue;
+                }
+                let flag = format!("-l{library}");
+                let cached = self.pkg_flags.borrow().get(&package.name).cloned();
+                let Some(expanded) = cached.or_else(|| {
+                    let expanded = query_pkg_flags(&package.name, pkg_config_command).ok()?;
+                    self.pkg_flags
+                        .borrow_mut()
+                        .insert(package.name.clone(), expanded.clone());
+                    Some(expanded)
+                }) else {
+                    continue;
+                };
+                // Require a link to the base package and reject components
+                // with extra link flags or search paths of their own.
+                if expanded.1.contains(&base_flag)
+                    && expanded.1.contains(&flag)
+                    && expanded
+                        .1
+                        .iter()
+                        .all(|arg| arg == &flag || libs.contains(arg))
+                    && libs
+                        .iter()
+                        .filter_map(|arg| arg.strip_prefix("-L"))
+                        .map(Path::new)
+                        .chain(self.snapshot.lib_dirs.iter().map(PathBuf::as_path))
+                        .any(|dir| {
+                            ["so", "a"]
+                                .iter()
+                                .any(|ext| dir.join(format!("lib{library}.{ext}")).is_file())
+                        })
+                {
+                    flags.push(flag);
+                }
+            }
+        }
+        self.component_flags
+            .borrow_mut()
+            .insert(name.to_string(), flags.clone());
+        flags
     }
 
     fn flags_for(&self, name: &str) -> Flags {
