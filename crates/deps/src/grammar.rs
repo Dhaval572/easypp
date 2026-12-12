@@ -3,6 +3,7 @@
 use crate::codegen::{Plan, Role, Step, Tool};
 use easypp_core::source::Lang;
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const C_FLAGS: &[&str] = &[
@@ -46,6 +47,7 @@ pub struct Input {
     pub generator: Generator,
     pub lang: Lang,
     stem: String,
+    cpp_skeleton: bool,
 }
 
 impl Input {
@@ -60,24 +62,32 @@ impl Input {
 
     pub fn header_name(&self) -> Option<String> {
         let extension = if self.lang == Lang::Cpp { "hpp" } else { "h" };
-        (self.generator == Generator::Bison).then(|| format!("{}.tab.{extension}", self.stem))
+        let kind = match self.generator {
+            Generator::Bison => "tab",
+            Generator::Flex if !self.cpp_skeleton => "lex",
+            Generator::Flex => return None,
+        };
+        Some(format!("{}.{kind}.{extension}", self.stem))
     }
 
     pub fn private_output_dir(&self, directory: &Path) -> Option<PathBuf> {
-        (self.generator == Generator::Bison && self.lang == Lang::Cpp)
+        (self.generator == Generator::Bison && self.cpp_skeleton)
             .then(|| directory.join(format!("{}.bison", self.stem)))
     }
 
     pub fn arguments(&self, source: &str, header: Option<&str>, input: &str) -> Vec<String> {
         let mut args = vec!["-o".into(), source.into()];
-        if self.lang == Lang::Cpp {
+        if self.cpp_skeleton {
             args.push(match self.generator {
                 Generator::Flex => "--c++".into(),
                 Generator::Bison => "--language=c++".into(),
             });
         }
         if let Some(header) = header {
-            args.push(format!("--defines={header}"));
+            args.push(match self.generator {
+                Generator::Bison => format!("--defines={header}"),
+                Generator::Flex => format!("--header-file={header}"),
+            });
         }
         args.extend(["--".into(), input.into()]);
         args
@@ -99,6 +109,28 @@ pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
             Some("l" | "y") => Lang::C,
             _ => Lang::Cpp,
         };
+        // A C parser or reentrant C scanner can be compiled as C++ without
+        // changing its generated interface.
+        let cpp_skeleton = if lang == Lang::Cpp {
+            let contents =
+                fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            !contents
+                .lines()
+                .map(str::trim_start)
+                .take_while(|line| !line.starts_with("%%"))
+                .any(|line| match generator {
+                    Generator::Bison => line
+                        .strip_prefix("%language")
+                        .is_some_and(|lang| lang.trim_start().starts_with("\"c\"")),
+                    Generator::Flex => line.strip_prefix("%option").is_some_and(|options| {
+                        options
+                            .split_whitespace()
+                            .any(|option| matches!(option, "reentrant" | "bison-bridge"))
+                    }),
+                })
+        } else {
+            false
+        };
         if !names.insert((generator, stem, lang == Lang::Cpp)) {
             return Err(format!(
                 "{} would generate a duplicate {} source for '{stem}'",
@@ -111,6 +143,7 @@ pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
             generator,
             lang,
             stem: stem.to_owned(),
+            cpp_skeleton,
         });
     }
     Ok(inputs)

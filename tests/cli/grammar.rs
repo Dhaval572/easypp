@@ -90,6 +90,7 @@ static int yylex(int* value, yy::parser::location_type*, yyFlexLexer& scanner) {
     *value = scanner.yylex();
     return *value > 0 ? yy::parser::token::VALUE : *value;
 }
+
 }
 %token VALUE
 %%
@@ -122,4 +123,61 @@ int main() {
     assert!(regenerated.contains("bison src/bin/parse/parser.ypp"));
     assert!(!regenerated.contains("Generating flex"));
     assert!(p.exists(location));
+}
+
+#[test]
+fn c_grammar_skeletons_build_as_cpp_with_a_reentrant_scanner_header() {
+    if !have("flex") || !have("bison") {
+        return;
+    }
+    let p = Project::temporary("reentrant-cpp-grammar");
+    p.write(
+        "src/bin/check/scanner.lpp",
+        r#"%option reentrant noyywrap
+%{
+#include <string>
+%}
+%%
+. return static_cast<int>(std::string(yytext).size());
+%%
+"#,
+    )
+    .write(
+        "src/bin/check/parser.ypp",
+        r#"%language "c"
+%{
+#include <string>
+static int yylex() { return static_cast<int>(std::string{}.size()); }
+static void yyerror(const char*) {}
+%}
+%%
+input: %empty ;
+%%
+"#,
+    )
+    .write(
+        "src/bin/check/main.cpp",
+        r#"#include <parser.tab.hpp>
+#include <scanner.lex.hpp>
+
+int main() {
+    yyscan_t scanner{};
+    if (yylex_init(&scanner)) {
+        return 1;
+    }
+    yy_scan_string("x", scanner);
+    const int token = yylex(scanner);
+    yylex_destroy(scanner);
+    return token != 1 || yyparse() != 0;
+}
+"#,
+    );
+    let run = || p.ok(&["run", "--release", "-j4"]);
+    assert!(run().contains("Generating flex"));
+    let header = "build/release/gen/bin/check/grammar/scanner.lex.hpp";
+    assert!(p.exists(header));
+    assert!(!run().contains("Generating"));
+    p.remove(header);
+    assert!(run().contains("Generating flex"));
+    assert!(p.exists(header));
 }
