@@ -18,6 +18,7 @@ pub(super) struct IncludeProbe<'a> {
     opts: &'a Options,
     system: &'a System,
     system_includes: &'a [PathBuf],
+    generated_libraries: Option<&'a Path>,
     cache: Option<OnceCell<RefCell<ProbeCache>>>,
 }
 
@@ -26,12 +27,14 @@ impl<'a> IncludeProbe<'a> {
         opts: &'a Options,
         system: &'a System,
         system_includes: &'a [PathBuf],
+        generated_libraries: Option<&'a Path>,
         cache_enabled: bool,
     ) -> Self {
         Self {
             opts,
             system,
             system_includes,
+            generated_libraries,
             cache: cache_enabled.then(OnceCell::new),
         }
     }
@@ -61,10 +64,19 @@ impl<'a> IncludeProbe<'a> {
                 .iter()
                 .filter_map(|header| self.system.resolve(header))
                 .collect();
-            let mut flags = component_compile_flags(self.system, self.opts, &dependencies, library);
-            if let Some(dir) = &scan.generated {
-                flags.push(format!("-I{}", dir.display()));
-            }
+            let mut flags: Vec<_> = scan
+                .generated
+                .as_deref()
+                .into_iter()
+                .chain(self.generated_libraries)
+                .map(|dir| format!("-I{}", dir.display()))
+                .collect();
+            flags.extend(component_compile_flags(
+                self.system,
+                self.opts,
+                &dependencies,
+                library,
+            ));
             for src in scan
                 .macro_sources
                 .iter()

@@ -355,7 +355,7 @@ fn discover(
     }
 
     let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
-    let resolver = Resolver::new(&libs, &system_includes, index);
+    let resolver = Resolver::new(&libs, &system_includes, index, generated.library_root());
     let system = match cache.as_mut() {
         Some(c) => c.system(opts.cross.as_ref()),
         None => System::detect(opts.cross.as_ref()),
@@ -365,7 +365,13 @@ fn discover(
         // Vendored example programs are not part of the library.
         lib.sources.retain(|s| !resolver.defines_main(s));
     }
-    let includes = IncludeProbe::new(opts, &system, &system_includes, cache.is_some());
+    let includes = IncludeProbe::new(
+        opts,
+        &system,
+        &system_includes,
+        generated.library_root(),
+        cache.is_some(),
+    );
     let mut scan_flags = HashMap::new();
     let modules = crate::modules::Modules::discover(
         libs.values()
@@ -432,8 +438,8 @@ fn discover(
                         );
                         pending.extend(scan.libs.iter().map(|name| libs[name].dir.clone()));
                     }
-                    let mut flags = component_compile_flags(&system, opts, &dependencies, owner);
-                    flags.extend(generated.include_flag(component));
+                    let mut flags: Vec<_> = generated.include_flags(component).collect();
+                    flags.extend(component_compile_flags(&system, opts, &dependencies, owner));
                     flags
                 });
             crate::builder::source_flags(opts, src, &system_includes, flags)
@@ -495,8 +501,13 @@ fn discover(
             for dep in &closure {
                 used.extend(libs[dep].system.iter().cloned());
             }
-            let mut flags = component_compile_flags(&system, opts, &used, Some(&lib.name));
-            flags.extend(generated.include_flag(&lib.dir));
+            let mut flags: Vec<_> = generated.include_flags(&lib.dir).collect();
+            flags.extend(component_compile_flags(
+                &system,
+                opts,
+                &used,
+                Some(&lib.name),
+            ));
             (lib.name.clone(), flags, closure)
         })
         .collect();
@@ -792,8 +803,8 @@ fn discover_targets(
                 system.push(dep);
             }
         }
-        let mut cflags = ctx.system.compile_flags(&system.iter().cloned().collect());
-        cflags.extend(ctx.generated.include_flag(&entry));
+        let mut cflags: Vec<_> = ctx.generated.include_flags(&entry).collect();
+        cflags.extend(ctx.system.compile_flags(&system.iter().cloned().collect()));
         let link_flags = ctx.system.link_flags(&system);
 
         let targets = match kind {

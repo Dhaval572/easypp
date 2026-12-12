@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 /// Maps `#include` directives to the internal library that provides the header.
 pub(super) struct Resolver {
     libs_root: PathBuf,
+    generated_root: Option<PathBuf>,
+    canonical_generated_root: Option<PathBuf>,
     /// (name, relative dir, canonical dir)
     libs: Vec<(String, PathBuf, PathBuf)>,
     thirdparty: Vec<PathBuf>,
@@ -27,9 +29,12 @@ impl Resolver {
         libs: &BTreeMap<String, Library>,
         thirdparty: &[PathBuf],
         index: IncludeIndex,
+        generated_root: Option<&Path>,
     ) -> Self {
         Resolver {
             libs_root: PathBuf::from(LIBS_DIR),
+            generated_root: generated_root.map(Path::to_path_buf),
+            canonical_generated_root: generated_root.and_then(|path| path.canonicalize().ok()),
             libs: libs
                 .values()
                 .map(|l| {
@@ -60,6 +65,7 @@ impl Resolver {
             .into_iter()
             .chain(std::iter::once(self.libs_root.join(include)))
             .chain(generated.map(|dir| dir.join(include)))
+            .chain(self.generated_root.as_ref().map(|dir| dir.join(include)))
             .chain(self.thirdparty.iter().map(|dir| dir.join(include)));
         for candidate in candidates {
             if candidate.is_file() {
@@ -127,9 +133,17 @@ impl Resolver {
     }
 
     fn owner(&self, canonical: &Path) -> Option<&str> {
+        let generated_library = self
+            .canonical_generated_root
+            .as_ref()
+            .and_then(|root| canonical.strip_prefix(root).ok())
+            .and_then(|path| path.iter().next());
         self.libs
             .iter()
-            .find(|(_, _, dir)| canonical.starts_with(dir))
+            .find(|(name, _, dir)| {
+                canonical.starts_with(dir)
+                    || generated_library.is_some_and(|part| part == name.as_str())
+            })
             .map(|(name, _, _)| name.as_str())
     }
 

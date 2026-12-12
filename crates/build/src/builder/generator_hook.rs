@@ -56,6 +56,20 @@ impl Generated {
             .map(|path| format!("-I{}", path.display()))
     }
 
+    pub(crate) fn library_root(&self) -> Option<&Path> {
+        self.components
+            .iter()
+            .find(|(component, _)| component.starts_with(LIBS_DIR))
+            .and_then(|(_, files)| files.directory.parent())
+    }
+
+    pub(crate) fn include_flags(&self, component: &Path) -> impl Iterator<Item = String> {
+        self.include_flag(component).into_iter().chain(
+            self.library_root()
+                .map(|path| format!("-I{}", path.display())),
+        )
+    }
+
     pub(crate) fn owner(&self, file: &Path) -> Option<&Path> {
         self.components
             .iter()

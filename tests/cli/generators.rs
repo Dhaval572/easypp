@@ -1,6 +1,45 @@
 use super::support::{Project, have};
 
 #[test]
+fn generated_library_headers_use_the_public_include_namespace() {
+    if !have("python3") {
+        return;
+    }
+    let project = Project::temporary("generated-library-header");
+    project
+        .write("data/version", "12")
+        .write(
+            "src/libs/provider/version.cpp",
+            "int version() { return 12; }\n",
+        )
+        .write(
+            "src/bin/client.cpp",
+            "#include <provider/version.h>\nint main() { return version() != EXPECTED; }\n",
+        )
+        .write(
+            "easypp/generate.py",
+            r#"import json
+from pathlib import Path
+import sys
+
+if sys.argv[1] == "plan":
+    print(json.dumps([{"name": "version", "component": "src/libs/provider",
+                       "inputs": ["data/version"], "outputs": ["version.h"]}]))
+else:
+    value = Path("data/version").read_text()
+    (Path(sys.argv[3]) / "version.h").write_text(f"int version();\n#define EXPECTED {value}\n")
+"#,
+        );
+    project.ok(&["run", "--release", "client"]);
+    project.write("data/version", "13").write(
+        "src/libs/provider/version.cpp",
+        "int version() { return 13; }\n",
+    );
+    let output = project.ok(&["run", "--release", "client"]);
+    assert!(output.contains("Compiling src/bin/client.cpp"), "{output}");
+}
+
+#[test]
 fn project_generator_runs_dependencies_and_rebuilds_missing_outputs() {
     if !have("python3") {
         return;
