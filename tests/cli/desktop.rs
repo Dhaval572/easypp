@@ -1,5 +1,54 @@
 use super::support::*;
 
+#[test]
+#[ignore = "requires Qt 6 base development tools"]
+fn qt_moc_regenerates_when_plugin_metadata_changes() {
+    let project = Project::temporary("qt-plugin-metadata");
+    let metadata = "src/libs/demo/demo.json";
+    project
+        .write(metadata, r#"{"name":"before"}"#)
+        .write(
+            "src/libs/demo/plugin.h",
+            r#"#include <QObject>
+class Demo : public QObject {
+    Q_OBJECT
+    Q_PLUGIN_METADATA(IID "org.easypp.Demo" FILE "demo.json")
+};
+"#,
+        )
+        .write(
+            "src/bin/check.cpp",
+            r#"#include <QCoreApplication>
+#include <QJsonObject>
+#include <QPluginLoader>
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    QPluginLoader plugin(QString::fromLocal8Bit(argv[1]));
+    const auto name = plugin.metaData().value("MetaData").toObject().value("name").toString();
+    return name != QString::fromLocal8Bit(argv[2]);
+}
+"#,
+        );
+    let plugin = project.dir.join("build/shared/release/lib/libdemo.so");
+    let run = |expected: &str| {
+        project.ok(&[
+            "run",
+            "--release",
+            "--linkage",
+            "shared",
+            "--",
+            plugin.to_str().unwrap(),
+            expected,
+        ])
+    };
+    assert!(run("before").contains("Generating moc src/libs/demo/plugin.h"));
+    assert!(!run("before").contains("Generating moc"));
+    project.write(metadata, r#"{"name":"after"}"#);
+    assert!(run("after").contains("Generating moc src/libs/demo/plugin.h"));
+}
+
 #[cfg(unix)]
 #[test]
 fn gettext_catalogs_are_generated_available_to_tests_and_installed() {

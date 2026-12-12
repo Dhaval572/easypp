@@ -4,7 +4,7 @@ use super::compile::{
     base_includes, compile_command, compile_header_units, compile_units, source_flags,
 };
 use super::jobs::{Job, auxiliary_outputs, run_jobs};
-use super::{object_path, path_str, up_to_date};
+use super::{mtime, object_path, path_str, up_to_date};
 use crate::project::{Kind, Project, Target};
 use easypp_core::{
     generated,
@@ -323,6 +323,9 @@ fn run_generated<'a>(
         .filter(|s| {
             !up_to_date(&s.output, &s.cmd, &s.inputs)
                 || s.additional_outputs.iter().any(|p| !p.is_file())
+                || s.depfile
+                    .as_ref()
+                    .is_some_and(|path| depfile_stale(path, &s.output))
                 || (s.track_auxiliary
                     && auxiliary_outputs(&s.output)
                         .is_none_or(|paths| paths.iter().any(|path| !path.is_file())))
@@ -339,4 +342,13 @@ fn run_generated<'a>(
         })
         .collect();
     run_jobs(jobs, opts, project)
+}
+
+fn depfile_stale(path: &Path, output: &Path) -> bool {
+    let (Some(built), Ok(contents)) = (mtime(output), fs::read_to_string(path)) else {
+        return true;
+    };
+    easypp_core::depfile::paths(&contents)
+        .iter()
+        .any(|input| mtime(input).is_none_or(|modified| modified > built))
 }

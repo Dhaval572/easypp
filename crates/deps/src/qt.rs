@@ -350,15 +350,20 @@ fn missing_import(line: &str) -> Option<&str> {
 
 /// moc for one header or source, with the component's flags.
 pub(crate) fn moc_step(ctx: &Context, input: &Path, output: PathBuf) -> Step {
+    let depfile = output.with_added_extension("d");
     Step::new("moc", ctx.tools.path(Tool::Moc), input, &output)
         .stage(Stage::Generate)
         .depends_on(ctx.moc_predefines)
         .args(ctx.moc_flags)
         .arg("--include")
         .arg(ctx.moc_predefines)
+        .arg("--output-dep-file")
+        .arg("--dep-file-path")
+        .arg(&depfile)
         .arg(input)
         .arg("-o")
         .arg(&output)
+        .writes_depfile(depfile)
 }
 
 fn rcc_step(
@@ -644,6 +649,9 @@ mod tests {
                 "-DX",
                 "--include",
                 "gen/moc_predefs.h",
+                "--output-dep-file",
+                "--dep-file-path",
+                "gen/moc_window.cpp.d",
                 "a/window.hpp",
                 "-o",
                 "gen/moc_window.cpp"

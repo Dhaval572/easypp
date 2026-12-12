@@ -63,6 +63,8 @@ pub struct Step {
     /// Files whose change makes the output stale.
     pub inputs: Vec<PathBuf>,
     pub additional_outputs: Vec<PathBuf>,
+    /// Make-style list of inputs discovered by the generator itself.
+    pub depfile: Option<PathBuf>,
 }
 
 /// Command-line text for a path or argument.
@@ -91,6 +93,7 @@ impl Step {
             stdout: false,
             track_auxiliary: false,
             additional_outputs: Vec::new(),
+            depfile: None,
         }
     }
 
@@ -134,6 +137,12 @@ impl Step {
     /// Another file the command writes beside its primary output.
     pub fn also_writes(mut self, path: impl Into<PathBuf>) -> Self {
         self.additional_outputs.push(path.into());
+        self
+    }
+
+    pub fn writes_depfile(mut self, path: PathBuf) -> Self {
+        self.additional_outputs.push(path.clone());
+        self.depfile = Some(path);
         self
     }
 
