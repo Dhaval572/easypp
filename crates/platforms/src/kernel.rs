@@ -1,6 +1,6 @@
 //! Generates Kbuild inputs for out-of-tree Linux kernel modules.
 use easypp_build::{builder, project};
-use easypp_core::{cross, options::Options, source::mask_comments_and_literals, ui};
+use easypp_core::{cross, generated, options::Options, source::mask_comments_and_literals, ui};
 use std::fmt::Write;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -140,6 +140,7 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
     }
     check_make_path(&output)?;
     let io_error = |e| format!("cannot prepare {}: {e}", output.display());
+    let output_exists = generated::directory_exists(&output).map_err(io_error)?;
     let mut hash = DefaultHasher::new();
     kbuild.hash(&mut hash);
     let files: Vec<_> = files
@@ -161,32 +162,29 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
         Err(e) => return Err(io_error(e)),
     };
     if incomplete || fs::read_to_string(&stamp).ok().as_deref() != Some(&fingerprint) {
-        if output.is_dir() {
+        if output_exists {
             fs::remove_dir_all(&output).map_err(io_error)?;
         }
-        fs::create_dir_all(&output).map_err(io_error)?;
+        generated::ensure_directory(&output).map_err(io_error)?;
         for (dest, contents) in files {
             let dest = output.join(dest);
-            fs::create_dir_all(dest.parent().unwrap()).map_err(io_error)?;
-            fs::write(dest, contents).map_err(io_error)?;
+            generated::ensure_directory(dest.parent().unwrap()).map_err(io_error)?;
+            generated::publish_bytes(&dest, &contents, false).map_err(io_error)?;
         }
-        fs::write(output.join("Kbuild"), kbuild).map_err(io_error)?;
-        fs::write(stamp, fingerprint).map_err(io_error)?;
+        generated::publish(&output.join("Kbuild"), &kbuild, false).map_err(io_error)?;
+        generated::publish(&stamp, &fingerprint, false).map_err(io_error)?;
+    } else {
+        check_build_tree(&output).map_err(io_error)?;
     }
 
-    // Kbuild can expand paths into Make variables and shell recipes. Check the
-    // resolved staging path as well, including any user-created build/ symlink.
+    // Kbuild can expand paths into Make variables and shell recipes.
     let make_output = output.canonicalize().map_err(io_error)?;
     check_make_path(&make_output)?;
     let mut external = std::ffi::OsString::from("M=");
     external.push(make_output);
     // Kbuild owns its intermediate files. A failed or interrupted run can
     // leave them on disk even when easypp's staged inputs are unchanged.
-    fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(&in_progress)
-        .map_err(io_error)?;
+    generated::publish(&in_progress, "", false).map_err(io_error)?;
     let status = opts
         .build_command("make")
         .args(["-C"])
@@ -210,11 +208,30 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
             return Err(format!("Kbuild did not produce {}", output.display()));
         }
     }
-    fs::remove_file(in_progress).map_err(io_error)?;
+    generated::remove_file(&in_progress).map_err(io_error)?;
     for output in &outputs {
         ui::status("Built", &output.display().to_string());
     }
     Ok(outputs)
+}
+
+fn check_build_tree(directory: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            check_build_tree(&entry.path())?;
+        } else if !kind.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "expected a regular Kbuild file at {}",
+                    entry.path().display()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_make_path(path: &Path) -> Result<(), String> {
@@ -337,10 +354,13 @@ fn make_initramfs(
 ) -> Result<PathBuf, String> {
     let guest = output.join("guest");
     let prepare = |e| format!("cannot prepare guest initramfs in {}: {e}", guest.display());
-    fs::create_dir_all(guest.join("dev")).map_err(prepare)?;
-    fs::create_dir_all(guest.join("modules")).map_err(prepare)?;
+    if generated::directory_exists(&guest).map_err(prepare)? {
+        fs::remove_dir_all(&guest).map_err(prepare)?;
+    }
+    generated::ensure_directory(&guest.join("dev")).map_err(prepare)?;
+    generated::create_directory(&guest.join("modules")).map_err(prepare)?;
     let source = output.join("guest-init.c");
-    fs::write(&source, include_str!("kernel_guest.c")).map_err(prepare)?;
+    generated::write_if_changed(&source, include_str!("kernel_guest.c")).map_err(prepare)?;
     let sysroot = &opts
         .cross
         .as_ref()
@@ -373,14 +393,14 @@ fn make_initramfs(
         writeln!(entries, "modules/{name}").unwrap();
         writeln!(list, "/modules/{name}").unwrap();
     }
-    fs::write(guest.join("modules.list"), list).map_err(prepare)?;
+    generated::publish(&guest.join("modules.list"), &list, false).map_err(prepare)?;
     let archive = output.join("initramfs.cpio");
     let mut cpio = opts
         .build_command("cpio")
         .args(["--quiet", "-o", "-H", "newc"])
         .current_dir(&guest)
         .stdin(Stdio::piped())
-        .stdout(fs::File::create(&archive).map_err(prepare)?)
+        .stdout(generated::create_output(&archive).map_err(prepare)?)
         .spawn()
         .map_err(|e| format!("cannot run cpio for the guest initramfs: {e}"))?;
     let written = cpio.stdin.take().unwrap().write_all(entries.as_bytes());
@@ -395,7 +415,7 @@ fn make_initramfs(
 fn boot(image: &Path, archive: &Path, output: &Path, timeout: Duration) -> Result<(), String> {
     let log = output.join("qemu.log");
     let log_error = |e| format!("cannot open {}: {e}", log.display());
-    let console = fs::File::create(&log).map_err(log_error)?;
+    let console = generated::create_output(&log).map_err(log_error)?;
     ui::status(
         "Booting",
         &format!("{} in QEMU (log: {})", image.display(), log.display()),

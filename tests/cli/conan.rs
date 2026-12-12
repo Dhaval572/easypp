@@ -1,5 +1,22 @@
 use super::support::*;
 
+#[cfg(unix)]
+#[test]
+fn conan_rejects_a_linked_metadata_directory() {
+    let p = Project::new("linked-conan");
+    let outside = tempfile::tempdir().unwrap();
+    p.write("conanfile.txt", "[requires]\n");
+    fs::create_dir(p.dir.join("build")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), p.dir.join("build/conan")).unwrap();
+
+    let diagnostics = p.fails(&["build", "--release"]);
+    assert!(
+        diagnostics.contains("invalid Conan directory"),
+        "{diagnostics}"
+    );
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn discovers_conan_metadata_for_the_selected_profile() {
     let p = Project::new("conan-pc");

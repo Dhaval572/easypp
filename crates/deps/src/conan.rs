@@ -1,5 +1,7 @@
 //! Conan installs dependencies explicitly. Discovery reads the generated .pc files.
-use easypp_core::{layout::BUILD_DIR, options::Options, process, source::Lang, toolchain, ui};
+use easypp_core::{
+    generated, layout::BUILD_DIR, options::Options, process, source::Lang, toolchain, ui,
+};
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
@@ -98,6 +100,9 @@ fn needs_install(root: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     let installed = package_dir().unwrap();
+    if !metadata_directory(installed)? {
+        return Ok(true);
+    }
     let lockfile = read_input(&root.join(LOCKFILE))?;
     Ok(Some(manifest) != read_input(&installed.join(MANIFEST))?
         || lockfile != read_input(&installed.join(LOCKFILE))?
@@ -156,20 +161,17 @@ pub fn install(requested: &[String], flags: &[String], opts: &Options) -> Result
 
     let dir = package_dir().expect("configured project root");
     let parent = dir.parent().unwrap();
-    fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    generated::ensure_directory(parent)
+        .map_err(|e| format!("cannot prepare Conan directory {}: {e}", parent.display()))?;
     // The OS releases this lock even if the installer is interrupted.
     let lock_path = parent.join(".install.lock");
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
+    let lock = generated::open_lockfile(&lock_path)
         .map_err(|e| format!("cannot open {}: {e}", lock_path.display()))?;
     lock.try_lock()
         .map_err(|e| format!("cannot lock Conan dependency installation: {e}"))?;
     let staging = parent.join(".install");
-    recover_metadata(parent, &staging)?;
-    if staging.exists() {
+    if metadata_directory(&staging)? {
+        recover_metadata(parent, &staging)?;
         fs::remove_dir_all(&staging).map_err(|e| {
             format!(
                 "cannot remove interrupted Conan installation at {}: {e}",
@@ -177,7 +179,9 @@ pub fn install(requested: &[String], flags: &[String], opts: &Options) -> Result
             )
         })?;
     }
-    fs::create_dir(&staging).map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
+    metadata_directory(dir)?;
+    generated::create_directory(&staging)
+        .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
     let result = install_into(dir, &staging, requested, flags, opts);
     // Keep the backup if rollback itself failed.
     if result.is_ok() || !staging.join("previous").exists() {
@@ -186,9 +190,14 @@ pub fn install(requested: &[String], flags: &[String], opts: &Options) -> Result
     result
 }
 
+fn metadata_directory(path: &Path) -> Result<bool, String> {
+    generated::directory_exists(path)
+        .map_err(|error| format!("invalid Conan directory {}: {error}", path.display()))
+}
+
 fn recover_metadata(parent: &Path, staging: &Path) -> Result<(), String> {
     let previous = staging.join("previous");
-    if !previous.exists() {
+    if !metadata_directory(&previous)? {
         return Ok(());
     }
     let profile = fs::read_to_string(staging.join("profile")).unwrap_or_default();
@@ -199,7 +208,7 @@ fn recover_metadata(parent: &Path, staging: &Path) -> Result<(), String> {
         ));
     }
     let target = parent.join(profile);
-    if target.exists() {
+    if metadata_directory(&target)? {
         fs::remove_dir_all(&target).map_err(|e| {
             format!(
                 "cannot remove interrupted Conan metadata at {}: {e}",
@@ -380,7 +389,8 @@ fn install_into(
     } else {
         update_requires(&recipe, requested)
     };
-    fs::write(&candidate, &recipe).map_err(|e| format!("cannot stage {MANIFEST}: {e}"))?;
+    generated::publish(&candidate, &recipe, false)
+        .map_err(|e| format!("cannot stage {MANIFEST}: {e}"))?;
 
     let output = staging.join("packages");
     let build_type = if opts.release { "Release" } else { "Debug" };
@@ -389,7 +399,8 @@ fn install_into(
     command.arg("install").arg(&candidate);
     if let Some(bytes) = &lockfile {
         let staged_lockfile = staging.join(LOCKFILE);
-        fs::write(&staged_lockfile, bytes).map_err(|e| format!("cannot stage {LOCKFILE}: {e}"))?;
+        generated::publish_bytes(&staged_lockfile, bytes, false)
+            .map_err(|e| format!("cannot stage {LOCKFILE}: {e}"))?;
         command.arg("--lockfile").arg(staged_lockfile);
     } else {
         command.arg("--lockfile=");
@@ -438,19 +449,23 @@ fn install_into(
             "{MANIFEST} or {LOCKFILE} changed during installation. Retry the command."
         ));
     }
-    fs::write(output.join(MANIFEST), &recipe)
+    generated::publish(&output.join(MANIFEST), &recipe, true)
         .map_err(|e| format!("cannot record installed Conan manifest: {e}"))?;
     if let Some(bytes) = lockfile {
-        fs::write(output.join(LOCKFILE), bytes)
+        generated::publish_bytes(&output.join(LOCKFILE), &bytes, true)
             .map_err(|e| format!("cannot record installed Conan lockfile: {e}"))?;
     }
-    fs::write(output.join(INSTALL_CONTEXT), install_context(&output))
-        .map_err(|e| format!("cannot record Conan installation context: {e}"))?;
+    generated::publish_bytes(
+        &output.join(INSTALL_CONTEXT),
+        &install_context(&output),
+        true,
+    )
+    .map_err(|e| format!("cannot record Conan installation context: {e}"))?;
 
     let old = staging.join("previous");
-    let replacing = dir.exists();
+    let replacing = metadata_directory(dir)?;
     if replacing {
-        fs::write(staging.join("profile"), opts.profile())
+        generated::publish(&staging.join("profile"), opts.profile(), false)
             .map_err(|e| format!("cannot record the Conan installation profile: {e}"))?;
         fs::rename(dir, &old).map_err(|e| format!("cannot replace Conan metadata: {e}"))?;
     }

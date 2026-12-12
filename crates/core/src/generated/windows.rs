@@ -77,16 +77,41 @@ fn parent(path: &Path) -> &Path {
 }
 
 pub fn publish(path: &Path, content: &str, replace: bool) -> io::Result<()> {
+    publish_bytes(path, content.as_bytes(), replace)
+}
+
+pub fn publish_bytes(path: &Path, content: &[u8], replace: bool) -> io::Result<()> {
     let parent = parent(path);
     check_directory(parent, false)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(content.as_bytes())?;
+    file.write_all(content)?;
     if replace {
         file.persist(path)?;
     } else {
         file.persist_noclobber(path)?;
     }
     Ok(())
+}
+
+pub fn open_lockfile(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    check_directory(parent(path), false)?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(0x00200000) // FILE_FLAG_OPEN_REPARSE_POINT
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if metadata.is_file() && !is_reparse_point(&metadata) {
+        Ok(file)
+    } else {
+        Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "expected a regular lock file",
+        ))
+    }
 }
 
 pub fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {

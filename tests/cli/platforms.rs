@@ -233,6 +233,29 @@ fn kernel_build_checks_paths_before_running_make() {
 }
 
 #[test]
+fn kernel_build_rejects_a_linked_staging_parent() {
+    let p = Project::temporary("linked-kbuild");
+    let outside = tempfile::tempdir().unwrap();
+    p.write(
+        "src/kernel-module/sample.c",
+        "module_init(start); module_exit(stop); MODULE_LICENSE(\"GPL\");",
+    );
+    p.write("kernel/include/config/auto.conf", "CONFIG_ARM64=y\n");
+    p.write("kernel/include/config/kernel.release", "6.12.0\n");
+    std::os::unix::fs::symlink(outside.path(), p.dir.join("build")).unwrap();
+    let output = Command::new(easypp())
+        .args(["build", "--target", "aarch64-linux-gnu", "--kernel-build"])
+        .arg(p.dir.join("kernel"))
+        .arg("--sysroot")
+        .arg(&p.dir)
+        .current_dir(&p.dir)
+        .output()
+        .unwrap();
+    assert!(!output.status.success() && text(&output).contains("cannot prepare"));
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn kernel_build_replaces_incomplete_kbuild_outputs() {
     use std::os::unix::fs::PermissionsExt;
 

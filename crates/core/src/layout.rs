@@ -40,25 +40,7 @@ pub fn lock(root: &Path) -> Result<File, String> {
     #[cfg(unix)]
     let file = File::open(root).map_err(error)?;
     #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Open the lock entry itself so a junction or symlink cannot redirect it.
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .custom_flags(0x00200000) // FILE_FLAG_OPEN_REPARSE_POINT
-            .open(root.join(".easypp.lock"))
-            .map_err(error)?;
-        let metadata = file.metadata().map_err(error)?;
-        if !metadata.is_file() || crate::generated::is_reparse_point(&metadata) {
-            return Err(format!(
-                "project lock in {} must be a regular file",
-                root.display()
-            ));
-        }
-        file
-    };
+    let file = crate::generated::open_lockfile(&root.join(".easypp.lock")).map_err(error)?;
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {

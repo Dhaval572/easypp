@@ -9,3 +9,15 @@ pub use unix::*;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+
+use std::io;
+use std::path::Path;
+
+/// Check every directory in the path. Only an absent directory is optional.
+pub fn directory_exists(path: &Path) -> io::Result<bool> {
+    match check_directory(path, false) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}

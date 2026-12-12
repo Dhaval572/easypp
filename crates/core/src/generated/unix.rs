@@ -38,8 +38,12 @@ pub fn open_directory(path: &Path, create: bool) -> io::Result<OwnedFd> {
 }
 
 pub fn publish(path: &Path, content: &str, replace: bool) -> io::Result<()> {
+    publish_bytes(path, content.as_bytes(), replace)
+}
+
+pub fn publish_bytes(path: &Path, content: &[u8], replace: bool) -> io::Result<()> {
     let directory = open_directory(path.parent().unwrap_or(Path::new(".")), false)?;
-    publish_at(&directory, path, content.as_bytes(), replace)
+    publish_at(&directory, path, content, replace)
 }
 
 pub fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {
@@ -109,7 +113,47 @@ fn publish_at(directory: &OwnedFd, path: &Path, content: &[u8], replace: bool) -
 }
 
 pub fn ensure_directory(path: &Path) -> io::Result<()> {
-    open_directory(path, true).map(drop)
+    check_directory(path, true)
+}
+
+pub fn check_directory(path: &Path, create: bool) -> io::Result<()> {
+    open_directory(path, create).map(drop)
+}
+
+/// Open a new output file after unlinking any old directory entry.
+pub fn create_output(path: &Path) -> io::Result<File> {
+    let directory = open_directory(path.parent().unwrap_or(Path::new(".")), false)?;
+    let name = path.file_name().ok_or(Errno::INVAL)?;
+    match rustix::fs::unlinkat(&directory, name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let file = openat(
+        &directory,
+        name,
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o666),
+    )?;
+    Ok(file.into())
+}
+
+pub fn open_lockfile(path: &Path) -> io::Result<File> {
+    let directory = open_directory(path.parent().unwrap_or(Path::new(".")), false)?;
+    let name = path.file_name().ok_or(Errno::INVAL)?;
+    let file = File::from(openat(
+        &directory,
+        name,
+        OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o666),
+    )?);
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular lock file",
+        ))
+    }
 }
 
 pub fn create_directory(path: &Path) -> io::Result<()> {

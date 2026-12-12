@@ -1,7 +1,7 @@
 //! Board-specific builds for bare-metal firmware.
 use easypp_build::builder;
 use easypp_core::{
-    cross, depfile,
+    cross, depfile, generated,
     layout::{BUILD_DIR, LIBS_DIR},
     options::Options,
     source::Lang,
@@ -95,7 +95,8 @@ fn build_board(board: &str, opts: &Options) -> Result<PathBuf, String> {
     if sources.iter().all(|path| path.starts_with(&startup)) {
         return Err(format!("no application sources in {}", source.display()));
     }
-    fs::create_dir_all(&output).map_err(|e| format!("cannot create {}: {e}", output.display()))?;
+    generated::ensure_directory(&output)
+        .map_err(|e| format!("cannot create {}: {e}", output.display()))?;
     if !startup.exists() {
         let default = output.join("startup.c");
         write_if_changed(&default, include_str!("firmware/mps2-an385-startup.c"))?;
@@ -259,10 +260,8 @@ fn collect_sources(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 fn write_if_changed(path: &Path, contents: &str) -> Result<(), String> {
-    if fs::read_to_string(path).ok().as_deref() != Some(contents) {
-        fs::write(path, contents).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    }
-    Ok(())
+    generated::write_if_changed(path, contents)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 fn path_string(path: &Path) -> String {
