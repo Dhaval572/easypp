@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 10; // 10: CUDA runtime header classification
+const RULES_VERSION: u32 = 11; // 11: bzip2 header aliases
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[

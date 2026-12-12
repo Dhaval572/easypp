@@ -700,6 +700,11 @@ fn candidates(include: &str) -> Vec<String> {
     if let Some(stem) = path.file_stem() {
         out.push(stem.to_string_lossy().into_owned());
     }
+    if include == "bzlib.h" {
+        // The bzip2 pkg-config package links libbz2. Some installs ship
+        // the header and library without a .pc file.
+        out.extend(["bzip2".into(), "bz2".into()]);
+    }
     out.dedup();
     out
 }
@@ -824,6 +829,7 @@ mod tests {
     fn header_name_candidates() {
         assert_eq!(candidates("SDL2/SDL.h"), vec!["SDL2", "SDL"]);
         assert_eq!(candidates("zlib.h"), vec!["zlib"]);
+        assert_eq!(candidates("bzlib.h"), vec!["bzlib", "bzip2", "bz2"]);
         assert_eq!(candidates("fmt/fmt.h"), vec!["fmt"]);
         assert_eq!(normalize("gtk+-3.0"), "gtk30");
         assert_eq!(
@@ -917,6 +923,42 @@ mod tests {
         );
         assert_eq!(system.package("foobar"), Some(SysDep::Pkg("foobar".into())));
         assert_eq!(system.package("FooBar"), Some(SysDep::Pkg("foobar".into())));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn resolves_bzip2_with_or_without_pkg_config_metadata() {
+        let root = std::env::temp_dir().join(format!("easypp-bzip2-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("bzlib.h"), "").unwrap();
+        fs::write(root.join("libbz2.a"), "").unwrap();
+        let mut snapshot = Snapshot {
+            include_dirs: vec![root.clone()],
+            builtin_dirs: vec![],
+            lib_dirs: vec![root.clone()],
+            default_lib_dirs: vec![root.clone()],
+            pc_dirs: vec![],
+            packages: vec![Package {
+                name: "bzip2".into(),
+                include_dirs: vec![],
+                cflags: vec![],
+                libs: vec!["-lbz2".into()],
+            }],
+            pkg_config: false,
+        };
+        let system = System::new(snapshot.clone(), HashMap::new(), HashMap::new());
+        assert_eq!(system.resolve("bzlib.h"), Some(SysDep::Pkg("bzip2".into())));
+
+        snapshot.packages.clear();
+        let system = System::new(snapshot, HashMap::new(), HashMap::new());
+        assert_eq!(
+            system.resolve("bzlib.h"),
+            Some(SysDep::Lib {
+                name: "bz2".into(),
+                dir: None,
+            })
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
