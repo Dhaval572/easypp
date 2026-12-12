@@ -565,10 +565,20 @@ impl System {
     }
 
     fn package_named_like(&self, include: &str) -> Option<SysDep> {
-        candidates(include).into_iter().find_map(|c| {
-            self.package(&c)
-                .or_else(|| self.package(&format!("lib{c}")))
+        // A module such as <xcb/sync.h> has its own package (xcb-sync).
+        self.module_package(include).or_else(|| {
+            candidates(include).into_iter().find_map(|c| {
+                self.package(&c)
+                    .or_else(|| self.package(&format!("lib{c}")))
+            })
         })
+    }
+
+    fn module_package(&self, include: &str) -> Option<SysDep> {
+        if Path::new(include).components().count() != 2 {
+            return None;
+        }
+        self.package(&module_library(include)?)
     }
 
     fn library_file_named_like(&self, include: &str) -> Option<SysDep> {
@@ -817,7 +827,14 @@ impl System {
 /// Names a header might be named after: `SDL2/SDL.h` -> [SDL2, SDL].
 fn candidates(include: &str) -> Vec<String> {
     let path = Path::new(include);
-    let mut out = Vec::new();
+    // Xlib extensions share the X11 include tree but have distinct link libraries.
+    let aliases: &[&str] = match include {
+        "X11/Xlib-xcb.h" => &["x11-xcb", "X11-xcb"],
+        "X11/extensions/sync.h" => &["xext", "Xext"],
+        "X11/extensions/scrnsaver.h" => &["xscrnsaver", "Xss"],
+        _ => &[],
+    };
+    let mut out: Vec<_> = aliases.iter().map(|name| (*name).to_owned()).collect();
     if include.contains('/')
         && let Some(first) = path.components().next()
     {
@@ -1147,6 +1164,47 @@ mod tests {
         );
         assert_eq!(system.package("foobar"), Some(SysDep::Pkg("foobar".into())));
         assert_eq!(system.package("FooBar"), Some(SysDep::Pkg("foobar".into())));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn shared_x11_include_tree_selects_the_extension_package() {
+        let root = std::env::temp_dir().join(format!("easypp-x11-packages-{}", std::process::id()));
+        let cases = [
+            ("X11/Xlib-xcb.h", "x11-xcb"),
+            ("X11/extensions/sync.h", "xext"),
+            ("X11/extensions/scrnsaver.h", "xscrnsaver"),
+            ("xcb/sync.h", "xcb-sync"),
+        ];
+        for (header, _) in cases {
+            let header = root.join(header);
+            fs::create_dir_all(header.parent().unwrap()).unwrap();
+            fs::write(header, "").unwrap();
+        }
+        let snapshot = Snapshot {
+            include_dirs: vec![root.clone()],
+            builtin_dirs: vec![],
+            lib_dirs: vec![],
+            default_lib_dirs: vec![],
+            pc_dirs: vec![],
+            packages: ["x11", "xcb"]
+                .into_iter()
+                .chain(cases.iter().map(|(_, package)| *package))
+                .map(|name| Package {
+                    name: name.into(),
+                    include_dirs: vec![],
+                    cflags: vec![],
+                    libs: vec![],
+                    declared_libraries: vec![],
+                })
+                .collect(),
+            pkg_config: false,
+        };
+        let system = System::new(snapshot, HashMap::new(), HashMap::new());
+        for (header, package) in cases {
+            assert_eq!(system.resolve(header), Some(SysDep::Pkg(package.into())));
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

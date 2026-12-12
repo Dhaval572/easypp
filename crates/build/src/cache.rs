@@ -30,7 +30,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use turso::{Connection, Database, Value};
 
 /// Bump when the tables or the saved source-scan results change.
-const SCHEMA_VERSION: &str = "9"; // Store each provider's direct library names.
+const SCHEMA_VERSION: &str = "10"; // Resolve packages for extension headers.
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
