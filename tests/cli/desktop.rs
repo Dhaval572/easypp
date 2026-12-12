@@ -634,6 +634,54 @@ int main(int argc, char **argv) {
 }
 
 #[test]
+#[ignore = "requires Qt 6 declarative development tools"]
+fn qt_qml_foreign_library_types_track_changes_in_the_provider() {
+    let project = Project::temporary("qt-qml-foreign");
+    let provider = "src/libs/models/model.h";
+    let header = r#"#pragma once
+#include <QObject>
+
+class Model : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count CONSTANT)
+public:
+    int count() const { return 7; }
+};
+"#;
+    project
+        .write(provider, header)
+        .write(
+            "src/libs/adapter/adapter.h",
+            r#"#pragma once
+#include <models/model.h>
+#include <QtQml/qqmlregistration.h>
+
+struct ModelForeign {
+    Q_GADGET
+    QML_FOREIGN(Model)
+    QML_NAMED_ELEMENT(Model)
+};
+"#,
+        )
+        .write("src/libs/adapter/qml/qmldir", "module Easypp.Foreign\n");
+
+    let typeinfo = project
+        .dir
+        .join("build/shared/release/gen/libs/adapter/easypp.qmltypes");
+    let build = || project.ok(&["build", "--release", "--libs", "--linkage", "shared", "-j4"]);
+    assert!(build().contains("Generating qmltyperegistrar"));
+    let types = fs::read_to_string(&typeinfo).unwrap();
+    assert!(types.contains("Easypp.Foreign/Model 1.0"), "{types}");
+    assert!(types.contains("name: \"count\""), "{types}");
+    assert!(!build().contains("Generating"));
+    project.write(provider, &header.replace("count", "size"));
+    assert!(build().contains("Generating qmltyperegistrar"));
+    let types = fs::read_to_string(typeinfo).unwrap();
+    assert!(types.contains("name: \"size\""), "{types}");
+    assert!(!types.contains("name: \"count\""), "{types}");
+}
+
+#[test]
 #[ignore = "requires Qt 6 Shader Tools"]
 fn qt_shaders_rebuild_when_an_include_changes() {
     let project = Project::temporary("qt-shader");

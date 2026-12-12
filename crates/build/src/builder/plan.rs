@@ -15,7 +15,7 @@ use easypp_deps::{
     codegen::{self, Stage, Step as CodegenStep},
     qt,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -67,7 +67,7 @@ pub fn qml_typeinfo_path(opts: &Options, target: &Target) -> PathBuf {
 fn component(
     project: &Project,
     opts: &Options,
-    key: &str,
+    (key, collect_qml_metatypes): (&str, bool),
     sources: &[PathBuf],
     system_cflags: &[String],
     inputs: &codegen::Inputs,
@@ -86,12 +86,23 @@ fn component(
     }
     let mut moc_flags = base_includes();
     moc_flags.extend(cflags.iter().cloned());
+    let foreign_qml_metatypes = if inputs.qt.qml_module().is_some() {
+        closure
+            .iter()
+            .filter(|lib| project.libs[*lib].codegen.qt.has_moc_headers())
+            .map(|lib| self::gen_dir(opts, &lib_key(lib)).join(qt::QML_METATYPES))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let plan = inputs.plan(&codegen::Context {
         release: opts.release,
         tools: &project.tools,
         gen_dir: &gen_dir,
         moc_flags: &qt::moc_flags(&moc_flags),
         moc_predefines: &moc_predefines_path(opts),
+        collect_qml_metatypes,
+        foreign_qml_metatypes: &foreign_qml_metatypes,
     });
     Component {
         sources: sources
@@ -114,6 +125,19 @@ pub struct BuildPlan<'a> {
 
 impl<'a> BuildPlan<'a> {
     pub fn new(project: &'a Project, opts: &'a Options) -> Self {
+        let qml_dependencies: HashSet<_> = project
+            .libs
+            .values()
+            .filter(|lib| lib.codegen.qt.qml_module().is_some())
+            .flat_map(|lib| &lib.closure)
+            .chain(
+                project
+                    .targets()
+                    .filter(|target| target.codegen.qt.qml_module().is_some())
+                    .flat_map(|target| &target.libs),
+            )
+            .map(String::as_str)
+            .collect();
         let libs = project
             .libs
             .values()
@@ -124,7 +148,7 @@ impl<'a> BuildPlan<'a> {
                     component(
                         project,
                         opts,
-                        &lib_key(name),
+                        (&lib_key(name), qml_dependencies.contains(name)),
                         &lib.sources,
                         &lib.cflags,
                         &lib.codegen,
@@ -142,7 +166,7 @@ impl<'a> BuildPlan<'a> {
                     component(
                         project,
                         opts,
-                        &target_key(target),
+                        (&target_key(target), false),
                         &target.sources,
                         &target.cflags,
                         &target.codegen,

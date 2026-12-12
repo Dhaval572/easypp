@@ -33,6 +33,7 @@ use std::time::Duration;
 
 pub const QML_MANIFEST: &str = "easypp_qml.qrc";
 pub const QML_TYPEINFO: &str = "easypp.qmltypes";
+pub const QML_METATYPES: &str = "easypp_metatypes.json";
 
 pub(crate) mod dbus;
 pub(crate) mod shaders;
@@ -66,6 +67,14 @@ pub struct QmlModule {
 }
 
 impl QtFiles {
+    pub fn qml_module(&self) -> Option<&QmlModule> {
+        self.qml.as_ref()?.module.as_ref()
+    }
+
+    pub fn has_moc_headers(&self) -> bool {
+        self.moc.iter().any(|path| Lang::of(path).is_none())
+    }
+
     pub fn from_files(base: &Path, files: &[PathBuf], moc: Vec<PathBuf>) -> Result<Self, String> {
         let with_ext = |ext: &str| -> Vec<PathBuf> {
             files
@@ -439,7 +448,7 @@ pub(crate) fn plan(
         );
     }
 
-    let module = files.qml.as_ref().and_then(|qml| qml.module.as_ref());
+    let module = files.qml_module();
     let mut metatypes = Vec::new();
     // Reserve the exact output name named in the source before giving out
     // unique names to standalone moc translation units.
@@ -464,12 +473,31 @@ pub(crate) fn plan(
         if !is_source && !files.included_moc.contains(input) {
             step = step.role(Role::Source);
         }
-        if module.is_some() && !is_source {
+        if (module.is_some() || ctx.collect_qml_metatypes) && !is_source {
             let json = step.output.with_extension("cpp.json");
             metatypes.push(json.clone());
             step = step.arg("--output-json").also_writes(json);
         }
         plan.push(step);
+    }
+    if ctx.collect_qml_metatypes
+        && let Some(input) = metatypes.first()
+    {
+        let output = gen_dir.join(QML_METATYPES);
+        plan.push(
+            Step::new(
+                "moc --collect-json",
+                ctx.tools.path(Tool::Moc),
+                input,
+                &output,
+            )
+            .stage(Stage::Collect)
+            .arg("--collect-json")
+            .arg("-o")
+            .arg(&output)
+            .args(&metatypes)
+            .dependencies(metatypes.iter().cloned()),
+        );
     }
 
     for qrc in &files.qrc {
@@ -496,29 +524,41 @@ pub(crate) fn plan(
             let (major, minor) = module.version;
             // The initializer must run even when the program does not use a
             // symbol from this object, as with a resource in a static archive.
+            let mut step = Step::new(
+                "qmltyperegistrar",
+                ctx.tools.path(Tool::QmlTypeRegistrar),
+                &module.qmldir,
+                &registration,
+            )
+            .stage(Stage::Register)
+            .role(Role::Resource)
+            .also_writes(&typeinfo)
+            .args(["--import-name", &module.uri])
+            .args([
+                "--major-version",
+                &major.to_string(),
+                "--minor-version",
+                &minor.to_string(),
+            ])
+            .arg("--generate-qmltypes")
+            .arg(&typeinfo)
+            .arg("-o")
+            .arg(&registration)
+            .args(&metatypes);
+            if !ctx.foreign_qml_metatypes.is_empty() {
+                let paths: Vec<_> = ctx
+                    .foreign_qml_metatypes
+                    .iter()
+                    .map(|path| path.to_string_lossy())
+                    .collect();
+                step = step.arg("--foreign-types").arg(paths.join(","));
+            }
             plan.push(
-                Step::new(
-                    "qmltyperegistrar",
-                    ctx.tools.path(Tool::QmlTypeRegistrar),
-                    &module.qmldir,
-                    &registration,
-                )
-                .stage(Stage::Register)
-                .role(Role::Resource)
-                .also_writes(&typeinfo)
-                .args(["--import-name", &module.uri])
-                .args([
-                    "--major-version",
-                    &major.to_string(),
-                    "--minor-version",
-                    &minor.to_string(),
-                ])
-                .arg("--generate-qmltypes")
-                .arg(&typeinfo)
-                .arg("-o")
-                .arg(&registration)
-                .args(&metatypes)
-                .dependencies(std::mem::take(&mut metatypes)),
+                step.dependencies(
+                    std::iter::once(module.qmldir.clone())
+                        .chain(metatypes)
+                        .chain(ctx.foreign_qml_metatypes.iter().cloned()),
+                ),
             );
             inputs.push(typeinfo);
             let _ = writeln!(contents, "  <file>{QML_TYPEINFO}</file>");
@@ -655,6 +695,8 @@ mod tests {
             tools: &tools,
             gen_dir: Path::new("gen"),
             moc_flags: &["-DX".into()],
+            collect_qml_metatypes: false,
+            foreign_qml_metatypes: &[],
             moc_predefines: Path::new("gen/moc_predefs.h"),
         };
         let mut generated = Plan::default();

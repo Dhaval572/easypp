@@ -30,6 +30,8 @@ pub struct Context<'a> {
     /// The component's -I/-D flags, so moc sees macros and base classes.
     pub moc_flags: &'a [String],
     pub moc_predefines: &'a Path,
+    pub collect_qml_metatypes: bool,
+    pub foreign_qml_metatypes: &'a [PathBuf],
 }
 
 impl Inputs {
