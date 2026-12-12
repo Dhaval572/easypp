@@ -41,8 +41,9 @@
     same resource URLs. See [the Qt QML example](../examples/qt-qml).
     For automatic C++ type registration, put a `module Your.Uri` declaration
     in the executable's or library's `qml/qmldir` and annotate C++ types in headers with
-    `QML_ELEMENT` or `QML_NAMED_ELEMENT`. easypp registers the module at version
-    1.0 and embeds it under `qrc:/qt/qml/`. A library's registered types are
+    `QML_ELEMENT` or `QML_NAMED_ELEMENT`. Easypp reads the version from
+    `export 2.0` in `qmldir`, defaults to 1.0, and embeds the module under
+    `qrc:/qt/qml/`. A library's registered types are
     available to programs that link it. For executable modules, `easypp lint`
     runs `qmllint` and `easypp export-cmake` can export the build.
     See the [named module example](../examples/qt-qml-module).

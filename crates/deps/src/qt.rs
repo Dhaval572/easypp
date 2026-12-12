@@ -61,6 +61,7 @@ pub struct QmlResources {
 pub struct QmlModule {
     pub uri: String,
     pub qmldir: PathBuf,
+    pub version: (u8, u8),
 }
 
 impl QtFiles {
@@ -247,9 +248,30 @@ fn qml_module(base: &Path) -> Result<Option<QmlModule>, String> {
             qmldir.display()
         ));
     }
+    let mut exports = contents.lines().filter_map(|line| {
+        let mut words = line.split('#').next()?.split_whitespace();
+        (words.next()? == "export").then_some(words)
+    });
+    let version = if let Some(mut words) = exports.next() {
+        let version = words.next().and_then(|version| {
+            let (major, minor) = version.split_once('.')?;
+            let pair = (major.parse::<u8>().ok()?, minor.parse::<u8>().ok()?);
+            (pair.0 < u8::MAX && pair.1 < u8::MAX).then_some(pair)
+        });
+        if words.next().is_some() || exports.next().is_some() || version.is_none() {
+            return Err(format!(
+                "{}: expected one QML export version such as 2.0",
+                qmldir.display()
+            ));
+        }
+        version.unwrap()
+    } else {
+        (1, 0)
+    };
     Ok(Some(QmlModule {
         uri: uri.into(),
         qmldir,
+        version,
     }))
 }
 
@@ -470,6 +492,7 @@ pub(crate) fn plan(
         if let Some(module) = module {
             let registration = gen_dir.join("easypp_qml_registration.cpp");
             let typeinfo = gen_dir.join(QML_TYPEINFO);
+            let (major, minor) = module.version;
             // The initializer must run even when the program does not use a
             // symbol from this object, as with a resource in a static archive.
             plan.push(
@@ -483,7 +506,12 @@ pub(crate) fn plan(
                 .role(Role::Resource)
                 .also_writes(&typeinfo)
                 .args(["--import-name", &module.uri])
-                .args(["--major-version", "1", "--minor-version", "0"])
+                .args([
+                    "--major-version",
+                    &major.to_string(),
+                    "--minor-version",
+                    &minor.to_string(),
+                ])
                 .arg("--generate-qmltypes")
                 .arg(&typeinfo)
                 .arg("-o")

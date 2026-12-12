@@ -704,8 +704,10 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
         }
         let _ = writeln!(
             w,
-            "qt6_add_qml_module({name} URI {} VERSION 1.0 RESOURCE_PREFIX /qt/qml NO_PLUGIN NO_GENERATE_QMLDIR NO_CACHEGEN TYPEINFO {} OUTPUT_DIRECTORY \"${{CMAKE_CURRENT_BINARY_DIR}}/easypp-qml/{name}\")",
+            "qt6_add_qml_module({name} URI {} VERSION {}.{} RESOURCE_PREFIX /qt/qml NO_PLUGIN NO_GENERATE_QMLDIR NO_CACHEGEN TYPEINFO {} OUTPUT_DIRECTORY \"${{CMAKE_CURRENT_BINARY_DIR}}/easypp-qml/{name}\")",
             module.uri,
+            module.version.0,
+            module.version.1,
             qt::QML_TYPEINFO
         );
     }

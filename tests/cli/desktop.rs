@@ -544,7 +544,7 @@ fn qt_qml_named_library_registers_cpp_types_under_both_linkages() {
     project
         .write(
             "src/libs/counter/qml/qmldir",
-            "module Easypp.Library\ntypeinfo easypp.qmltypes\n",
+            "module Easypp.Library\nexport 2.0\ntypeinfo easypp.qmltypes\n",
         )
         .write(
             "src/libs/counter/counter.h",
@@ -575,7 +575,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QQmlEngine engine;
     QQmlComponent component(&engine);
-    component.setData("import Easypp.Library 1.0\nCounter {}", QUrl());
+    component.setData("import Easypp.Library 2.0\nCounter {}", QUrl());
     std::unique_ptr<QObject> object(component.create());
     return !object || object->property("value").toInt() != 7
         || !QFile::exists(":/qt/qml/Easypp/Library/qmldir");
