@@ -55,16 +55,20 @@ msgstr[1] "%n files"
 "#,
         );
 
-    let french_catalog = |singular: &str| {
+    let catalog = |language: &str, singular: &str, plural: &str| {
         format!(
-            r#"<TS version="2.1" language="fr">
+            r#"<TS version="2.1" language="{language}">
 <context><name>Phrases</name><message numerus="yes">
-<source>%n file(s)</source><translation><numerusform>{singular}</numerusform><numerusform>%n fichiers</numerusform></translation>
+<source>%n file(s)</source><translation><numerusform>{singular}</numerusform><numerusform>{plural}</numerusform></translation>
 </message></context></TS>"#
         )
     };
     let french = "src/libs/phrases/i18n/fr/easypp_fixture.ts";
-    p.write(french, &french_catalog("un fichier"));
+    p.write(french, &catalog("fr", "un fichier", "%n fichiers"));
+    p.write(
+        "src/libs/phrases/i18n/en_US/easypp_fixture.ts",
+        &catalog("en_US", "one US file", "%n US files"),
+    );
     let run = |linkage: &str, language: &str| {
         let out = Command::new(easypp())
             .args(["run", "--release", "--linkage", linkage])
@@ -78,6 +82,11 @@ msgstr[1] "%n files"
     let english = run("static", "en");
     assert!(english.contains("Generating lconvert"), "{english}");
     assert!(english.lines().any(|line| line == "one file"), "{english}");
+    let regional = run("static", "en-Latn-US");
+    assert!(
+        regional.lines().any(|line| line == "one US file"),
+        "{regional}"
+    );
     let localized = run("shared", "fr_CA");
     assert!(
         localized.lines().any(|line| line == "un fichier"),
@@ -85,7 +94,7 @@ msgstr[1] "%n files"
     );
     let fresh = run("shared", "fr_CA");
     assert!(!fresh.contains("Generating"), "{fresh}");
-    p.write(french, &french_catalog("un document"));
+    p.write(french, &catalog("fr", "un document", "%n documents"));
     let changed = run("shared", "fr_CA");
     assert!(changed.contains("Generating lrelease"), "{changed}");
     assert!(!changed.contains("Generating lconvert"), "{changed}");

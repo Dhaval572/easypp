@@ -3,6 +3,7 @@
 #include <QtCore/QLocale>
 #include <QtCore/QStringList>
 #include <QtCore/QTranslator>
+#include <utility>
 
 namespace {
 
@@ -17,24 +18,34 @@ bool loadCatalog(const QString &catalog, const QString &locale)
     return false;
 }
 
+QStringList preferredLocales()
+{
+    const auto preferred = qEnvironmentVariable("LANGUAGE").split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    if (preferred.isEmpty()) {
+        return QLocale::system().uiLanguages();
+    }
+    QStringList locales;
+    for (const auto &locale : preferred) {
+        // Keep explicit dialect names such as ca@valencia alongside Qt's aliases.
+        locales.append(locale);
+        locales.append(QLocale(locale).uiLanguages());
+    }
+    return locales;
+}
+
 void loadTranslations()
 {
     const QStringList catalogs = {@CATALOGS@};
-    const auto preferred = qEnvironmentVariable("LANGUAGE").split(QLatin1Char(':'), Qt::SkipEmptyParts);
-    const auto locales = preferred.isEmpty() ? QLocale::system().uiLanguages() : preferred;
+    auto locales = preferredLocales();
+    for (auto &locale : locales) {
+        locale.replace(QLatin1Char('-'), QLatin1Char('_'));
+    }
+    locales.removeDuplicates();
     for (const auto &catalog : catalogs) {
         // English catalogs can supply singular/plural forms for source strings.
         loadCatalog(catalog, QStringLiteral("en"));
-        for (auto locale : locales) {
-            locale.replace(QLatin1Char('-'), QLatin1Char('_'));
-            while (!locale.isEmpty()) {
-                if (locale == QStringLiteral("en") || loadCatalog(catalog, locale)) {
-                    break;
-                }
-                const auto suffix = qMax(locale.lastIndexOf(QLatin1Char('_')), locale.lastIndexOf(QLatin1Char('@')));
-                locale.truncate(suffix < 0 ? 0 : suffix);
-            }
-            if (!locale.isEmpty()) {
+        for (const auto &locale : std::as_const(locales)) {
+            if (locale == QStringLiteral("en") || loadCatalog(catalog, locale)) {
                 break;
             }
         }
