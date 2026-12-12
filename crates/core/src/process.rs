@@ -1,10 +1,10 @@
 //! Executable lookup and metadata used to invalidate cached build state.
 
-use std::fs;
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
+use std::{ffi::OsStr, fs};
 
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -87,13 +87,18 @@ fn executable_file(path: &Path) -> Option<PathBuf> {
     }
 }
 
-pub fn program_identity(program: &str) -> String {
+pub fn program_identity(program: impl AsRef<OsStr>) -> String {
+    let program = program.as_ref();
     let path = if Path::new(program).components().count() > 1 {
         fs::canonicalize(program).ok()
     } else {
-        find_in_path(program)
+        program.to_str().and_then(find_in_path)
     };
-    format!("{program} {path:?} {}", file_stamp(path.as_deref()))
+    format!(
+        "{} {path:?} {}",
+        program.to_string_lossy(),
+        file_stamp(path.as_deref())
+    )
 }
 
 /// "mtime size" of a file or folder, or "missing".

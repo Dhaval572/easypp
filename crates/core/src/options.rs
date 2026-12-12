@@ -58,7 +58,7 @@ impl Options {
         self.project_lock = None;
     }
 
-    pub fn compiler_launcher(&self, command: &[String]) -> Option<&Launcher> {
+    pub fn compiler_launcher(&self, command: &[impl AsRef<OsStr>]) -> Option<&Launcher> {
         self.compiler_caches
             .get_or_init(CompilerCaches::detect)
             .launcher(command)

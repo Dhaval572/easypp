@@ -4,6 +4,7 @@ use super::{prune_outputs, record_outputs, run_command, up_to_date};
 use crate::{hints, project::Project};
 use easypp_core::{generated, options::Options, parallel, ui};
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -16,7 +17,7 @@ pub(super) struct Job {
     pub(super) label: String,
     pub(super) output: PathBuf,
     pub(super) additional_outputs: Vec<PathBuf>,
-    pub(super) cmd: Vec<String>,
+    pub(super) cmd: Vec<OsString>,
     pub(super) stdout: bool,
     pub(super) track_auxiliary: bool,
     /// Compiler jobs get colour diagnostics.
@@ -26,7 +27,7 @@ pub(super) struct Job {
 pub(super) fn outputs_up_to_date(
     output: &Path,
     additional_outputs: &[PathBuf],
-    cmd: &[String],
+    cmd: &[impl AsRef<OsStr>],
     inputs: &[PathBuf],
 ) -> bool {
     up_to_date(output, cmd, inputs)

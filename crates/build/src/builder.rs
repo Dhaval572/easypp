@@ -693,14 +693,14 @@ pub fn run_step(
 fn run_command(
     output: &Path,
     additional_outputs: &[PathBuf],
-    cmd: &[String],
+    cmd: &[impl AsRef<OsStr>],
     opts: &Options,
     compiling: bool,
 ) -> Result<Output, String> {
-    let compiler = &cmd[0];
+    let compiler = cmd[0].as_ref();
     let run = |mut command: Command| {
         command.args(&cmd[1..]);
-        if compiling && ui::color() && matches!(compiler.as_str(), "clang" | "clang++") {
+        if compiling && ui::color() && matches!(compiler.to_str(), Some("clang" | "clang++")) {
             command.arg("-fcolor-diagnostics");
         }
         if opts.verbose {
@@ -741,7 +741,7 @@ fn run_command(
         // A failed cache launcher may have written partial outputs.
         prepare_outputs(output, additional_outputs)?;
     }
-    run(opts.build_command(compiler)).map_err(|e| spawn_failure(compiler, &e))
+    run(opts.build_command(compiler)).map_err(|e| spawn_failure(&compiler.to_string_lossy(), &e))
 }
 
 fn spawn_failure(program: &str, e: &std::io::Error) -> String {
@@ -837,7 +837,7 @@ fn prepare_outputs(output: &Path, additional_outputs: &[PathBuf]) -> Result<(), 
 fn record_outputs(
     output: &Path,
     additional_outputs: &[PathBuf],
-    cmd: &[String],
+    cmd: &[impl AsRef<OsStr>],
 ) -> Result<(), String> {
     for path in std::iter::once(output).chain(additional_outputs.iter().map(PathBuf::as_path)) {
         match fs::symlink_metadata(path) {
@@ -845,14 +845,14 @@ fn record_outputs(
             Ok(_) => {
                 return Err(format!(
                     "`{}` produced an irregular file at {}",
-                    cmd[0],
+                    cmd[0].as_ref().to_string_lossy(),
                     path.display()
                 ));
             }
             Err(e) => {
                 return Err(format!(
                     "`{}` did not produce {}: {e}",
-                    cmd[0],
+                    cmd[0].as_ref().to_string_lossy(),
                     path.display()
                 ));
             }
@@ -867,16 +867,26 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-fn command_stamp(cmd: &[String]) -> String {
+fn command_stamp(cmd: &[impl AsRef<OsStr>]) -> String {
+    // Keep existing stamps for plain UTF-8 commands, and escape any native
+    // arguments that cannot be represented unambiguously one per line.
+    let text: Option<Vec<_>> = cmd
+        .iter()
+        .map(|arg| arg.as_ref().to_str().filter(|text| !text.contains('\n')))
+        .collect();
+    let arguments = text.map_or_else(
+        || format!("{:?}", cmd.iter().map(AsRef::as_ref).collect::<Vec<_>>()),
+        |text| text.join("\n"),
+    );
     format!(
         "{}\n{}\n{}",
-        process::program_identity(&cmd[0]),
+        process::program_identity(cmd[0].as_ref()),
         toolchain::environment_identity(),
-        cmd.join("\n")
+        arguments
     )
 }
 
-pub fn up_to_date(output: &Path, cmd: &[String], inputs: &[PathBuf]) -> bool {
+pub fn up_to_date(output: &Path, cmd: &[impl AsRef<OsStr>], inputs: &[PathBuf]) -> bool {
     let Some(built) = mtime(output) else {
         return false;
     };

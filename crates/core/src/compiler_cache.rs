@@ -1,7 +1,7 @@
 //! Select a compiler launcher from PATH for compilation jobs.
 
 use crate::process::{executable_in_path, find_in_path};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,7 +24,7 @@ impl CompilerCaches {
         Self { ccache, sccache }
     }
 
-    pub(crate) fn launcher(&self, cmd: &[String]) -> Option<&Launcher> {
+    pub(crate) fn launcher(&self, cmd: &[impl AsRef<OsStr>]) -> Option<&Launcher> {
         // ccache does not support standard C++ modules. sccache can cache
         // Clang modules and defers to the compiler for unsupported options.
         let launcher = if uses_modules(cmd) {
@@ -36,7 +36,7 @@ impl CompilerCaches {
             return None;
         }
         // Some distributions ship compiler names that already point to a cache.
-        if let Some(driver) = find_in_path(&cmd[0])
+        if let Some(driver) = cmd[0].as_ref().to_str().and_then(find_in_path)
             && self
                 .ccache
                 .iter()
@@ -68,7 +68,7 @@ impl Launcher {
         })
     }
 
-    pub fn configure(&self, command: &mut Command, args: &[String]) -> io::Result<()> {
+    pub fn configure(&self, command: &mut Command, args: &[impl AsRef<OsStr>]) -> io::Result<()> {
         if self.name == "sccache" && uses_modules(args) {
             // A Clang BMI can contain absolute references to other BMIs.
             // Keep those cache hits within the checkout that produced them.
@@ -103,11 +103,12 @@ impl Launcher {
     }
 }
 
-fn uses_modules(command: &[String]) -> bool {
+fn uses_modules(command: &[impl AsRef<OsStr>]) -> bool {
     command.iter().skip(1).any(|arg| {
-        arg == "--precompile"
-            || arg.starts_with("-fmodule-file=")
-            || arg.starts_with("-fmodule-output=")
+        let arg = arg.as_ref().as_encoded_bytes();
+        arg == b"--precompile"
+            || arg.starts_with(b"-fmodule-file=")
+            || arg.starts_with(b"-fmodule-output=")
     })
 }
 

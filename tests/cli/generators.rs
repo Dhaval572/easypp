@@ -367,3 +367,32 @@ else:
     );
     project.ok(&["build", "--release", "-j2"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn generator_arguments_preserve_non_utf8_project_paths() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    if !have("python3") {
+        return;
+    }
+    let mut project = Project::temporary("generator-native-path");
+    project.dir.push(OsStr::from_bytes(b"checkout-\xff"));
+    project.write("src/bin/demo.cpp", "int main() {}\n").write(
+        "easypp/generate.py",
+        r#"import json
+from pathlib import Path
+import sys
+
+if sys.argv[1] == "plan":
+    print(json.dumps([{"name": "native", "component": "src/bin/demo.cpp",
+                       "outputs": ["value.txt"]}]))
+else:
+    (Path(sys.argv[3]) / "value.txt").write_text("ok")
+"#,
+    );
+    project.ok(&["build", "--release"]);
+    assert!(project.exists("build/release/gen/project/src/bin/demo.cpp/value.txt"));
+    let unchanged = project.ok(&["build", "--release"]);
+    assert!(!unchanged.contains("Generating"), "{unchanged}");
+}

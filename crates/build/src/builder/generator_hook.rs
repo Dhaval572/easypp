@@ -2,7 +2,7 @@
 
 use super::{
     jobs::{Job, JobRunner, outputs_up_to_date},
-    path_str, prune_outputs,
+    prune_outputs,
 };
 use easypp_core::{
     generated,
@@ -297,13 +297,13 @@ fn generation_job(
         )
         .collect();
     let cmd = vec![
-        path_str(python),
+        python.as_os_str().to_owned(),
         "-B".into(),
         SCRIPT.into(),
         "generate".into(),
-        name.clone(),
-        path_str(&root.join(&plan.directory)),
-        path_str(easypp),
+        name.into(),
+        root.join(&plan.directory).into_os_string(),
+        easypp.as_os_str().to_owned(),
     ];
     Ok(
         (!outputs_up_to_date(&output, &additional_outputs, &cmd, &inputs)).then(|| Job {

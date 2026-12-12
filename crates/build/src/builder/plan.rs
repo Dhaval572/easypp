@@ -370,7 +370,7 @@ fn run_generated<'a>(
             label: format!("{} {}", s.tool, s.input.display()),
             output: s.output.clone(),
             additional_outputs: s.additional_outputs.clone(),
-            cmd: s.cmd.clone(),
+            cmd: s.cmd.iter().map(Into::into).collect(),
             compiler: false,
             stdout: s.stdout,
             track_auxiliary: s.track_auxiliary,
