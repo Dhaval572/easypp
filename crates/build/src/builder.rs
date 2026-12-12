@@ -15,7 +15,7 @@ pub(crate) use self::compile::source_flags;
 pub use self::compile::{CPP_STD, WARNINGS};
 use self::compile::{compile_units, header_unit};
 pub use self::plan::{BuildPlan, COMPILE_DB, qml_typeinfo_path};
-use self::plan::{Component, run_codegen, target_key};
+use self::plan::{Component, moc_predefines_path, run_codegen, target_key};
 
 use crate::hints;
 use crate::project::{Project, Target};
@@ -466,6 +466,9 @@ fn link_cuda_device_code(
 fn prune(plan: &BuildPlan<'_>) -> usize {
     let (project, opts) = (plan.project, plan.opts);
     let mut expected: HashSet<PathBuf> = HashSet::new();
+    if plan.components().any(|c| c.plan.needs_moc()) {
+        expected.insert(moc_predefines_path(opts));
+    }
     for (src, _) in project.modules.standard_sources() {
         expect_compiled(&mut expected, object_path(opts, src));
         expected.insert(bmi_path(opts, src));

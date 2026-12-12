@@ -177,7 +177,7 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
     project
         .write(
             "src/libs/counter/counter.hpp",
-            "#pragma once\n#include <QObject>\nclass Counter : public QObject {\n    Q_OBJECT\n};\n",
+            "#pragma once\n#include <QObject>\n#ifdef __GNUC__\nclass Counter : public QObject {\n    Q_OBJECT\n};\n#endif\n",
         )
         .write(
             "src/libs/counter/counter.cpp",
@@ -188,6 +188,7 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
             "#include \"counter/counter.hpp\"\nint main() { Counter counter; return !counter.inherits(\"Counter\"); }\n",
         );
     let result = project.ok(&["run", "--release", "--linkage", "shared"]);
+    assert!(result.contains("Generating moc predefines"), "{result}");
     assert!(result.contains("Generating moc"), "{result}");
     assert!(
         !result
@@ -195,6 +196,8 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
             .any(|line| line.contains("Compiling") && line.contains("moc_counter.cpp")),
         "{result}"
     );
+    let unchanged = project.ok(&["run", "--release", "--linkage", "shared"]);
+    assert!(!unchanged.contains("Generating moc"), "{unchanged}");
 }
 
 #[test]

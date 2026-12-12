@@ -9,6 +9,8 @@
   - **moc**: a header with `Q_OBJECT`, `Q_GADGET` or `Q_NAMESPACE` gets
     `moc_<name>.cpp`, compiled into its library or program. A `.cpp` with
     `Q_OBJECT` gets `<name>.moc`, for `#include "<name>.moc"` at its end.
+    The compiler's predefined macros are available to moc, so guards such
+    as `#ifdef __linux__` work in these headers.
   - **uic**: `form.ui` gives `ui_form.h`, generated before anything compiles.
   - **rcc**: `res.qrc` gives `qrc_res.cpp`. For a library, the resources are
     linked straight into each program that uses it (in a static archive they

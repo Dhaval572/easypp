@@ -481,11 +481,21 @@ impl Plan {
         |plan| plan.qml_registration.as_slice(),
         |plan| &plan.bundles,
     ];
+
+    pub fn needs_moc(&self) -> bool {
+        self.generate.iter().any(|step| step.tool == "moc")
+    }
 }
 
 /// Plans the generated files of a component. `moc_flags` are the component's
 /// -I/-D flags (moc needs them to see macros and base classes).
-pub fn plan(tools: &QtTools, files: &QtFiles, gen_dir: &Path, moc_flags: &[String]) -> Plan {
+pub fn plan(
+    tools: &QtTools,
+    files: &QtFiles,
+    gen_dir: &Path,
+    moc_flags: &[String],
+    predefines: &Path,
+) -> Plan {
     let mut plan = Plan::default();
     let mut names = HashSet::new();
     // moc_a.cpp, or moc_a_2.cpp when two inputs share a stem.
@@ -503,11 +513,12 @@ pub fn plan(tools: &QtTools, files: &QtFiles, gen_dir: &Path, moc_flags: &[Strin
     let moc_step = |input: &Path, output: PathBuf| {
         let mut cmd = vec![s(&tools.moc)];
         cmd.extend(moc_flags.iter().cloned());
+        cmd.extend(["--include".into(), s(predefines)]);
         cmd.extend([s(input), "-o".into(), s(&output)]);
         Step {
             tool: "moc",
             input: input.to_path_buf(),
-            inputs: vec![input.to_path_buf()],
+            inputs: vec![input.to_path_buf(), predefines.to_path_buf()],
             output,
             cmd,
             additional_outputs: vec![],
@@ -817,7 +828,13 @@ mod tests {
             dbus: vec![],
             translations: vec![],
         };
-        let plan = plan(&tools, &files, Path::new("gen"), &["-DX".into()]);
+        let plan = plan(
+            &tools,
+            &files,
+            Path::new("gen"),
+            &["-DX".into()],
+            Path::new("gen/moc_predefs.h"),
+        );
         assert_eq!(plan.ui[0].output, PathBuf::from("gen/ui_window.h"));
         let outputs: Vec<_> = plan.generate.iter().map(|s| s.output.clone()).collect();
         assert_eq!(
@@ -831,7 +848,19 @@ mod tests {
         assert_eq!(plan.sources.len(), 2); // main.moc is #included, not compiled
         assert_eq!(
             plan.generate[0].cmd,
-            vec!["/qt/moc", "-DX", "a/window.hpp", "-o", "gen/moc_window.cpp"]
+            vec![
+                "/qt/moc",
+                "-DX",
+                "--include",
+                "gen/moc_predefs.h",
+                "a/window.hpp",
+                "-o",
+                "gen/moc_window.cpp"
+            ]
+        );
+        assert_eq!(
+            plan.generate[0].inputs,
+            [Path::new("a/window.hpp"), Path::new("gen/moc_predefs.h")]
         );
     }
 

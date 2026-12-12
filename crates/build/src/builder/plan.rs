@@ -1,6 +1,8 @@
 //! Build inputs, code generation, and the editor compilation database.
 
-use super::compile::{base_includes, compile_command, compile_header_units, compile_units};
+use super::compile::{
+    base_includes, compile_command, compile_header_units, compile_units, source_flags,
+};
 use super::jobs::{Job, run_jobs};
 use super::{object_path, path_str, up_to_date};
 use crate::project::{Kind, Project, Target};
@@ -43,6 +45,10 @@ impl Component {
 
 fn gen_dir(opts: &Options, key: &str) -> PathBuf {
     opts.dir().join("gen").join(key)
+}
+
+pub(super) fn moc_predefines_path(opts: &Options) -> PathBuf {
+    gen_dir(opts, "easypp").join("moc_predefs.h")
 }
 
 fn lib_key(name: &str) -> String {
@@ -124,7 +130,13 @@ fn component(
         Some(tools) if qt_files.needs_qt() => {
             let mut flags = base_includes();
             flags.extend(cflags.iter().cloned());
-            qt::plan(tools, qt_files, &gen_dir(opts, key), &qt::moc_flags(&flags))
+            qt::plan(
+                tools,
+                qt_files,
+                &gen_dir(opts, key),
+                &qt::moc_flags(&flags),
+                &moc_predefines_path(opts),
+            )
         }
         _ => qt::Plan::default(),
     };
@@ -319,6 +331,30 @@ pub(super) fn run_codegen(
     plans: &[&Component],
     opts: &Options,
 ) -> Result<(), String> {
+    if plans.iter().any(|component| component.plan.needs_moc()) {
+        let output = moc_predefines_path(opts);
+        let mut cmd = source_flags(opts, Path::new("predefines.cpp"), &[], &["-fPIC".into()]);
+        // The build runner supplies an empty stdin. Ask the same compiler as
+        // the library so moc sees its platform and C++ feature macros.
+        cmd.extend([
+            "-dM".into(),
+            "-E".into(),
+            "-x".into(),
+            "c++".into(),
+            "-".into(),
+            "-o".into(),
+            path_str(&output),
+        ]);
+        let predefines = CodegenStep {
+            tool: "moc predefines",
+            input: PathBuf::from(&cmd[0]),
+            inputs: vec![],
+            output,
+            additional_outputs: vec![],
+            cmd,
+        };
+        run_generated(project, opts, std::iter::once(&predefines))?;
+    }
     for (path, contents) in plans.iter().flat_map(|plan| &plan.plan.generated_files) {
         generated::write_if_changed(path, contents)
             .map_err(|e| format!("cannot write Qt generated input {}: {e}", path.display()))?;
