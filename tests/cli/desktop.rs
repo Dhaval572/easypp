@@ -344,6 +344,40 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
 }
 
 #[test]
+fn qt_moc_uses_the_compilers_implicit_header_paths() {
+    if !have("pkg-config")
+        || !Command::new("pkg-config")
+            .args(["--exists", "Qt6Core"])
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+    let project = Project::temporary("qt-implicit-moc-headers");
+    project
+        .write("sdk/feature.h", "#define HAS_FEATURE 1\n")
+        .write(
+            "src/libs/counter/counter.hpp",
+            "#pragma once\n#include <QObject>\n#include <feature.h>\nclass Counter : public QObject {\n    Q_OBJECT\n#if HAS_FEATURE\nQ_SIGNALS:\n    void changed();\n#endif\n};\n",
+        )
+        .write(
+            "src/libs/counter/counter.cpp",
+            "#include \"counter.hpp\"\n#include \"moc_counter.cpp\"\n",
+        )
+        .write(
+            "src/bin/check.cpp",
+            "#include <counter/counter.hpp>\nint main() { Counter counter; counter.changed(); }\n",
+        );
+    let output = Command::new(easypp())
+        .current_dir(&project.dir)
+        .env("CPLUS_INCLUDE_PATH", project.dir.join("sdk"))
+        .args(["run", "--release", "--linkage", "shared"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+}
+
+#[test]
 fn qt_tests_run_headless_and_report_qt_warnings() {
     if !have("pkg-config")
         || !Command::new("pkg-config")

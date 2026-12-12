@@ -117,6 +117,8 @@ pub struct Project {
     pub tests: Vec<Target>,
     /// Third-party include folders, passed with `-isystem`.
     pub system_includes: Vec<PathBuf>,
+    /// The compiler's implicit header search paths, needed by standalone preprocessors.
+    pub(crate) compiler_include_dirs: Vec<PathBuf>,
     /// The code generators some component or catalog needs.
     pub tools: codegen::Tools,
     pub gettext: Vec<gettext::Catalog>,
@@ -556,6 +558,7 @@ fn discover(
         bins,
         tests,
         system_includes,
+        compiler_include_dirs: system.snapshot().include_dirs.clone(),
         tools,
         gettext,
         modules,

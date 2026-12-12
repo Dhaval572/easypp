@@ -86,6 +86,16 @@ fn component(
     }
     let mut moc_flags = base_includes();
     moc_flags.extend(cflags.iter().cloned());
+    // moc gets explicit compiler flags but has no compiler default include paths.
+    let mut moc_flags = qt::moc_flags(&moc_flags);
+    if !inputs.qt.moc.is_empty() || inputs.uses_dbus() || !inputs.kconfig.is_empty() {
+        moc_flags.extend(
+            project
+                .compiler_include_dirs
+                .iter()
+                .map(|dir| format!("-I{}", dir.display())),
+        );
+    }
     let foreign_qml_metatypes = if inputs.qt.qml_module().is_some() {
         closure
             .iter()
@@ -99,7 +109,7 @@ fn component(
         release: opts.release,
         tools: &project.tools,
         gen_dir: &gen_dir,
-        moc_flags: &qt::moc_flags(&moc_flags),
+        moc_flags: &moc_flags,
         moc_predefines: &moc_predefines_path(opts),
         collect_qml_metatypes,
         foreign_qml_metatypes: &foreign_qml_metatypes,
