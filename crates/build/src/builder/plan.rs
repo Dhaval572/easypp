@@ -347,6 +347,7 @@ pub(super) fn run_codegen(
         ]);
         let predefines = CodegenStep {
             tool: "moc predefines",
+            stdout: false,
             input: PathBuf::from(&cmd[0]),
             inputs: vec![],
             output,
@@ -395,6 +396,7 @@ fn run_generated<'a>(
             additional_outputs: s.additional_outputs.clone(),
             cmd: s.cmd.clone(),
             compiler: false,
+            stdout: s.stdout,
         })
         .collect();
     run_jobs(jobs, opts, project)

@@ -116,6 +116,7 @@ pub fn plan(inputs: &[Input], directory: &Path) -> Vec<Step> {
             ));
             Step {
                 tool,
+                stdout: false,
                 input: input.path.clone(),
                 output,
                 cmd,

@@ -160,6 +160,7 @@ impl Input {
         cmd.push(path(&self.xml));
         Step {
             tool: "qdbusxml2cpp",
+            stdout: false,
             input: self.xml.clone(),
             output: dir.join(format!("{}.cpp", self.output)),
             additional_outputs: vec![dir.join(format!("{}.h", self.output))],

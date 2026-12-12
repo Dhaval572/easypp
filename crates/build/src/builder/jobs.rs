@@ -2,7 +2,7 @@
 
 use super::{record_outputs, run_command};
 use crate::{hints, project::Project};
-use easypp_core::{options::Options, parallel, ui};
+use easypp_core::{generated, options::Options, parallel, ui};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -15,6 +15,7 @@ pub(super) struct Job {
     pub(super) output: PathBuf,
     pub(super) additional_outputs: Vec<PathBuf>,
     pub(super) cmd: Vec<String>,
+    pub(super) stdout: bool,
     /// Compiler jobs get colour diagnostics.
     pub(super) compiler: bool,
 }
@@ -79,7 +80,9 @@ impl<'a> JobRunner<'a> {
             job.compiler,
         )?;
         let mut err = std::io::stderr().lock();
-        let _ = err.write_all(&out.stdout);
+        if !job.stdout || !out.status.success() {
+            let _ = err.write_all(&out.stdout);
+        }
         let _ = err.write_all(&out.stderr);
         drop(err);
         if !out.status.success() {
@@ -89,6 +92,16 @@ impl<'a> JobRunner<'a> {
                 .unwrap()
                 .push_str(&String::from_utf8_lossy(&out.stderr));
             return Ok(false);
+        }
+        if job.stdout {
+            let contents = std::str::from_utf8(&out.stdout).map_err(|error| {
+                format!(
+                    "invalid UTF-8 while generating {}: {error}",
+                    job.output.display()
+                )
+            })?;
+            generated::publish(&job.output, contents, false)
+                .map_err(|error| format!("cannot write {}: {error}", job.output.display()))?;
         }
         record_outputs(&job.output, &job.additional_outputs, &job.cmd)?;
         Ok(true)

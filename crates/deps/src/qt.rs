@@ -21,7 +21,7 @@ use easypp_core::{
 };
 use quick_xml::escape::escape;
 use quick_xml::{Reader, events::Event};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -35,6 +35,7 @@ pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 
 mod dbus;
 mod translations;
+mod wayland;
 
 /// The Qt inputs of one library or program.
 #[derive(Debug, Default, Clone)]
@@ -48,6 +49,7 @@ pub struct QtFiles {
     pub kconfig: Vec<PathBuf>,
     dbus: Vec<dbus::Input>,
     translations: Vec<translations::Input>,
+    wayland: Vec<wayland::Input>,
 }
 
 #[derive(Debug, Clone)]
@@ -65,7 +67,13 @@ pub struct QmlModule {
 }
 
 impl QtFiles {
-    pub fn from_files(base: &Path, files: &[PathBuf], moc: Vec<PathBuf>) -> Result<Self, String> {
+    pub fn from_files(
+        base: &Path,
+        files: &[PathBuf],
+        moc: Vec<PathBuf>,
+        unresolved: &mut BTreeSet<String>,
+        system: &crate::system::System,
+    ) -> Result<Self, String> {
         let with_ext = |ext: &str| -> Vec<PathBuf> {
             files
                 .iter()
@@ -133,6 +141,7 @@ impl QtFiles {
             None
         };
         let included_moc = included_moc_headers(files, &moc)?;
+        let wayland = wayland::discover(files, unresolved, system)?;
         Ok(QtFiles {
             moc,
             included_moc,
@@ -142,6 +151,7 @@ impl QtFiles {
             kconfig: with_ext("kcfgc"),
             dbus: dbus::discover(base, files)?,
             translations: translations::discover(base, files)?,
+            wayland,
         })
     }
 
@@ -152,7 +162,8 @@ impl QtFiles {
             && self.qml.is_none()
             && self.kconfig.is_empty()
             && self.dbus.is_empty()
-            && self.translations.is_empty())
+            && self.translations.is_empty()
+            && self.wayland.is_empty())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -161,6 +172,10 @@ impl QtFiles {
 
     pub fn needs_dbus(&self) -> bool {
         !self.dbus.is_empty()
+    }
+
+    pub fn needs_wayland(&self) -> bool {
+        !self.wayland.is_empty()
     }
 
     pub fn needs_translations(&self) -> bool {
@@ -208,6 +223,12 @@ impl QtFiles {
         }
         if self.needs_translations() {
             parts.push(format!("lrelease: {} catalogs", self.translations.len()));
+        }
+        if self.needs_wayland() {
+            parts.push(format!(
+                "qtwaylandscanner: {} protocols",
+                self.wayland.len()
+            ));
         }
         parts.join("; ")
     }
@@ -331,6 +352,8 @@ pub struct QtTools {
     pub qmllint: Option<PathBuf>,
     pub lconvert: Option<PathBuf>,
     pub lrelease: Option<PathBuf>,
+    pub qtwaylandscanner: Option<PathBuf>,
+    pub wayland_scanner: Option<PathBuf>,
 }
 
 /// Only Qt 6 is supported.
@@ -454,6 +477,8 @@ pub fn find_tools<'a>(mut deps: impl Iterator<Item = &'a SysDep>) -> Option<QtTo
         qmllint: find("qmllint"),
         lconvert: find("lconvert"),
         lrelease: find("lrelease"),
+        qtwaylandscanner: find("qtwaylandscanner"),
+        wayland_scanner: easypp_core::process::find_in_path("wayland-scanner"),
     })
 }
 
@@ -497,6 +522,7 @@ pub fn plan(
     predefines: &Path,
 ) -> Plan {
     let mut plan = Plan::default();
+    wayland::extend(&mut plan, &files.wayland, tools, gen_dir);
     let mut names = HashSet::new();
     // moc_a.cpp, or moc_a_2.cpp when two inputs share a stem.
     let mut unique = |stem: String, ext: &str| {
@@ -517,6 +543,7 @@ pub fn plan(
         cmd.extend([s(input), "-o".into(), s(&output)]);
         Step {
             tool: "moc",
+            stdout: false,
             input: input.to_path_buf(),
             inputs: vec![input.to_path_buf(), predefines.to_path_buf()],
             output,
@@ -535,6 +562,7 @@ pub fn plan(
         ];
         Step {
             tool,
+            stdout: false,
             input: input.to_path_buf(),
             inputs: std::iter::once(input.to_path_buf())
                 .chain(dependencies)
@@ -549,6 +577,7 @@ pub fn plan(
         let output = unique(format!("ui_{}", stem(ui)), ".h");
         plan.ui.push(Step {
             tool: "uic",
+            stdout: false,
             additional_outputs: vec![],
             cmd: vec![s(&tools.uic), s(ui), "-o".into(), s(&output)],
             input: ui.clone(),
@@ -565,6 +594,7 @@ pub fn plan(
         plan.sources.push(output.clone());
         plan.ui.push(Step {
             tool: "kconfig",
+            stdout: false,
             input: config.clone(),
             cmd: vec![
                 s(&crate::kde::config_compiler().expect("validated KConfig compiler")),
@@ -667,6 +697,7 @@ pub fn plan(
             cmd.extend(metatypes.iter().map(|path| s(path)));
             plan.qml_registration = Some(Step {
                 tool: "qmltyperegistrar",
+                stdout: false,
                 input: module.qmldir.clone(),
                 inputs: metatypes,
                 output: registration.clone(),
@@ -813,6 +844,8 @@ mod tests {
             qmllint: None,
             lconvert: None,
             lrelease: None,
+            qtwaylandscanner: None,
+            wayland_scanner: None,
         };
         let files = QtFiles {
             moc: vec![
@@ -827,6 +860,7 @@ mod tests {
             kconfig: vec![],
             dbus: vec![],
             translations: vec![],
+            wayland: vec![],
         };
         let plan = plan(
             &tools,

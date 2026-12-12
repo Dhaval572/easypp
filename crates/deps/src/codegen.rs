@@ -6,6 +6,8 @@ pub struct Step {
     pub input: PathBuf,
     pub output: PathBuf,
     pub cmd: Vec<String>,
+    /// Publish standard output instead of having the command write the file.
+    pub stdout: bool,
     /// Files whose change makes the output stale.
     pub inputs: Vec<PathBuf>,
     pub additional_outputs: Vec<PathBuf>,

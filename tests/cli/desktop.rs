@@ -254,6 +254,50 @@ int main(int argc, char **argv) {
 }
 
 #[test]
+#[ignore = "requires Qt 6 Wayland and Wayland development tools"]
+fn qt_wayland_generates_and_reuses_client_bindings() {
+    let project = Project::temporary("qt-wayland");
+    let installed = "share/example-wayland-protocols/nested/easypp-example.xml";
+    let local = "src/bin/wayland/protocols/easypp-example.xml";
+    let xml = r#"<protocol name="easypp_example">
+    <interface name="easypp_ping" version="1">
+        <request name="destroy" type="destructor"/>
+    </interface>
+</protocol>"#;
+    project.write(installed, xml).write(
+        "src/bin/wayland/main.cpp",
+        r#"#include <qwayland-easypp-example.h>
+#include <cstring>
+int main() {
+    return std::strcmp(QtWayland::easypp_ping::interface()->name, "easypp_ping");
+}
+"#,
+    );
+    let run = || {
+        let out = Command::new(easypp())
+            .args(["run", "--release", "-j4"])
+            .env("XDG_DATA_DIRS", project.dir.join("share"))
+            .current_dir(&project.dir)
+            .output()
+            .unwrap();
+        let log = text(&out);
+        assert!(out.status.success(), "{log}");
+        log
+    };
+
+    let first = run();
+    assert_eq!(first.matches("Generating wayland-scanner").count(), 2);
+    assert_eq!(first.matches("Generating qtwaylandscanner").count(), 2);
+    assert!(!run().contains("Generating"));
+    project.write(local, &xml.replace("version=\"1\"", "version=\"2\""));
+    let changed = run();
+    assert_eq!(changed.matches("Generating").count(), 4);
+    assert!(changed.contains(local), "{changed}");
+    project.remove("build/release/gen/bin/wayland/qwayland-easypp-example.h");
+    assert_eq!(run().matches("Generating qtwaylandscanner").count(), 1);
+}
+
+#[test]
 #[ignore = "requires Qt 6 base development tools"]
 fn qt_designer_form_with_multiline_root_builds() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qt-tasks");

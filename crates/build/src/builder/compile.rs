@@ -100,6 +100,7 @@ fn header_job(
         additional_outputs: vec![depfile],
         cmd,
         compiler: true,
+        stdout: false,
     })
 }
 
@@ -163,6 +164,7 @@ fn source_job(
         additional_outputs: std::iter::once(depfile).chain(bmi).collect(),
         cmd,
         compiler: true,
+        stdout: false,
     })
 }
 
@@ -264,6 +266,13 @@ fn compile_flags(
     }
     if src.starts_with(opts.dir().join("gen")) && Lang::of(src) == Some(Lang::C) {
         flags.push("-Wno-overlength-strings".into());
+        if src
+            .parent()
+            .is_some_and(|parent| parent.ends_with("wayland-protocols"))
+        {
+            // wayland-scanner emits zero-length arrays for protocols with no argument types.
+            flags.push("-Wno-pedantic".into());
+        }
     }
     flags
 }

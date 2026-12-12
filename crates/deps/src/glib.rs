@@ -82,6 +82,7 @@ pub fn plan(manifests: &[PathBuf], dir: &Path) -> Vec<Step> {
         );
         steps.push(Step {
             tool: TOOL,
+            stdout: false,
             input: manifest.clone(),
             output,
             cmd,

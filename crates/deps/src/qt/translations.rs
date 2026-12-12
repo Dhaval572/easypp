@@ -92,6 +92,7 @@ pub(super) fn plan(tools: &QtTools, inputs: &[Input], gen_dir: &Path, plan: &mut
                 .expect("validated Qt Linguist tools");
             plan.ui.push(Step {
                 tool: "lconvert",
+                stdout: false,
                 input: input.source.clone(),
                 inputs: vec![input.source.clone()],
                 output: ts.clone(),
@@ -112,6 +113,7 @@ pub(super) fn plan(tools: &QtTools, inputs: &[Input], gen_dir: &Path, plan: &mut
         };
         plan.generate.push(Step {
             tool: "lrelease",
+            stdout: false,
             input: input.source.clone(),
             inputs: vec![ts.clone()],
             output: qm.clone(),

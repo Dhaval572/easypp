@@ -407,7 +407,14 @@ fn discover(
             .iter_mut()
             .map(|(name, _, scan)| (Some(name.as_str()), scan)),
     );
-    for (name, files, scan) in scans {
+    for (name, files, mut scan) in scans {
+        let qt = QtFiles::from_files(
+            &libs[&name].dir,
+            &files,
+            scan.moc,
+            &mut scan.external,
+            &system,
+        )?;
         let header_libraries = header_libraries(&system, scan.external, &name, &libs)?;
         let lib = libs.get_mut(&name).unwrap();
         lib.deps = scan.libs;
@@ -418,7 +425,7 @@ fn discover(
         if crate::cuda::contains_sources(&lib.sources) {
             lib.system.insert(SysDep::CudaRuntime);
         }
-        lib.qt = QtFiles::from_files(&lib.dir, &files, scan.moc)?;
+        lib.qt = qt;
         lib.gresource = glib::manifests(&files);
         lib.grammar = grammar::discover(&files)?;
         lib.system.extend(framework_deps(&lib.qt, &system)?);
@@ -525,6 +532,14 @@ fn discover(
         );
     }
     if let Some(tools) = &qt_tools {
+        if needs_qt.iter().any(|(_, files)| files.needs_wayland()) {
+            if tools.wayland_scanner.is_none() {
+                return Err("Wayland protocol generation needs wayland-scanner".into());
+            }
+            if tools.qtwaylandscanner.is_none() {
+                return Err("Qt Wayland protocol generation needs qtwaylandscanner from the Qt 6 Wayland development tools".into());
+            }
+        }
         if needs_qt.iter().any(|(_, files)| files.needs_translations()) && tools.lrelease.is_none()
         {
             return Err("Qt translations need lrelease from the Qt 6 Linguist tools".into());
@@ -598,6 +613,13 @@ struct Context<'a> {
 /// Dependencies implied by code-generation inputs, even without an include.
 fn framework_deps(files: &QtFiles, system: &System) -> Result<Vec<SysDep>, String> {
     let mut deps = Vec::new();
+    if files.needs_wayland() {
+        for package in ["Qt6Core", "wayland-client"] {
+            deps.push(system.package(package).ok_or_else(|| {
+                format!("Qt Wayland protocol generation needs {package} development files (via pkg-config)")
+            })?);
+        }
+    }
     if files.needs_dbus() {
         deps.push(system.package("Qt6DBus").ok_or(
             "D-Bus XML generation needs Qt 6 D-Bus development files (Qt6DBus via pkg-config)",
@@ -723,14 +745,20 @@ fn discover_targets(
             files,
             sources,
         },
-        scan,
+        mut scan,
     ) in scans
     {
         let mut dependencies = scan.libs;
         dependencies.extend(ctx.modules.libraries(&sources, None)?);
         let libs = link_order(&dependencies, ctx.libs, ctx.lib_order);
         // A folder target owns its .ui/.qrc files; a single-file target has none.
-        let qt = QtFiles::from_files(&entry, if entry.is_dir() { &files } else { &[] }, scan.moc)?;
+        let qt = QtFiles::from_files(
+            &entry,
+            if entry.is_dir() { &files } else { &[] },
+            scan.moc,
+            &mut scan.external,
+            ctx.system,
+        )?;
         let gresource = glib::manifests(if entry.is_dir() { &files } else { &[] });
         let grammar = grammar::discover(&files)?;
 

@@ -25,6 +25,13 @@
     `dbus/types.h`. Every proxy and adaptor generated for the component
     includes that header.
     `easypp export-cmake` cannot export this generation step yet.
+  - **Wayland**: include `<qwayland-example-protocol.h>` to generate Qt
+    client bindings for `example-protocol.xml`. Keep the XML inside the
+    component or install it through a Wayland protocol package. Easypp also
+    searches the Wayland protocol directories under `XDG_DATA_DIRS`.
+    `wayland-scanner` and `qtwaylandscanner` generate and compile the C
+    bindings and Qt wrappers. `easypp export-cmake` cannot export this
+    generation step yet.
   - **QML**: a C++ executable directory containing `.qml` files gets an
     automatic resource bundle. For example, `src/bin/app/qml/Main.qml` is
     available at `qrc:/qml/Main.qml` to `QQmlApplicationEngine`. The bundle
