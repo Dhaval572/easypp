@@ -382,11 +382,14 @@ fn discover(
             .map(|(name, _, scan)| (Some(name.as_str()), scan)),
     );
     for (name, files, scan) in scans {
+        let header_libraries = header_libraries(&system, scan.external, &name, |local| {
+            libs.contains_key(local)
+        })?;
         let lib = libs.get_mut(&name).unwrap();
         lib.deps = scan.libs;
         lib.deps
             .extend(modules.libraries(&lib.sources, Some(&lib.name))?);
-        lib.header_libraries = header_libraries(&system, scan.external, Some(&name))?;
+        lib.header_libraries = header_libraries;
         lib.system = lib.header_libraries.values().flatten().cloned().collect();
         if crate::cuda::contains_sources(&lib.sources) {
             lib.system.insert(SysDep::CudaRuntime);
@@ -691,7 +694,9 @@ fn discover_targets(
         let grammar = grammar::discover(&files)?;
 
         let mut system: Vec<SysDep> = Vec::new();
-        let header_libraries = header_libraries(ctx.system, scan.external, None)?;
+        let header_libraries = header_libraries(ctx.system, scan.external, &name, |local| {
+            ctx.libs.contains_key(local)
+        })?;
         let own = header_libraries.values().flatten().cloned();
         let from_libs = libs.iter().flat_map(|l| ctx.libs[l].system.iter().cloned());
         for dep in own.chain(from_libs) {
@@ -745,20 +750,23 @@ fn discover_targets(
 fn header_libraries(
     system: &System,
     headers: BTreeSet<String>,
-    own_library: Option<&str>,
+    component: &str,
+    local_library: impl Fn(&str) -> bool,
 ) -> Result<BTreeMap<String, Option<SysDep>>, String> {
     let snapshot = system.snapshot();
     let mut libraries = BTreeMap::new();
     for header in headers {
         system.check_header_provider(&header)?;
         let dependency = system.resolve(&header);
-        if let (Some(local), Some(SysDep::Pkg(installed))) = (own_library, &dependency)
+        if let Some(SysDep::Pkg(installed)) = &dependency
             && let Some(target) = installed.strip_prefix("KF6::")
-            && local.strip_prefix("KF6") == Some(target)
         {
-            return Err(format!(
-                "{local} needs <{header}>, but it was only found through installed target {installed}. Provide the header in the checkout or generate it as part of this build."
-            ));
+            let local = format!("KF6{target}");
+            if local_library(&local) {
+                return Err(format!(
+                    "{component} needs <{header}>, but it was only found through installed target {installed}. Use a header from src/libs/{local} or generate it as part of this build."
+                ));
+            }
         }
         let is_system_header = || {
             snapshot

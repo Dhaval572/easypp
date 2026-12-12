@@ -31,6 +31,30 @@ fn a_kde_library_cannot_borrow_its_own_installed_headers() {
         "{diagnostics}"
     );
     assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
+
+    project
+        .write("src/libs/KF6Trial/trial.cpp", "int trial() { return 1; }\n")
+        .write(
+            "src/tests/client.cpp",
+            "#include <trial_export.h>\nint main() {}\n",
+        );
+    let output = Command::new(easypp())
+        .current_dir(&project.dir)
+        .env("CXX", "g++")
+        .env("LIBRARY_PATH", project.dir.join("sdk/lib"))
+        .args(["test", "--release", "--linkage", "shared"])
+        .output()
+        .unwrap();
+    let diagnostics = text(&output);
+    assert!(!output.status.success(), "{diagnostics}");
+    assert!(
+        diagnostics.contains("client needs <trial_export.h>"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("Use a header from src/libs/KF6Trial"),
+        "{diagnostics}"
+    );
 }
 
 #[test]
@@ -65,18 +89,6 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
             .any(|line| line.contains("Compiling") && line.contains("moc_counter.cpp")),
         "{result}"
     );
-}
-
-#[test]
-#[ignore = "requires Qt 6 base development tools"]
-fn qt_designer_form_with_multiline_root_builds() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qt-tasks");
-    let p = Project::copy_example(&example);
-    let form = "src/libs/window/mainwindow.ui";
-    let text = fs::read_to_string(p.dir.join(form)).unwrap();
-    p.write(form, &text.replace("<ui version", "<ui\n version"));
-    p.ok(&["build", "-j4"]);
-    assert!(p.exists("build/debug/bin/tasks"));
 }
 
 #[test]
@@ -119,6 +131,18 @@ int main(int argc, char **argv) {
     assert_eq!(build().matches("Generating qdbusxml2cpp").count(), 2);
     project.remove("build/release/gen/bin/echo/dbus/echo_proxy.h");
     assert_eq!(build().matches("Generating qdbusxml2cpp").count(), 1);
+}
+
+#[test]
+#[ignore = "requires Qt 6 base development tools"]
+fn qt_designer_form_with_multiline_root_builds() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qt-tasks");
+    let p = Project::copy_example(&example);
+    let form = "src/libs/window/mainwindow.ui";
+    let text = fs::read_to_string(p.dir.join(form)).unwrap();
+    p.write(form, &text.replace("<ui version", "<ui\n version"));
+    p.ok(&["build", "-j4"]);
+    assert!(p.exists("build/debug/bin/tasks"));
 }
 
 #[test]
