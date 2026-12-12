@@ -835,14 +835,18 @@ fn candidates(include: &str) -> Vec<String> {
         _ => &[],
     };
     let mut out: Vec<_> = aliases.iter().map(|name| (*name).to_owned()).collect();
+    let mut stem = path
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned());
+    if include.starts_with("X11/extensions/") {
+        out.extend(stem.take());
+    }
     if include.contains('/')
         && let Some(first) = path.components().next()
     {
         out.push(first.as_os_str().to_string_lossy().into_owned());
     }
-    if let Some(stem) = path.file_stem() {
-        out.push(stem.to_string_lossy().into_owned());
-    }
+    out.extend(stem);
     if include == "bzlib.h" {
         // The bzip2 pkg-config package links libbz2. Some installs ship
         // the header and library without a .pc file.
@@ -1175,6 +1179,7 @@ mod tests {
             ("X11/Xlib-xcb.h", "x11-xcb"),
             ("X11/extensions/sync.h", "xext"),
             ("X11/extensions/scrnsaver.h", "xscrnsaver"),
+            ("X11/extensions/Xfixes.h", "xfixes"),
             ("xcb/sync.h", "xcb-sync"),
         ];
         for (header, _) in cases {
