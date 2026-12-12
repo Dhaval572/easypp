@@ -140,7 +140,7 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
                         project.libs.len()
                     ),
                 );
-                if project.qt_tools.is_some() {
+                if project.tools.uses_qt() {
                     ui::status("Found", "Qt 6 code generation tools");
                 }
                 if let Some(cuda) = &project.cuda {

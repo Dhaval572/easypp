@@ -13,7 +13,8 @@
 //! Generated files go to `build/<profile>/gen/<component>/`, which is on the
 //! include path of that component and of everything that uses it.
 
-use crate::{codegen::Step, system::SysDep};
+use crate::codegen::{Context, Plan, Role, Stage, Step, Tool};
+use crate::system::SysDep;
 use easypp_core::{
     layout,
     source::{Lang, include_target, include_tokens},
@@ -21,7 +22,7 @@ use easypp_core::{
 };
 use quick_xml::escape::escape;
 use quick_xml::{Reader, events::Event};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -33,9 +34,9 @@ use std::time::Duration;
 pub const QML_MANIFEST: &str = "easypp_qml.qrc";
 pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 
-mod dbus;
-mod translations;
-mod wayland;
+pub(crate) mod dbus;
+pub(crate) mod translations;
+pub(crate) mod wayland;
 
 /// The Qt inputs of one library or program.
 #[derive(Debug, Default, Clone)]
@@ -46,10 +47,6 @@ pub struct QtFiles {
     pub ui: Vec<PathBuf>,
     pub qrc: Vec<PathBuf>,
     pub qml: Option<QmlResources>,
-    pub kconfig: Vec<PathBuf>,
-    dbus: Vec<dbus::Input>,
-    translations: Vec<translations::Input>,
-    wayland: Vec<wayland::Input>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,13 +64,7 @@ pub struct QmlModule {
 }
 
 impl QtFiles {
-    pub fn from_files(
-        base: &Path,
-        files: &[PathBuf],
-        moc: Vec<PathBuf>,
-        unresolved: &mut BTreeSet<String>,
-        system: &crate::system::System,
-    ) -> Result<Self, String> {
+    pub fn from_files(base: &Path, files: &[PathBuf], moc: Vec<PathBuf>) -> Result<Self, String> {
         let with_ext = |ext: &str| -> Vec<PathBuf> {
             files
                 .iter()
@@ -141,51 +132,17 @@ impl QtFiles {
             None
         };
         let included_moc = included_moc_headers(files, &moc)?;
-        let wayland = wayland::discover(files, unresolved, system)?;
         Ok(QtFiles {
             moc,
             included_moc,
             ui: with_ext("ui").into_iter().filter(|p| is_qt_ui(p)).collect(),
             qrc,
             qml,
-            kconfig: with_ext("kcfgc"),
-            dbus: dbus::discover(base, files)?,
-            translations: translations::discover(base, files)?,
-            wayland,
         })
     }
 
-    pub fn needs_qt(&self) -> bool {
-        !(self.moc.is_empty()
-            && self.ui.is_empty()
-            && self.qrc.is_empty()
-            && self.qml.is_none()
-            && self.kconfig.is_empty()
-            && self.dbus.is_empty()
-            && self.translations.is_empty()
-            && self.wayland.is_empty())
-    }
-
     pub fn is_empty(&self) -> bool {
-        !self.needs_qt()
-    }
-
-    pub fn needs_dbus(&self) -> bool {
-        !self.dbus.is_empty()
-    }
-
-    pub fn needs_wayland(&self) -> bool {
-        !self.wayland.is_empty()
-    }
-
-    pub fn needs_translations(&self) -> bool {
-        !self.translations.is_empty()
-    }
-
-    pub fn needs_lconvert(&self) -> bool {
-        self.translations
-            .iter()
-            .any(translations::Input::needs_conversion)
+        self.moc.is_empty() && self.ui.is_empty() && self.qrc.is_empty() && self.qml.is_none()
     }
 
     pub fn moc_headers(&self) -> impl Iterator<Item = &Path> {
@@ -197,40 +154,6 @@ impl QtFiles {
 
     pub fn qml_header_dirs(&self) -> std::collections::BTreeSet<&Path> {
         self.moc_headers().filter_map(Path::parent).collect()
-    }
-
-    pub fn summary(&self) -> String {
-        let mut parts = Vec::new();
-        for (tool, files) in [
-            ("moc", &self.moc),
-            ("uic", &self.ui),
-            ("rcc", &self.qrc),
-            ("kconfig", &self.kconfig),
-        ] {
-            if !files.is_empty() {
-                let names: Vec<String> = files
-                    .iter()
-                    .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
-                    .collect();
-                parts.push(format!("{tool} {}", names.join(" ")));
-            }
-        }
-        if let Some(qml) = &self.qml {
-            parts.push(format!("qml: {} files", qml.files.len()));
-        }
-        if self.needs_dbus() {
-            parts.push(format!("qdbusxml2cpp: {} outputs", self.dbus.len()));
-        }
-        if self.needs_translations() {
-            parts.push(format!("lrelease: {} catalogs", self.translations.len()));
-        }
-        if self.needs_wayland() {
-            parts.push(format!(
-                "qtwaylandscanner: {} protocols",
-                self.wayland.len()
-            ));
-        }
-        parts.join("; ")
     }
 }
 
@@ -344,21 +267,6 @@ fn is_qt_ui(path: &Path) -> bool {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct QtTools {
-    pub version: String,
-    pub moc: PathBuf,
-    pub uic: PathBuf,
-    pub rcc: PathBuf,
-    pub qdbusxml2cpp: Option<PathBuf>,
-    pub qmltyperegistrar: Option<PathBuf>,
-    pub qmllint: Option<PathBuf>,
-    pub lconvert: Option<PathBuf>,
-    pub lrelease: Option<PathBuf>,
-    pub qtwaylandscanner: Option<PathBuf>,
-    pub wayland_scanner: Option<PathBuf>,
-}
-
 /// Only Qt 6 is supported.
 pub fn is_qt(dep: &SysDep) -> bool {
     matches!(dep, SysDep::Pkg(name) if name.starts_with("Qt6") || crate::kde::is_native(name))
@@ -440,92 +348,46 @@ fn missing_import(line: &str) -> Option<&str> {
     .then_some(uri)
 }
 
-/// Finds moc, uic and rcc when `deps` use Qt 6.
-pub fn find_tools<'a>(mut deps: impl Iterator<Item = &'a SysDep>) -> Option<QtTools> {
-    if !deps.any(is_qt) {
-        return None;
-    }
-    // Qt 6 keeps its tools in libexecdir, which is not on PATH.
-    let mut dirs: Vec<PathBuf> = ["libexecdir", "bindir"]
-        .iter()
-        .filter_map(|var| {
-            let out = crate::system::pkg_config_command()
-                .args([&format!("--variable={var}"), "Qt6Core"])
-                .stdin(Stdio::null())
-                .output()
-                .ok()?;
-            let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            (out.status.success() && !dir.is_empty()).then(|| PathBuf::from(dir))
-        })
-        .collect();
-    if let Some(paths) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&paths));
-    }
-
-    let find = |tool: &str| {
-        dirs.iter().find_map(|dir| {
-            [tool.to_string(), format!("{tool}-qt6")]
-                .iter()
-                .map(|name| dir.join(name))
-                .find(|p| p.is_file())
-        })
-    };
-    Some(QtTools {
-        version: "Qt6".to_string(),
-        moc: find("moc")?,
-        uic: find("uic")?,
-        rcc: find("rcc")?,
-        qdbusxml2cpp: find("qdbusxml2cpp"),
-        qmltyperegistrar: find("qmltyperegistrar"),
-        qmllint: find("qmllint"),
-        lconvert: find("lconvert"),
-        lrelease: find("lrelease"),
-        qtwaylandscanner: find("qtwaylandscanner"),
-        wayland_scanner: easypp_core::process::find_in_path("wayland-scanner"),
-    })
+/// moc for one header or source, with the component's flags.
+pub(crate) fn moc_step(ctx: &Context, input: &Path, output: PathBuf) -> Step {
+    Step::new("moc", ctx.tools.path(Tool::Moc), input, &output)
+        .stage(Stage::Generate)
+        .depends_on(ctx.moc_predefines)
+        .args(ctx.moc_flags)
+        .arg("--include")
+        .arg(ctx.moc_predefines)
+        .arg(input)
+        .arg("-o")
+        .arg(&output)
 }
 
-/// Everything generated for one component.
-#[derive(Default)]
-pub struct Plan {
-    /// Generate headers first for sources and moc that include them.
-    pub ui: Vec<Step>,
-    /// moc and rcc.
-    pub generate: Vec<Step>,
-    /// Generated sources compiled into the component itself (moc_*.cpp).
-    pub sources: Vec<PathBuf>,
-    /// Generated resource and registration sources, linked directly into programs.
-    pub resources: Vec<PathBuf>,
-    pub generated_files: Vec<(PathBuf, String)>,
-    pub qml_registration: Option<Step>,
-    bundles: Vec<Step>,
+fn rcc_step(
+    ctx: &Context,
+    label: &'static str,
+    name: String,
+    input: &Path,
+    output: &Path,
+    dependencies: Vec<PathBuf>,
+) -> Step {
+    Step::new(label, ctx.tools.path(Tool::Rcc), input, output)
+        .stage(Stage::Generate)
+        .role(Role::Resource)
+        .dependencies(std::iter::once(input.to_path_buf()).chain(dependencies))
+        .arg("--name")
+        .arg(name)
+        .arg(input)
+        .arg("-o")
+        .arg(output)
 }
 
-impl Plan {
-    /// Prepare headers and catalogs before building resources that use them.
-    pub const PHASES: [fn(&Self) -> &[Step]; 4] = [
-        |plan| &plan.ui,
-        |plan| &plan.generate,
-        |plan| plan.qml_registration.as_slice(),
-        |plan| &plan.bundles,
-    ];
-
-    pub fn needs_moc(&self) -> bool {
-        self.generate.iter().any(|step| step.tool == "moc")
-    }
-}
-
-/// Plans the generated files of a component. `moc_flags` are the component's
-/// -I/-D flags (moc needs them to see macros and base classes).
-pub fn plan(
-    tools: &QtTools,
+/// Plans uic, moc, rcc, QML registration and translation bundles.
+pub(crate) fn plan(
+    plan: &mut Plan,
     files: &QtFiles,
-    gen_dir: &Path,
-    moc_flags: &[String],
-    predefines: &Path,
-) -> Plan {
-    let mut plan = Plan::default();
-    wayland::extend(&mut plan, &files.wayland, tools, gen_dir);
+    translations: &[translations::Input],
+    ctx: &Context,
+) {
+    let gen_dir = ctx.gen_dir;
     let mut names = HashSet::new();
     // moc_a.cpp, or moc_a_2.cpp when two inputs share a stem.
     let mut unique = |stem: String, ext: &str| {
@@ -538,100 +400,15 @@ pub fn plan(
         gen_dir.join(name)
     };
     let stem = |p: &Path| p.file_stem().unwrap().to_string_lossy().into_owned();
-    let s = |p: &Path| p.to_string_lossy().into_owned();
-    let moc_step = |input: &Path, output: PathBuf| {
-        let mut cmd = vec![s(&tools.moc)];
-        cmd.extend(moc_flags.iter().cloned());
-        cmd.extend(["--include".into(), s(predefines)]);
-        cmd.extend([s(input), "-o".into(), s(&output)]);
-        Step {
-            tool: "moc",
-            stdout: false,
-            track_auxiliary: false,
-            input: input.to_path_buf(),
-            inputs: vec![input.to_path_buf(), predefines.to_path_buf()],
-            output,
-            cmd,
-            additional_outputs: vec![],
-        }
-    };
-    let rcc_step = |tool, name, input: &Path, output: PathBuf, dependencies: Vec<PathBuf>| {
-        let cmd = vec![
-            s(&tools.rcc),
-            "--name".into(),
-            name,
-            s(input),
-            "-o".into(),
-            s(&output),
-        ];
-        Step {
-            tool,
-            stdout: false,
-            track_auxiliary: false,
-            input: input.to_path_buf(),
-            inputs: std::iter::once(input.to_path_buf())
-                .chain(dependencies)
-                .collect(),
-            output,
-            cmd,
-            additional_outputs: vec![],
-        }
-    };
 
     for ui in &files.ui {
         let output = unique(format!("ui_{}", stem(ui)), ".h");
-        plan.ui.push(Step {
-            tool: "uic",
-            stdout: false,
-            track_auxiliary: false,
-            additional_outputs: vec![],
-            cmd: vec![s(&tools.uic), s(ui), "-o".into(), s(&output)],
-            input: ui.clone(),
-            inputs: vec![ui.clone()],
-            output,
-        });
-    }
-
-    for config in &files.kconfig {
-        let schema = kconfig_schema(config).expect("validated KConfig input");
-        let base = stem(config);
-        let output = gen_dir.join(format!("{base}.cpp"));
-        let header = gen_dir.join(format!("{base}.h"));
-        plan.sources.push(output.clone());
-        plan.ui.push(Step {
-            tool: "kconfig",
-            stdout: false,
-            track_auxiliary: false,
-            input: config.clone(),
-            cmd: vec![
-                s(&crate::kde::config_compiler().expect("validated KConfig compiler")),
-                s(&schema),
-                s(config),
-                "-d".into(),
-                s(gen_dir),
-            ],
-            inputs: vec![config.clone(), schema],
-            additional_outputs: vec![header.clone()],
-            output,
-        });
-        // KConfig includes this file itself when it generates a Q_OBJECT class.
-        let output = gen_dir.join(format!("moc_{base}.cpp"));
-        plan.generate.push(moc_step(&header, output));
-    }
-
-    for input in &files.dbus {
-        let step = input.step(
-            tools
-                .qdbusxml2cpp
-                .as_deref()
-                .expect("validated Qt D-Bus tool"),
-            gen_dir,
+        plan.push(
+            Step::new("uic", ctx.tools.path(Tool::Uic), ui, &output)
+                .arg(ui)
+                .arg("-o")
+                .arg(&output),
         );
-        let header = &step.additional_outputs[0];
-        let moc = header.with_file_name(format!("moc_{}.cpp", stem(header)));
-        plan.generate.push(moc_step(header, moc));
-        plan.sources.push(step.output.clone());
-        plan.ui.push(step);
     }
 
     let module = files.qml.as_ref().and_then(|qml| qml.module.as_ref());
@@ -655,24 +432,28 @@ pub fn plan(
         } else {
             unique(format!("moc_{}", stem(input)), ".cpp")
         };
+        let mut step = moc_step(ctx, input, output);
         if !is_source && !files.included_moc.contains(input) {
-            plan.sources.push(output.clone());
+            step = step.role(Role::Source);
         }
-        let mut step = moc_step(input, output);
         if module.is_some() && !is_source {
-            step.cmd.push("--output-json".into());
             let json = step.output.with_extension("cpp.json");
             metatypes.push(json.clone());
-            step.additional_outputs.push(json);
+            step = step.arg("--output-json").also_writes(json);
         }
-        plan.generate.push(step);
+        plan.push(step);
     }
 
     for qrc in &files.qrc {
         let output = unique(format!("qrc_{}", stem(qrc)), ".cpp");
-        plan.resources.push(output.clone());
-        plan.generate
-            .push(rcc_step("rcc", stem(qrc), qrc, output, resource_files(qrc)));
+        plan.push(rcc_step(
+            ctx,
+            "rcc",
+            stem(qrc),
+            qrc,
+            &output,
+            resource_files(qrc),
+        ));
     }
     if let Some(qml) = &files.qml {
         let manifest = gen_dir.join(QML_MANIFEST);
@@ -684,72 +465,66 @@ pub fn plan(
         if let Some(module) = module {
             let registration = gen_dir.join("easypp_qml_registration.cpp");
             let typeinfo = gen_dir.join(QML_TYPEINFO);
-            let registrar = tools
-                .qmltyperegistrar
-                .as_ref()
-                .expect("validated QML registrar");
-            let mut cmd = vec![
-                s(registrar),
-                "--import-name".into(),
-                module.uri.clone(),
-                "--major-version".into(),
-                "1".into(),
-                "--minor-version".into(),
-                "0".into(),
-                "--generate-qmltypes".into(),
-                s(&typeinfo),
-                "-o".into(),
-                s(&registration),
-            ];
-            cmd.extend(metatypes.iter().map(|path| s(path)));
-            plan.qml_registration = Some(Step {
-                tool: "qmltyperegistrar",
-                stdout: false,
-                track_auxiliary: false,
-                input: module.qmldir.clone(),
-                inputs: metatypes,
-                output: registration.clone(),
-                additional_outputs: vec![typeinfo.clone()],
-                cmd,
-            });
             // The initializer must run even when the program does not use a
             // symbol from this object, as with a resource in a static archive.
-            plan.resources.push(registration);
+            plan.push(
+                Step::new(
+                    "qmltyperegistrar",
+                    ctx.tools.path(Tool::QmlTypeRegistrar),
+                    &module.qmldir,
+                    &registration,
+                )
+                .stage(Stage::Register)
+                .role(Role::Resource)
+                .also_writes(&typeinfo)
+                .args(["--import-name", &module.uri])
+                .args(["--major-version", "1", "--minor-version", "0"])
+                .arg("--generate-qmltypes")
+                .arg(&typeinfo)
+                .arg("-o")
+                .arg(&registration)
+                .args(&metatypes)
+                .dependencies(std::mem::take(&mut metatypes)),
+            );
             inputs.push(typeinfo);
             let _ = writeln!(contents, "  <file>{QML_TYPEINFO}</file>");
         }
         for file in &qml.files {
-            let alias = s(file
+            let alias = file
                 .strip_prefix(&qml.base)
-                .expect("QML file under component"));
-            let source = format!("{back_to_root}{}", s(file));
+                .expect("QML file under component")
+                .to_string_lossy()
+                .into_owned();
+            let source = format!("{back_to_root}{}", file.display());
             let _ = writeln!(
                 contents,
                 "  <file alias=\"{}\">{}</file>",
-                escape(&alias),
+                escape(alias.as_str()),
                 escape(&source)
             );
         }
         contents.push_str("</qresource></RCC>\n");
-        plan.generated_files.push((manifest.clone(), contents));
-        plan.resources.push(output.clone());
-        plan.bundles
-            .push(rcc_step("rcc (QML)", name, &manifest, output, inputs));
+        plan.write(manifest.clone(), contents, Role::Other);
+        plan.push(
+            rcc_step(ctx, "rcc (QML)", name, &manifest, &output, inputs).stage(Stage::Bundle),
+        );
     }
-    if files.needs_translations() {
-        let bundle = translations::plan(tools, &files.translations, gen_dir, &mut plan);
+    if !translations.is_empty() {
+        let bundle = translations::plan(plan, translations, ctx);
         let output = unique("qrc_easypp_translations".into(), ".cpp");
         let name = format!("easypp_translations_{}", component_identifier(gen_dir));
-        plan.resources.push(output.clone());
-        plan.bundles.push(rcc_step(
-            "rcc (translations)",
-            name,
-            &bundle.manifest,
-            output,
-            bundle.catalogs,
-        ));
+        plan.push(
+            rcc_step(
+                ctx,
+                "rcc (translations)",
+                name,
+                &bundle.manifest,
+                &output,
+                bundle.catalogs,
+            )
+            .stage(Stage::Bundle),
+        );
     }
-    plan
 }
 
 fn component_identifier(gen_dir: &Path) -> String {
@@ -759,25 +534,6 @@ fn component_identifier(gen_dir: &Path) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-/// Resolve File= relative to the .kcfgc, as KConfig's build integration does.
-pub fn kconfig_schema(config: &Path) -> Result<PathBuf, String> {
-    let text = fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?;
-    let file = text
-        .lines()
-        .filter_map(|l| l.trim().split_once('='))
-        .find_map(|(k, v)| (k.trim() == "File").then(|| v.trim()))
-        .ok_or_else(|| format!("{}: missing File= schema", config.display()))?;
-    let schema = config.parent().unwrap_or(Path::new(".")).join(file);
-    if !schema.is_file() {
-        return Err(format!(
-            "{}: KConfig schema {} does not exist",
-            config.display(),
-            schema.display()
-        ));
-    }
-    Ok(schema)
 }
 
 /// moc understands -I and -D but not -isystem.
@@ -844,19 +600,11 @@ mod tests {
 
     #[test]
     fn plans_generated_files() {
-        let tools = QtTools {
-            version: "Qt6".into(),
-            moc: "/qt/moc".into(),
-            uic: "/qt/uic".into(),
-            rcc: "/qt/rcc".into(),
-            qdbusxml2cpp: None,
-            qmltyperegistrar: None,
-            qmllint: None,
-            lconvert: None,
-            lrelease: None,
-            qtwaylandscanner: None,
-            wayland_scanner: None,
-        };
+        let tools = crate::codegen::Tools::from_paths([
+            (Tool::Moc, "/qt/moc".into()),
+            (Tool::Uic, "/qt/uic".into()),
+            (Tool::Rcc, "/qt/rcc".into()),
+        ]);
         let files = QtFiles {
             moc: vec![
                 "a/window.hpp".into(),
@@ -867,20 +615,19 @@ mod tests {
             ui: vec!["a/window.ui".into()],
             qrc: vec![],
             qml: None,
-            kconfig: vec![],
-            dbus: vec![],
-            translations: vec![],
-            wayland: vec![],
         };
-        let plan = plan(
-            &tools,
-            &files,
-            Path::new("gen"),
-            &["-DX".into()],
-            Path::new("gen/moc_predefs.h"),
-        );
-        assert_eq!(plan.ui[0].output, PathBuf::from("gen/ui_window.h"));
-        let outputs: Vec<_> = plan.generate.iter().map(|s| s.output.clone()).collect();
+        let ctx = Context {
+            tools: &tools,
+            gen_dir: Path::new("gen"),
+            moc_flags: &["-DX".into()],
+            moc_predefines: Path::new("gen/moc_predefs.h"),
+        };
+        let mut generated = Plan::default();
+        plan(&mut generated, &files, &[], &ctx);
+        let ui: Vec<_> = generated.stage(Stage::Prepare).collect();
+        assert_eq!(ui[0].output, PathBuf::from("gen/ui_window.h"));
+        let moc: Vec<_> = generated.stage(Stage::Generate).collect();
+        let outputs: Vec<_> = moc.iter().map(|s| s.output.clone()).collect();
         assert_eq!(
             outputs,
             vec![
@@ -889,9 +636,9 @@ mod tests {
                 PathBuf::from("gen/main.moc")
             ]
         );
-        assert_eq!(plan.sources.len(), 2); // main.moc is #included, not compiled
+        assert_eq!(generated.sources().count(), 2); // main.moc is #included, not compiled
         assert_eq!(
-            plan.generate[0].cmd,
+            moc[0].cmd,
             vec![
                 "/qt/moc",
                 "-DX",
@@ -903,7 +650,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            plan.generate[0].inputs,
+            moc[0].inputs,
             [Path::new("a/window.hpp"), Path::new("gen/moc_predefs.h")]
         );
     }

@@ -1,7 +1,7 @@
 //! Generate client bindings for the qwayland-<protocol>.h includes in a component.
 
-use super::{Plan, QtTools};
-use crate::{codegen::Step, system::System};
+use crate::codegen::{Context, Plan, Role, Step, Tool};
+use crate::system::System;
 use easypp_core::layout;
 use quick_xml::{Reader, events::Event};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 #[derive(Clone, Debug)]
-pub(super) struct Input {
+pub(crate) struct Input {
     name: String,
     xml: PathBuf,
 }
 
-pub(super) fn discover(
+pub(crate) fn discover(
     files: &[PathBuf],
     includes: &mut BTreeSet<String>,
     system: &System,
@@ -151,73 +151,40 @@ fn installed_protocols() -> BTreeMap<String, PathBuf> {
     protocols
 }
 
-pub(super) fn extend(plan: &mut Plan, inputs: &[Input], tools: &QtTools, gen_dir: &Path) {
-    if inputs.is_empty() {
-        return;
-    }
-    let scanner = tools
-        .wayland_scanner
-        .as_ref()
-        .expect("validated Wayland scanner");
-    let qt_scanner = tools
-        .qtwaylandscanner
-        .as_ref()
-        .expect("validated Qt Wayland scanner");
-    let path = |p: &Path| p.to_string_lossy().into_owned();
+pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], ctx: &Context) {
+    let gen_dir = ctx.gen_dir;
     for Input { name, xml } in inputs {
-        for (mode, file, source) in [
-            (
-                "client-header",
-                format!("wayland-{name}-client-protocol.h"),
-                false,
-            ),
-            ("private-code", format!("wayland-{name}-protocol.c"), true),
+        let scanner = ctx.tools.path(Tool::WaylandScanner);
+        let header = gen_dir.join(format!("wayland-{name}-client-protocol.h"));
+        let code = gen_dir
+            .join("wayland-protocols")
+            .join(format!("wayland-{name}-protocol.c"));
+        for (mode, output, role) in [
+            ("client-header", header, Role::Other),
+            ("private-code", code, Role::Source),
         ] {
-            let output = if source {
-                gen_dir.join("wayland-protocols").join(file)
-            } else {
-                gen_dir.join(file)
-            };
-            plan.ui.push(Step {
-                tool: "wayland-scanner",
-                input: xml.clone(),
-                output: output.clone(),
-                cmd: vec![
-                    path(scanner),
-                    "--include-core-only".into(),
-                    mode.into(),
-                    path(xml),
-                    path(&output),
-                ],
-                stdout: false,
-                track_auxiliary: false,
-                inputs: vec![xml.clone()],
-                additional_outputs: vec![],
-            });
-            if source {
-                plan.sources.push(output);
-            }
+            plan.push(
+                Step::new("wayland-scanner", scanner, xml, &output)
+                    .role(role)
+                    .args(["--include-core-only", mode])
+                    .arg(xml)
+                    .arg(&output),
+            );
         }
-        for (mode, extension) in [("client-header", "h"), ("client-code", "cpp")] {
+        let qt_scanner = ctx.tools.path(Tool::QtWaylandScanner);
+        for (mode, extension, role) in [
+            ("client-header", "h", Role::Other),
+            ("client-code", "cpp", Role::Source),
+        ] {
             let output = gen_dir.join(format!("qwayland-{name}.{extension}"));
-            plan.ui.push(Step {
-                tool: "qtwaylandscanner",
-                input: xml.clone(),
-                output: output.clone(),
-                cmd: vec![
-                    path(qt_scanner),
-                    mode.into(),
-                    path(xml),
-                    "--header-path=".into(),
-                ],
-                stdout: true,
-                track_auxiliary: false,
-                inputs: vec![xml.clone()],
-                additional_outputs: vec![],
-            });
-            if extension == "cpp" {
-                plan.sources.push(output);
-            }
+            plan.push(
+                Step::new("qtwaylandscanner", qt_scanner, xml, output)
+                    .role(role)
+                    .arg(mode)
+                    .arg(xml)
+                    .arg("--header-path=")
+                    .capture_stdout(),
+            );
         }
     }
 }

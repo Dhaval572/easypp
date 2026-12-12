@@ -231,7 +231,7 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
 fn lint_qml_modules(project: &Project, opts: &Options) -> Result<bool, String> {
     let mut ok = true;
     for target in project.targets() {
-        let Some(resources) = &target.qt.qml else {
+        let Some(resources) = &target.codegen.qt.qml else {
             continue;
         };
         let Some(module) = &resources.module else {
@@ -245,9 +245,8 @@ fn lint_qml_modules(project: &Project, opts: &Options) -> Result<bool, String> {
             continue;
         }
         let lint = project
-            .qt_tools
-            .as_ref()
-            .and_then(|tools| tools.qmllint.as_ref())
+            .tools
+            .find(easypp_deps::codegen::Tool::QmlLint)
             .ok_or("QML lint needs qmllint from Qt 6 declarative development tools")?;
         let typeinfo = builder::qml_typeinfo_path(opts, target);
         let staging = typeinfo.with_extension(format!("lint-{}", std::process::id()));

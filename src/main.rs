@@ -829,19 +829,8 @@ fn print_info(project: &Project, opts: &Options) {
         if !sys.is_empty() {
             println!("  {:<41} system: {}", "", sys.join(", "));
         }
-        if !lib.qt.is_empty() {
-            println!("  {:<41} qt: {}", "", lib.qt.summary());
-        }
-        for manifest in &lib.gresource {
-            println!("  {:<41} GResource {}", "", manifest.display());
-        }
-        for input in &lib.grammar {
-            println!(
-                "  {:<41} {} {}",
-                "",
-                input.generator.tool(),
-                input.path.display()
-            );
+        for line in lib.codegen.summary() {
+            println!("  {:<41} {line}", "");
         }
     }
 
@@ -856,19 +845,8 @@ fn print_info(project: &Project, opts: &Options) {
                 let sys: Vec<String> = t.system.iter().map(|d| d.label()).collect();
                 println!("  {:<20} system: {}", "", sys.join(", "));
             }
-            if !t.qt.is_empty() {
-                println!("  {:<20} qt: {}", "", t.qt.summary());
-            }
-            for manifest in &t.gresource {
-                println!("  {:<20} GResource {}", "", manifest.display());
-            }
-            for input in &t.grammar {
-                println!(
-                    "  {:<20} {} {}",
-                    "",
-                    input.generator.tool(),
-                    input.path.display()
-                );
+            for line in t.codegen.summary() {
+                println!("  {:<20} {line}", "");
             }
         }
     }
@@ -881,13 +859,10 @@ fn print_info(project: &Project, opts: &Options) {
             .collect();
         println!("\nthird-party include paths:\n  {}", dirs.join("\n  "));
     }
-    if let Some(tools) = &project.qt_tools {
-        println!(
-            "\n{} tools:\n  {}\n  {}\n  {}",
-            tools.version,
-            tools.moc.display(),
-            tools.uic.display(),
-            tools.rcc.display()
-        );
+    if project.tools.iter().next().is_some() {
+        println!("\ncode generators:");
+        for (_, path) in project.tools.iter() {
+            println!("  {}", path.display());
+        }
     }
 }

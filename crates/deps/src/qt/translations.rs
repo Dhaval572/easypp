@@ -1,23 +1,22 @@
-use super::{Plan, QtTools};
-use crate::codegen::Step;
+use crate::codegen::{Context, Plan, Role, Stage, Step, Tool};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
-pub(super) struct Input {
+pub(crate) struct Input {
     source: PathBuf,
     locale: String,
     catalog: String,
 }
 
 impl Input {
-    pub(super) fn needs_conversion(&self) -> bool {
+    pub(crate) fn needs_conversion(&self) -> bool {
         self.source.extension().is_some_and(|ext| ext == "po")
     }
 }
 
-pub(super) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, String> {
+pub(crate) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, String> {
     let dir = base.join("i18n");
     let mut inputs = Vec::new();
     let mut seen = BTreeSet::new();
@@ -72,12 +71,10 @@ pub(super) struct Bundle {
     pub catalogs: Vec<PathBuf>,
 }
 
-pub(super) fn plan(tools: &QtTools, inputs: &[Input], gen_dir: &Path, plan: &mut Plan) -> Bundle {
-    let s = |path: &Path| path.to_string_lossy().into_owned();
-    let lrelease = s(tools
-        .lrelease
-        .as_ref()
-        .expect("validated Qt Linguist tools"));
+/// Compile catalogs, and write the resource manifest that embeds them and the
+/// startup code that loads them.
+pub(super) fn plan(plan: &mut Plan, inputs: &[Input], ctx: &Context) -> Bundle {
+    let gen_dir = ctx.gen_dir;
     let mut domains = BTreeSet::new();
     let mut catalogs = Vec::new();
     let mut contents = String::from("<RCC><qresource prefix=\"/i18n\">\n");
@@ -86,50 +83,38 @@ pub(super) fn plan(tools: &QtTools, inputs: &[Input], gen_dir: &Path, plan: &mut
         let qm = gen_dir.join("translations").join(&relative);
         let ts = if input.needs_conversion() {
             let ts = qm.with_extension("ts");
-            let lconvert = tools
-                .lconvert
-                .as_ref()
-                .expect("validated Qt Linguist tools");
-            plan.ui.push(Step {
-                tool: "lconvert",
-                stdout: false,
-                track_auxiliary: false,
-                input: input.source.clone(),
-                inputs: vec![input.source.clone()],
-                output: ts.clone(),
-                additional_outputs: vec![],
-                cmd: vec![
-                    s(lconvert),
-                    "-i".into(),
-                    s(&input.source),
-                    "-o".into(),
-                    s(&ts),
-                    "-target-language".into(),
-                    input.locale.clone(),
-                ],
-            });
+            plan.push(
+                Step::new(
+                    "lconvert",
+                    ctx.tools.path(Tool::LConvert),
+                    &input.source,
+                    &ts,
+                )
+                .arg("-i")
+                .arg(&input.source)
+                .arg("-o")
+                .arg(&ts)
+                .arg("-target-language")
+                .arg(&input.locale),
+            );
             ts
         } else {
             input.source.clone()
         };
-        plan.generate.push(Step {
-            tool: "lrelease",
-            stdout: false,
-            track_auxiliary: false,
-            input: input.source.clone(),
-            inputs: vec![ts.clone()],
-            output: qm.clone(),
-            additional_outputs: vec![],
-            cmd: vec![
-                lrelease.clone(),
-                "-silent".into(),
-                "-nounfinished".into(),
-                "-removeidentical".into(),
-                s(&ts),
-                "-qm".into(),
-                s(&qm),
-            ],
-        });
+        plan.push(
+            Step::new(
+                "lrelease",
+                ctx.tools.path(Tool::LRelease),
+                &input.source,
+                &qm,
+            )
+            .stage(Stage::Generate)
+            .dependencies([ts.clone()])
+            .args(["-silent", "-nounfinished", "-removeidentical"])
+            .arg(&ts)
+            .arg("-qm")
+            .arg(&qm),
+        );
         let _ = writeln!(
             contents,
             "  <file alias=\"{relative}\">translations/{relative}</file>"
@@ -139,7 +124,7 @@ pub(super) fn plan(tools: &QtTools, inputs: &[Input], gen_dir: &Path, plan: &mut
     }
     contents.push_str("</qresource></RCC>\n");
     let manifest = gen_dir.join("easypp_translations.qrc");
-    plan.generated_files.push((manifest.clone(), contents));
+    plan.write(manifest.clone(), contents, Role::Other);
 
     let loader = gen_dir.join("easypp_translation_loader.cpp");
     let domains = domains
@@ -148,9 +133,8 @@ pub(super) fn plan(tools: &QtTools, inputs: &[Input], gen_dir: &Path, plan: &mut
         .collect::<Vec<_>>()
         .join(", ");
     let source = include_str!("translation_loader.cpp.in").replace("@CATALOGS@", &domains);
-    plan.generated_files.push((loader.clone(), source));
     // Startup functions in static archives are otherwise discarded when they
     // do not supply a referenced symbol, just like rcc registration objects.
-    plan.resources.push(loader);
+    plan.write(loader, source, Role::Resource);
     Bundle { manifest, catalogs }
 }

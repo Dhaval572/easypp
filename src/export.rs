@@ -7,7 +7,7 @@ use easypp_build::{
     project::{Kind, Library, Project, Target, shared_export_symbol},
 };
 use easypp_core::{generated, layout::LIBS_DIR, source::Lang};
-use easypp_deps::{conan, glib, grammar, kde, qt, system::SysDep};
+use easypp_deps::{codegen, conan, glib, grammar, kde, qt, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -99,22 +99,20 @@ fn check_path(path: &Path) -> Result<(), String> {
 }
 
 fn validate_inputs(project: &Project) -> Result<(), String> {
-    let check_sources = |name: &str,
-                         sources: &[PathBuf],
-                         files: &qt::QtFiles,
-                         gresource: &[PathBuf]| {
+    let check_sources = |name: &str, sources: &[PathBuf], inputs: &codegen::Inputs| {
         check_name(name)?;
-        if files.needs_dbus() {
+        let files = &inputs.qt;
+        if inputs.uses_dbus() {
             return Err(format!(
                 "cannot export {name:?}: CMake export does not support Qt D-Bus XML generation yet"
             ));
         }
-        if files.needs_wayland() {
+        if inputs.uses_wayland() {
             return Err(format!(
                 "cannot export {name:?}: CMake export does not support Qt Wayland protocol generation yet"
             ));
         }
-        if files.needs_translations() {
+        if inputs.uses_translations() {
             return Err(format!(
                 "cannot export {name:?}: CMake export does not support Qt translation generation yet"
             ));
@@ -124,8 +122,8 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
             .chain(&files.moc)
             .chain(&files.ui)
             .chain(&files.qrc)
-            .chain(&files.kconfig)
-            .chain(gresource)
+            .chain(&inputs.kconfig)
+            .chain(&inputs.gresource)
         {
             check_path(source)?;
         }
@@ -140,21 +138,27 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
     };
     for lib in project.libs.values() {
         check_path(&lib.dir)?;
-        if lib.qt.qml.as_ref().is_some_and(|qml| qml.module.is_some()) {
+        if lib
+            .codegen
+            .qt
+            .qml
+            .as_ref()
+            .is_some_and(|qml| qml.module.is_some())
+        {
             return Err(format!(
                 "cannot export {:?}: CMake export does not support named QML libraries yet",
                 lib.name
             ));
         }
-        check_sources(&lib.name, &lib.sources, &lib.qt, &lib.gresource)?;
-        for input in &lib.grammar {
+        check_sources(&lib.name, &lib.sources, &lib.codegen)?;
+        for input in &lib.codegen.grammar {
             check_path(&input.path)?;
             check_grammar(input)?;
         }
     }
     for target in project.targets() {
-        check_sources(&target.name, &target.sources, &target.qt, &target.gresource)?;
-        for input in &target.grammar {
+        check_sources(&target.name, &target.sources, &target.codegen)?;
+        for input in &target.codegen.grammar {
             check_path(&input.path)?;
             check_grammar(input)?;
         }
@@ -436,7 +440,7 @@ endif()
     Ok(out)
 }
 
-fn kconfig_sources(w: &mut String, files: &qt::QtFiles, name: &str, sources: &mut Vec<String>) {
+fn kconfig_sources(w: &mut String, files: &codegen::Inputs, name: &str, sources: &mut Vec<String>) {
     if files.kconfig.is_empty() {
         return;
     }
@@ -544,9 +548,9 @@ fn library(
 ) {
     let target = &names[lib.name.as_str()];
     let (mut sources, modules) = module_sources(project, &lib.sources);
-    let grammar_dir = grammar_sources(w, &lib.grammar, target, &mut sources);
-    kconfig_sources(w, &lib.qt, target, &mut sources);
-    sources.extend(autogen_sources(&lib.qt));
+    let grammar_dir = grammar_sources(w, &lib.codegen.grammar, target, &mut sources);
+    kconfig_sources(w, &lib.codegen, target, &mut sources);
+    sources.extend(autogen_sources(&lib.codegen.qt));
     let deps: Vec<String> = lib
         .deps
         .iter()
@@ -621,20 +625,20 @@ fn library(
 
 fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<&str, String>) {
     let (mut sources, modules) = module_sources(project, &target.sources);
-    let grammar_dir = grammar_sources(w, &target.grammar, &target.name, &mut sources);
-    kconfig_sources(w, &target.qt, &target.name, &mut sources);
-    sources.extend(autogen_sources(&target.qt));
-    sources.extend(target.qt.qrc.iter().map(|p| path(p)));
+    let grammar_dir = grammar_sources(w, &target.codegen.grammar, &target.name, &mut sources);
+    kconfig_sources(w, &target.codegen, &target.name, &mut sources);
+    sources.extend(autogen_sources(&target.codegen.qt));
+    sources.extend(target.codegen.qt.qrc.iter().map(|p| path(p)));
     // Resources of used libraries go straight into the program, as in easypp:
     // inside a static library their registration would be dropped.
     for lib in &target.libs {
-        sources.extend(project.libs[lib].qt.qrc.iter().map(|s| path(s)));
+        sources.extend(project.libs[lib].codegen.qt.qrc.iter().map(|s| path(s)));
     }
-    let manifests = target.gresource.iter().chain(
+    let manifests = target.codegen.gresource.iter().chain(
         target
             .libs
             .iter()
-            .flat_map(|lib| &project.libs[lib].gresource),
+            .flat_map(|lib| &project.libs[lib].codegen.gresource),
     );
     for (i, manifest) in manifests.enumerate() {
         let name = glib::symbol(&target.name, i);
@@ -684,8 +688,14 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
             "set_target_properties({name} PROPERTIES LINKER_LANGUAGE CXX CUDA_RUNTIME_LIBRARY Shared CUDA_RESOLVE_DEVICE_SYMBOLS ON)"
         );
     }
-    if let Some(module) = target.qt.qml.as_ref().and_then(|qml| qml.module.as_ref()) {
-        for dir in target.qt.qml_header_dirs() {
+    if let Some(module) = target
+        .codegen
+        .qt
+        .qml
+        .as_ref()
+        .and_then(|qml| qml.module.as_ref())
+    {
+        for dir in target.codegen.qt.qml_header_dirs() {
             let _ = writeln!(
                 w,
                 "target_include_directories({name} PRIVATE {})",
@@ -699,11 +709,11 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
             qt::QML_TYPEINFO
         );
     }
-    let qml = target.qt.qml.iter().chain(
+    let qml = target.codegen.qt.qml.iter().chain(
         target
             .libs
             .iter()
-            .filter_map(|lib| project.libs[lib].qt.qml.as_ref()),
+            .filter_map(|lib| project.libs[lib].codegen.qt.qml.as_ref()),
     );
     for (index, resources) in qml.enumerate() {
         let _ = writeln!(

@@ -1,7 +1,7 @@
 //! Flex and Bison sources discovered inside a library or executable folder.
 
-use crate::codegen::Step;
-use easypp_core::{process, source::Lang};
+use crate::codegen::{Plan, Role, Step, Tool};
+use easypp_core::source::Lang;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -29,14 +29,18 @@ impl Generator {
     }
 
     pub fn tool(self) -> &'static str {
+        self.code_generator().name()
+    }
+
+    pub fn code_generator(self) -> Tool {
         match self {
-            Self::Flex => "flex",
-            Self::Bison => "bison",
+            Self::Flex => Tool::Flex,
+            Self::Bison => Tool::Bison,
         }
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Input {
     pub path: PathBuf,
     pub generator: Generator,
@@ -102,13 +106,6 @@ pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
                 generator.tool()
             ));
         }
-        let tool = generator.tool();
-        if !process::in_path(tool) {
-            return Err(format!(
-                "{} needs {tool}; install {tool} and make sure it is on PATH",
-                path.display()
-            ));
-        }
         inputs.push(Input {
             path: path.clone(),
             generator,
@@ -132,36 +129,28 @@ pub fn include_dirs(inputs: &[Input], directory: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn plan(inputs: &[Input], directory: &Path) -> Vec<Step> {
-    inputs
-        .iter()
-        .map(|input| {
-            let private = input.private_output_dir(directory);
-            let outputs = private.as_deref().unwrap_or(directory);
-            let output = outputs.join(input.source_name());
-            let header = input.header_name().map(|name| outputs.join(name));
-            let tool = input.generator.tool();
-            let mut cmd = vec![tool.to_owned()];
-            cmd.extend(
-                input.arguments(
-                    &output.to_string_lossy(),
-                    header
-                        .as_ref()
-                        .map(|path| path.to_string_lossy())
-                        .as_deref(),
-                    &input.path.to_string_lossy(),
-                ),
-            );
-            Step {
-                tool,
-                stdout: false,
-                track_auxiliary: private.is_some(),
-                input: input.path.clone(),
-                output,
-                cmd,
-                inputs: vec![input.path.clone()],
-                additional_outputs: header.into_iter().collect(),
-            }
-        })
-        .collect()
+pub fn plan(plan: &mut Plan, inputs: &[Input], directory: &Path) {
+    for input in inputs {
+        let private = input.private_output_dir(directory);
+        let outputs = private.as_deref().unwrap_or(directory);
+        let output = outputs.join(input.source_name());
+        let header = input.header_name().map(|name| outputs.join(name));
+        let tool = input.generator.tool();
+        let arguments = input.arguments(
+            &output.to_string_lossy(),
+            header
+                .as_ref()
+                .map(|path| path.to_string_lossy())
+                .as_deref(),
+            &input.path.to_string_lossy(),
+        );
+        let mut step = Step::new(tool, tool, &input.path, output)
+            .role(Role::Source)
+            .args(arguments)
+            .track_auxiliary(private.is_some());
+        if let Some(header) = header {
+            step = step.also_writes(header);
+        }
+        plan.push(step);
+    }
 }

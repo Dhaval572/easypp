@@ -22,7 +22,7 @@ use crate::project::{Project, Target};
 use easypp_core::{
     generated, layout::ExecutableSelection, options::Options, process, source::Lang, toolchain, ui,
 };
-use easypp_deps::{qt, system::SysDep};
+use easypp_deps::system::SysDep;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -472,7 +472,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             .iter()
             .map(|catalog| generated_share(opts).join(catalog.destination())),
     );
-    if plan.components().any(|c| c.plan.needs_moc()) {
+    if plan.components().any(|c| c.plan.uses("moc")) {
         expected.insert(moc_predefines_path(opts));
     }
     for (src, _) in project.modules.standard_sources() {
@@ -492,20 +492,11 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
                 expected.insert(bmi_path(opts, src));
             }
         }
-        for step in qt::Plan::PHASES
-            .into_iter()
-            .flat_map(|phase| phase(&c.plan))
-            .chain(&c.glib)
-            .chain(&c.grammar)
-        {
-            expected.insert(step.output.clone());
-            expected.extend(step.additional_outputs.iter().cloned());
-            if step.track_auxiliary {
-                expected.insert(jobs::auxiliary_manifest(&step.output));
-                expected.extend(jobs::auxiliary_outputs(&step.output).into_iter().flatten());
-            }
+        expected.extend(c.plan.written_files().map(Path::to_path_buf));
+        for step in c.plan.steps.iter().filter(|step| step.track_auxiliary) {
+            expected.insert(jobs::auxiliary_manifest(&step.output));
+            expected.extend(jobs::auxiliary_outputs(&step.output).into_iter().flatten());
         }
-        expected.extend(c.plan.generated_files.iter().map(|(path, _)| path.clone()));
     }
     for (name, lib) in &plan.libs {
         if lib.produces_library(opts) {

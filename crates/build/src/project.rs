@@ -26,8 +26,7 @@ use easypp_core::{
     ui,
 };
 use easypp_deps::{
-    conan, gettext, glib, grammar, kde,
-    qt::{self, QtFiles, QtTools},
+    codegen, conan, gettext, grammar, qt,
     system::{SysDep, System},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -51,10 +50,8 @@ pub struct Library {
     pub link_flags: Vec<String>,
     /// Every internal library this one uses, directly or not.
     pub closure: Vec<String>,
-    /// Files for moc, uic and rcc.
-    pub qt: QtFiles,
-    pub gresource: Vec<PathBuf>,
-    pub grammar: Vec<grammar::Input>,
+    /// Inputs of code generators.
+    pub codegen: codegen::Inputs,
     /// A folder in src/thirdparty with sources: compiled without -Werror.
     pub third_party: bool,
 }
@@ -74,16 +71,14 @@ impl Library {
             cflags: Vec::new(),
             link_flags: Vec::new(),
             closure: Vec::new(),
-            qt: QtFiles::default(),
-            gresource: Vec::new(),
-            grammar: Vec::new(),
+            codegen: codegen::Inputs::default(),
             third_party,
         }
     }
 
     /// Header-only libraries produce no archive.
     pub fn has_objects(&self) -> bool {
-        !self.sources.is_empty() || !self.grammar.is_empty()
+        !self.sources.is_empty() || !self.codegen.grammar.is_empty()
     }
 }
 
@@ -107,10 +102,8 @@ pub struct Target {
     /// Compiler and linker flags for `system`.
     pub cflags: Vec<String>,
     pub link_flags: Vec<String>,
-    /// Files for moc, uic and rcc.
-    pub qt: QtFiles,
-    pub gresource: Vec<PathBuf>,
-    pub grammar: Vec<grammar::Input>,
+    /// Inputs of code generators.
+    pub codegen: codegen::Inputs,
 }
 
 #[derive(Debug)]
@@ -124,8 +117,8 @@ pub struct Project {
     pub tests: Vec<Target>,
     /// Third-party include folders, passed with `-isystem`.
     pub system_includes: Vec<PathBuf>,
-    /// moc/uic/rcc, when some component needs them.
-    pub qt_tools: Option<QtTools>,
+    /// The code generators some component or catalog needs.
+    pub tools: codegen::Tools,
     pub gettext: Vec<gettext::Catalog>,
     pub modules: crate::modules::Modules,
     pub(crate) executables: ExecutableSelection,
@@ -409,7 +402,7 @@ fn discover(
             .map(|(name, _, scan)| (Some(name.as_str()), scan)),
     );
     for (name, files, mut scan) in scans {
-        let qt = QtFiles::from_files(
+        let codegen = codegen::Inputs::discover(
             &libs[&name].dir,
             &files,
             scan.moc,
@@ -426,12 +419,8 @@ fn discover(
         if crate::cuda::contains_sources(&lib.sources) {
             lib.system.insert(SysDep::CudaRuntime);
         }
-        lib.qt = qt;
-        lib.gresource = glib::manifests(&files);
-        lib.grammar = grammar::discover(&files)?;
-        lib.system.extend(framework_deps(&lib.qt, &system)?);
-        lib.system
-            .extend(glib::dependency(&lib.gresource, &system)?);
+        lib.system.extend(codegen.packages(&system)?);
+        lib.codegen = codegen;
     }
     let lib_order = topo_order(&libs)?;
 
@@ -488,79 +477,28 @@ fn discover(
         ui::warn(&format!("could not update the build cache: {e}"));
     }
 
-    // Qt tools, only when something needs code generation.
-    let needs_qt: Vec<(&str, &QtFiles)> = libs
-        .values()
-        .map(|l| (l.name.as_str(), &l.qt))
-        .chain(bins.iter().chain(&tests).map(|t| (t.name.as_str(), &t.qt)))
-        .filter(|(_, q)| q.needs_qt())
-        .collect();
-    if opts.cross.is_some() && !needs_qt.is_empty() {
+    let gettext = gettext::discover()?;
+    let components = libs.values().map(|l| (l.name.as_str(), &l.codegen)).chain(
+        bins.iter()
+            .chain(&tests)
+            .map(|t| (t.name.as_str(), &t.codegen)),
+    );
+    if opts.cross.is_some() && components.clone().any(|(_, inputs)| inputs.uses_qt()) {
         return Err(
             "Qt and KDE code generation are not available for the ARM64 QEMU target.".into(),
         );
     }
-    for (_, files) in &needs_qt {
-        for config in &files.kconfig {
-            qt::kconfig_schema(config)?;
-            if kde::config_compiler().is_none() {
-                return Err("KConfig generation needs kconfig_compiler_kf6 (install the KF6 Config development tools)".into());
-            }
-        }
-    }
-    let qt_tools = match needs_qt.first() {
-        None => None,
-        Some((name, _)) => {
-            let deps = libs
-                .values()
-                .flat_map(|l| l.system.iter())
-                .chain(bins.iter().chain(&tests).flat_map(|t| t.system.iter()));
-            Some(qt::find_tools(deps).ok_or_else(|| {
-                format!(
-                    "'{name}' needs Qt code generation, but no Qt \
-                     installation was found through its #includes and pkg-config"
-                )
-            })?)
-        }
-    };
-    if needs_qt.iter().any(|(_, files)| files.needs_dbus())
-        && qt_tools
-            .as_ref()
-            .is_none_or(|tools| tools.qdbusxml2cpp.is_none())
-    {
-        return Err(
-            "Qt D-Bus generation needs qdbusxml2cpp from the Qt 6 D-Bus development tools".into(),
-        );
-    }
-    if let Some(tools) = &qt_tools {
-        if needs_qt.iter().any(|(_, files)| files.needs_wayland()) {
-            if tools.wayland_scanner.is_none() {
-                return Err("Wayland protocol generation needs wayland-scanner".into());
-            }
-            if tools.qtwaylandscanner.is_none() {
-                return Err("Qt Wayland protocol generation needs qtwaylandscanner from the Qt 6 Wayland development tools".into());
-            }
-        }
-        if needs_qt.iter().any(|(_, files)| files.needs_translations()) && tools.lrelease.is_none()
-        {
-            return Err("Qt translations need lrelease from the Qt 6 Linguist tools".into());
-        }
-        if needs_qt.iter().any(|(_, files)| files.needs_lconvert()) && tools.lconvert.is_none() {
-            return Err("Qt .po catalogs need lconvert from the Qt 6 Linguist tools".into());
-        }
-    }
-    if needs_qt
-        .iter()
-        .any(|(_, files)| files.qml.as_ref().is_some_and(|qml| qml.module.is_some()))
-        && qt_tools
-            .as_ref()
-            .is_none_or(|tools| tools.qmltyperegistrar.is_none())
-    {
-        return Err(
-            "Named QML modules need qmltyperegistrar from Qt 6 declarative development tools"
-                .into(),
-        );
-    }
+    let uses_qt = libs
+        .values()
+        .flat_map(|l| l.system.iter())
+        .chain(bins.iter().chain(&tests).flat_map(|t| t.system.iter()))
+        .any(qt::is_qt);
+    let tools = codegen::Tools::resolve(
+        components
+            .flat_map(|(name, inputs)| inputs.needs().into_iter().map(move |need| (name, need)))
+            .chain(gettext::needs(&gettext).map(|need| ("po", need))),
+        uses_qt,
+    )?;
 
     let cuda = (libs
         .values()
@@ -595,8 +533,8 @@ fn discover(
         bins,
         tests,
         system_includes,
-        qt_tools,
-        gettext: gettext::discover()?,
+        tools,
+        gettext,
         modules,
         executables,
     })
@@ -610,41 +548,6 @@ struct Context<'a> {
     modules: &'a crate::modules::Modules,
     includes: &'a IncludeProbe<'a>,
     check_header: Option<HeaderCheck<'a>>,
-}
-
-/// Dependencies implied by code-generation inputs, even without an include.
-fn framework_deps(files: &QtFiles, system: &System) -> Result<Vec<SysDep>, String> {
-    let mut deps = Vec::new();
-    if files.needs_wayland() {
-        for package in ["Qt6Core", "wayland-client"] {
-            deps.push(system.package(package).ok_or_else(|| {
-                format!("Qt Wayland protocol generation needs {package} development files (via pkg-config)")
-            })?);
-        }
-    }
-    if files.needs_dbus() {
-        deps.push(system.package("Qt6DBus").ok_or(
-            "D-Bus XML generation needs Qt 6 D-Bus development files (Qt6DBus via pkg-config)",
-        )?);
-    }
-    if !files.kconfig.is_empty() {
-        deps.extend(system.resolve("KConfigSkeleton"));
-    }
-    if files.qml.is_some() {
-        deps.push(
-            system
-                .package("Qt6Qml")
-                .ok_or("QML resources need Qt 6 QML development files (Qt6Qml via pkg-config)")?,
-        );
-    }
-    if files.needs_translations() {
-        deps.push(
-            system.package("Qt6Core").ok_or(
-                "Qt translations need Qt 6 Core development files (Qt6Core via pkg-config)",
-            )?,
-        );
-    }
-    Ok(deps)
 }
 
 struct TargetLayout {
@@ -753,16 +656,9 @@ fn discover_targets(
         let mut dependencies = scan.libs;
         dependencies.extend(ctx.modules.libraries(&sources, None)?);
         let libs = link_order(&dependencies, ctx.libs, ctx.lib_order);
-        // A folder target owns its .ui/.qrc files; a single-file target has none.
-        let qt = QtFiles::from_files(
-            &entry,
-            if entry.is_dir() { &files } else { &[] },
-            scan.moc,
-            &mut scan.external,
-            ctx.system,
-        )?;
-        let gresource = glib::manifests(if entry.is_dir() { &files } else { &[] });
-        let grammar = grammar::discover(&files)?;
+        // A single-file target owns only itself.
+        let codegen =
+            codegen::Inputs::discover(&entry, &files, scan.moc, &mut scan.external, ctx.system)?;
 
         let mut system: Vec<SysDep> = Vec::new();
         let header_libraries = header_libraries(ctx.system, scan.external, &name, ctx.libs)?;
@@ -783,11 +679,7 @@ fn discover_targets(
             }
         }
         let cuda = crate::cuda::contains_sources(&sources).then_some(SysDep::CudaRuntime);
-        for dep in framework_deps(&qt, ctx.system)?
-            .into_iter()
-            .chain(glib::dependency(&gresource, ctx.system)?)
-            .chain(cuda)
-        {
+        for dep in codegen.packages(ctx.system)?.into_iter().chain(cuda) {
             if !system.contains(&dep) {
                 system.push(dep);
             }
@@ -808,9 +700,7 @@ fn discover_targets(
             header_libraries,
             cflags,
             link_flags,
-            qt,
-            gresource,
-            grammar,
+            codegen,
         });
     }
     Ok((bins, tests))

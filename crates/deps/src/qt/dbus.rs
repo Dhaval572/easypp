@@ -1,13 +1,13 @@
 //! Qt D-Bus generation from introspection XML owned by a component.
 
-use crate::codegen::Step;
+use crate::codegen::{Context, Plan, Role, Step, Tool};
 use easypp_core::source::{Lang, include_target, include_tokens, is_header};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
-pub(super) struct Input {
+pub(crate) struct Input {
     xml: PathBuf,
     output: String,
     adaptor: Option<Adaptor>,
@@ -20,7 +20,7 @@ struct Adaptor {
     header: PathBuf,
 }
 
-pub(super) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, String> {
+pub(crate) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, String> {
     let dbus = base.join("dbus");
     let types = dbus.join("types.h");
     let types = files.contains(&types).then_some(types);
@@ -137,36 +137,39 @@ fn cpp_identifier(name: &str) -> bool {
 }
 
 impl Input {
-    pub(super) fn step(&self, tool: &Path, gen_dir: &Path) -> Step {
-        let dir = gen_dir.join("dbus");
+    /// The bindings, and moc for the QObject class in their header, which the
+    /// generated source includes itself.
+    pub(crate) fn plan(&self, plan: &mut Plan, ctx: &Context) {
+        let dir = ctx.gen_dir.join("dbus");
         let base = dir.join(&self.output);
-        let path = |path: &Path| path.to_string_lossy().into_owned();
-        let mut cmd = vec![path(tool), "-m".into()];
-        let mut inputs = vec![self.xml.clone()];
-        if let Some(adaptor) = &self.adaptor {
-            cmd.extend(["-a".into(), path(&base), "-l".into(), adaptor.class.clone()]);
-        } else {
-            cmd.extend(["-p".into(), path(&base)]);
-        }
+        let header = dir.join(format!("{}.h", self.output));
+        let tool = ctx.tools.path(Tool::QDBusXml2Cpp);
+        let mut step = Step::new(
+            "qdbusxml2cpp",
+            tool,
+            &self.xml,
+            dir.join(format!("{}.cpp", self.output)),
+        )
+        .role(Role::Source)
+        .also_writes(&header)
+        .arg("-m");
+        step = match &self.adaptor {
+            Some(adaptor) => step.arg("-a").arg(&base).arg("-l").arg(&adaptor.class),
+            None => step.arg("-p").arg(&base),
+        };
         let from_generated = "../".repeat(dir.components().count());
         for header in self
             .types
             .iter()
             .chain(self.adaptor.iter().map(|adaptor| &adaptor.header))
         {
-            cmd.extend(["-i".into(), format!("{from_generated}{}", header.display())]);
-            inputs.push(header.clone());
+            step = step
+                .arg("-i")
+                .arg(format!("{from_generated}{}", header.display()))
+                .depends_on(header);
         }
-        cmd.push(path(&self.xml));
-        Step {
-            tool: "qdbusxml2cpp",
-            stdout: false,
-            track_auxiliary: false,
-            input: self.xml.clone(),
-            output: dir.join(format!("{}.cpp", self.output)),
-            additional_outputs: vec![dir.join(format!("{}.h", self.output))],
-            cmd,
-            inputs,
-        }
+        plan.push(step.arg(&self.xml));
+        let moc = dir.join(format!("moc_{}.cpp", self.output));
+        plan.push(super::moc_step(ctx, &header, moc));
     }
 }

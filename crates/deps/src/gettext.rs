@@ -1,7 +1,7 @@
 //! Compile project-owned PO catalogs into the standard locale directory.
 
-use crate::codegen::Step;
-use easypp_core::{layout, process};
+use crate::codegen::{Need, Step, Tool, Tools};
+use easypp_core::layout;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -19,24 +19,13 @@ impl Catalog {
         &self.destination
     }
 
-    pub fn step(&self, share: &Path) -> Step {
+    pub fn step(&self, share: &Path, tools: &Tools) -> Step {
         let output = share.join(&self.destination);
-        Step {
-            tool: "msgfmt",
-            input: self.source.clone(),
-            inputs: vec![self.source.clone()],
-            cmd: vec![
-                "msgfmt".into(),
-                "-o".into(),
-                output.to_string_lossy().into_owned(),
-                "--".into(),
-                self.source.to_string_lossy().into_owned(),
-            ],
-            stdout: false,
-            track_auxiliary: false,
-            output,
-            additional_outputs: vec![],
-        }
+        Step::new("msgfmt", tools.path(Tool::Msgfmt), &self.source, &output)
+            .arg("-o")
+            .arg(&output)
+            .arg("--")
+            .arg(&self.source)
     }
 }
 
@@ -68,8 +57,9 @@ pub fn discover() -> Result<Vec<Catalog>, String> {
             destination,
         });
     }
-    if !catalogs.is_empty() && !process::in_path("msgfmt") {
-        return Err("gettext catalogs need msgfmt from the gettext tools".into());
-    }
     Ok(catalogs)
+}
+
+pub fn needs(catalogs: &[Catalog]) -> Option<Need> {
+    (!catalogs.is_empty()).then(|| Need::new(Tool::Msgfmt, "gettext catalogs"))
 }

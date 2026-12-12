@@ -1,10 +1,9 @@
 //! GLib resource discovery and generation.
 
-use crate::codegen::Step;
-use crate::system::{SysDep, System};
-use easypp_core::{depfile, process};
+use crate::codegen::{Context, Plan, Role, Stage, Step, Tool, arg};
+use easypp_core::depfile;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const TOOL: &str = "glib-compile-resources";
 
@@ -42,54 +41,27 @@ pub fn manifests(files: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn dependency(manifests: &[PathBuf], system: &System) -> Result<Option<SysDep>, String> {
-    if manifests.is_empty() {
-        return Ok(None);
-    }
-    if !process::in_path(TOOL) {
-        return Err(
-            "GResource manifests need glib-compile-resources (install GLib development tools)"
-                .into(),
-        );
-    }
-    system
-        .package("gio-2.0")
-        .map(Some)
-        .ok_or_else(|| "GResource manifests need GIO development headers".into())
-}
-
 /// GLib resources, like Qt resources, register themselves at program startup.
-pub fn plan(manifests: &[PathBuf], dir: &Path) -> Vec<Step> {
-    let mut steps = Vec::new();
+pub fn plan(plan: &mut Plan, manifests: &[PathBuf], ctx: &Context) {
+    let dir = ctx.gen_dir;
     for (i, manifest) in manifests.iter().enumerate() {
         let output = dir.join(format!("gresource_{i}.c"));
         let depfile = output.with_extension("d");
-        let mut inputs = vec![manifest.clone()];
-        if let Ok(text) = fs::read_to_string(&depfile) {
-            inputs.extend(depfile::paths(&text));
-        }
-        let mut cmd = vec![TOOL.to_owned()];
-        cmd.extend(
-            arguments(
-                &symbol(&dir.to_string_lossy(), i),
-                &manifest.parent().unwrap().to_string_lossy(),
-                &output.to_string_lossy(),
-                &depfile.to_string_lossy(),
-                &manifest.to_string_lossy(),
-            )
-            .into_iter()
-            .map(str::to_owned),
+        let listed = fs::read_to_string(&depfile)
+            .map(|text| depfile::paths(&text))
+            .unwrap_or_default();
+        let symbol = symbol(&dir.to_string_lossy(), i);
+        let [source_dir, target, dependency_file, input] =
+            [manifest.parent().unwrap(), &output, &depfile, manifest].map(arg);
+        let arguments = arguments(&symbol, &source_dir, &target, &dependency_file, &input);
+        let program = ctx.tools.path(Tool::GlibCompileResources);
+        plan.push(
+            Step::new(TOOL, program, manifest, &output)
+                .stage(Stage::Generate)
+                .role(Role::Resource)
+                .args(arguments)
+                .dependencies(std::iter::once(manifest.clone()).chain(listed))
+                .also_writes(depfile),
         );
-        steps.push(Step {
-            tool: TOOL,
-            stdout: false,
-            track_auxiliary: false,
-            input: manifest.clone(),
-            output,
-            cmd,
-            inputs,
-            additional_outputs: vec![depfile],
-        });
     }
-    steps
 }

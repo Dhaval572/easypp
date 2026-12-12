@@ -12,9 +12,8 @@ use easypp_core::{
     options::Options,
 };
 use easypp_deps::{
-    codegen::Step as CodegenStep,
-    glib, grammar,
-    qt::{self, QtFiles},
+    codegen::{self, Stage, Step as CodegenStep},
+    qt,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -26,15 +25,13 @@ pub const COMPILE_DB: &str = "compile_commands.json";
 /// A library or program with everything needed to build it, including the
 /// files Qt's code generators produce for it.
 pub(super) struct Component {
-    /// Own sources plus generated moc_*.cpp.
+    /// Own sources plus generated ones, such as moc_*.cpp.
     pub(super) sources: Vec<PathBuf>,
     /// Generated qrc_*.cpp: linked straight into programs, never archived.
     pub(super) resources: Vec<PathBuf>,
     /// Compiler flags for the component, including generated include paths.
     pub(super) cflags: Vec<String>,
-    pub(super) plan: qt::Plan,
-    pub(super) glib: Vec<CodegenStep>,
-    pub(super) grammar: Vec<CodegenStep>,
+    pub(super) plan: codegen::Plan,
 }
 
 impl Component {
@@ -67,97 +64,43 @@ pub fn qml_typeinfo_path(opts: &Options, target: &Target) -> PathBuf {
     gen_dir(opts, &target_key(target)).join(qt::QML_TYPEINFO)
 }
 
-struct ComponentInputs<'a> {
-    sources: &'a [PathBuf],
-    cflags: &'a [String],
-    qt: &'a QtFiles,
-    gresource: &'a [PathBuf],
-    grammar: &'a [grammar::Input],
-    libraries: &'a [String],
-}
-
 fn component(
     project: &Project,
     opts: &Options,
     key: &str,
-    inputs: ComponentInputs<'_>,
+    sources: &[PathBuf],
+    system_cflags: &[String],
+    inputs: &codegen::Inputs,
+    closure: &[String],
 ) -> Component {
-    let ComponentInputs {
-        sources,
-        cflags: system_cflags,
-        qt: qt_files,
-        gresource,
-        grammar: grammars,
-        libraries: closure,
-    } = inputs;
+    let gen_dir = gen_dir(opts, key);
     let mut cflags = system_cflags.to_vec();
-    let grammar_dir = gen_dir(opts, key).join("grammar");
-    cflags.extend(
-        grammar::include_dirs(grammars, &grammar_dir)
-            .iter()
-            .map(|directory| format!("-I{}", directory.display())),
-    );
-    if !qt_files.is_empty() || !gresource.is_empty() {
-        cflags.push(format!("-I{}", gen_dir(opts, key).display()));
-    }
-    if qt_files.needs_dbus() {
-        // qdbusxml2cpp names its generated header relative to the project root.
-        cflags.extend(["-iquote".into(), ".".into()]);
-    }
-    if qt_files
-        .qml
-        .as_ref()
-        .is_some_and(|qml| qml.module.is_some())
-    {
-        cflags.extend(
-            qt_files
-                .qml_header_dirs()
-                .iter()
-                .map(|dir| format!("-I{}", dir.display())),
-        );
-    }
-    // Headers of used libraries may include their ui_*.h.
+    cflags.extend(inputs.include_flags(&gen_dir));
+    // Headers of used libraries may include their generated headers.
     for lib in closure {
         cflags.extend(
-            grammar::include_dirs(
-                &project.libs[lib].grammar,
-                &gen_dir(opts, &lib_key(lib)).join("grammar"),
-            )
-            .iter()
-            .map(|directory| format!("-I{}", directory.display())),
+            project.libs[lib]
+                .codegen
+                .public_include_flags(&self::gen_dir(opts, &lib_key(lib))),
         );
-        if !project.libs[lib].qt.is_empty() || !project.libs[lib].gresource.is_empty() {
-            cflags.push(format!("-I{}", gen_dir(opts, &lib_key(lib)).display()));
-        }
     }
-    let plan = match &project.qt_tools {
-        Some(tools) if qt_files.needs_qt() => {
-            let mut flags = base_includes();
-            flags.extend(cflags.iter().cloned());
-            qt::plan(
-                tools,
-                qt_files,
-                &gen_dir(opts, key),
-                &qt::moc_flags(&flags),
-                &moc_predefines_path(opts),
-            )
-        }
-        _ => qt::Plan::default(),
-    };
-    let glib = glib::plan(gresource, &gen_dir(opts, key));
-    let mut resources = plan.resources.clone();
-    resources.extend(glib.iter().map(|step| step.output.clone()));
-    let mut all_sources = sources.to_vec();
-    all_sources.extend(plan.sources.iter().cloned());
-    let grammar = grammar::plan(grammars, &grammar_dir);
-    all_sources.extend(grammar.iter().map(|step| step.output.clone()));
+    let mut moc_flags = base_includes();
+    moc_flags.extend(cflags.iter().cloned());
+    let plan = inputs.plan(&codegen::Context {
+        tools: &project.tools,
+        gen_dir: &gen_dir,
+        moc_flags: &qt::moc_flags(&moc_flags),
+        moc_predefines: &moc_predefines_path(opts),
+    });
     Component {
-        sources: all_sources,
-        resources,
+        sources: sources
+            .iter()
+            .cloned()
+            .chain(plan.sources().map(Path::to_path_buf))
+            .collect(),
+        resources: plan.resources().map(Path::to_path_buf).collect(),
         cflags,
         plan,
-        glib,
-        grammar,
     }
 }
 
@@ -181,14 +124,10 @@ impl<'a> BuildPlan<'a> {
                         project,
                         opts,
                         &lib_key(name),
-                        ComponentInputs {
-                            sources: &lib.sources,
-                            cflags: &lib.cflags,
-                            qt: &lib.qt,
-                            gresource: &lib.gresource,
-                            grammar: &lib.grammar,
-                            libraries: &lib.closure,
-                        },
+                        &lib.sources,
+                        &lib.cflags,
+                        &lib.codegen,
+                        &lib.closure,
                     ),
                 )
             })
@@ -203,14 +142,10 @@ impl<'a> BuildPlan<'a> {
                         project,
                         opts,
                         &target_key(target),
-                        ComponentInputs {
-                            sources: &target.sources,
-                            cflags: &target.cflags,
-                            qt: &target.qt,
-                            gresource: &target.gresource,
-                            grammar: &target.grammar,
-                            libraries: &target.libs,
-                        },
+                        &target.sources,
+                        &target.cflags,
+                        &target.codegen,
+                        &target.libs,
                     ),
                 )
             })
@@ -330,65 +265,53 @@ impl<'a> BuildPlan<'a> {
     }
 }
 
+/// The step that records the compiler's predefined macros for moc.
+pub(super) fn moc_predefines(opts: &Options) -> CodegenStep {
+    let output = moc_predefines_path(opts);
+    let mut cmd = source_flags(opts, Path::new("predefines.cpp"), &[], &["-fPIC".into()]);
+    // The build runner supplies an empty stdin. Ask the same compiler as
+    // the library so moc sees its platform and C++ feature macros.
+    cmd.extend(["-dM", "-E", "-x", "c++", "-", "-o"].map(String::from));
+    cmd.push(path_str(&output));
+    let compiler = cmd.remove(0);
+    CodegenStep::new("moc predefines", &compiler, &compiler, output)
+        .dependencies([])
+        .args(cmd)
+}
+
 pub(super) fn run_codegen(
     project: &Project,
     plans: &[&Component],
     opts: &Options,
 ) -> Result<(), String> {
-    if plans.iter().any(|component| component.plan.needs_moc()) {
-        let output = moc_predefines_path(opts);
-        let mut cmd = source_flags(opts, Path::new("predefines.cpp"), &[], &["-fPIC".into()]);
-        // The build runner supplies an empty stdin. Ask the same compiler as
-        // the library so moc sees its platform and C++ feature macros.
-        cmd.extend([
-            "-dM".into(),
-            "-E".into(),
-            "-x".into(),
-            "c++".into(),
-            "-".into(),
-            "-o".into(),
-            path_str(&output),
-        ]);
-        let predefines = CodegenStep {
-            tool: "moc predefines",
-            stdout: false,
-            track_auxiliary: false,
-            input: PathBuf::from(&cmd[0]),
-            inputs: vec![],
-            output,
-            additional_outputs: vec![],
-            cmd,
-        };
-        run_generated(project, opts, std::iter::once(&predefines))?;
-    }
-    for (path, contents) in plans.iter().flat_map(|plan| &plan.plan.generated_files) {
-        generated::write_if_changed(path, contents)
-            .map_err(|e| format!("cannot write Qt generated input {}: {e}", path.display()))?;
+    for file in plans.iter().flat_map(|component| &component.plan.files) {
+        generated::write_if_changed(&file.path, &file.contents)
+            .map_err(|e| format!("cannot write generated input {}: {e}", file.path.display()))?;
     }
     let share = super::generated_share(opts);
-    let catalogs: Vec<_> = project
+    let mut project_steps: Vec<_> = project
         .gettext
         .iter()
-        .map(|catalog| catalog.step(&share))
+        .map(|catalog| catalog.step(&share, &project.tools))
         .collect();
-    run_generated(project, opts, catalogs.iter())?;
-    run_generated(
-        project,
-        opts,
-        plans.iter().flat_map(|component| &component.grammar),
-    )?;
-    for phase in qt::Plan::PHASES {
+    if plans.iter().any(|component| component.plan.uses("moc")) {
+        project_steps.push(moc_predefines(opts));
+    }
+    for stage in Stage::ALL {
         run_generated(
             project,
             opts,
-            plans.iter().flat_map(|component| phase(&component.plan)),
+            project_steps
+                .iter()
+                .filter(|step| step.stage == stage)
+                .chain(
+                    plans
+                        .iter()
+                        .flat_map(|component| component.plan.stage(stage)),
+                ),
         )?;
     }
-    run_generated(
-        project,
-        opts,
-        plans.iter().flat_map(|component| &component.glib),
-    )
+    Ok(())
 }
 
 fn run_generated<'a>(
