@@ -492,9 +492,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             expected.insert(step.output.clone());
             expected.extend(step.additional_outputs.iter().cloned());
         }
-        if let Some((manifest, _)) = &c.plan.qml_manifest {
-            expected.insert(manifest.clone());
-        }
+        expected.extend(c.plan.generated_files.iter().map(|(path, _)| path.clone()));
     }
     for (name, lib) in &plan.libs {
         if lib.produces_library(opts) {

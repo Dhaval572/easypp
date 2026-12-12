@@ -106,6 +106,11 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
                 "cannot export {name:?}: CMake export does not support Qt D-Bus XML generation yet"
             ));
         }
+        if files.needs_translations() {
+            return Err(format!(
+                "cannot export {name:?}: CMake export does not support Qt translation generation yet"
+            ));
+        }
         for source in sources
             .iter()
             .chain(&files.moc)

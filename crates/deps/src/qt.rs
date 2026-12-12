@@ -34,6 +34,7 @@ pub const QML_MANIFEST: &str = "easypp_qml.qrc";
 pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 
 mod dbus;
+mod translations;
 
 /// The Qt inputs of one library or program.
 #[derive(Debug, Default, Clone)]
@@ -46,6 +47,7 @@ pub struct QtFiles {
     pub qml: Option<QmlResources>,
     pub kconfig: Vec<PathBuf>,
     dbus: Vec<dbus::Input>,
+    translations: Vec<translations::Input>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +141,7 @@ impl QtFiles {
             qml,
             kconfig: with_ext("kcfgc"),
             dbus: dbus::discover(base, files)?,
+            translations: translations::discover(base, files)?,
         })
     }
 
@@ -148,7 +151,8 @@ impl QtFiles {
             && self.qrc.is_empty()
             && self.qml.is_none()
             && self.kconfig.is_empty()
-            && self.dbus.is_empty())
+            && self.dbus.is_empty()
+            && self.translations.is_empty())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -157,6 +161,16 @@ impl QtFiles {
 
     pub fn needs_dbus(&self) -> bool {
         !self.dbus.is_empty()
+    }
+
+    pub fn needs_translations(&self) -> bool {
+        !self.translations.is_empty()
+    }
+
+    pub fn needs_lconvert(&self) -> bool {
+        self.translations
+            .iter()
+            .any(translations::Input::needs_conversion)
     }
 
     pub fn moc_headers(&self) -> impl Iterator<Item = &Path> {
@@ -191,6 +205,9 @@ impl QtFiles {
         }
         if self.needs_dbus() {
             parts.push(format!("qdbusxml2cpp: {} outputs", self.dbus.len()));
+        }
+        if self.needs_translations() {
+            parts.push(format!("lrelease: {} catalogs", self.translations.len()));
         }
         parts.join("; ")
     }
@@ -312,6 +329,8 @@ pub struct QtTools {
     pub qdbusxml2cpp: Option<PathBuf>,
     pub qmltyperegistrar: Option<PathBuf>,
     pub qmllint: Option<PathBuf>,
+    pub lconvert: Option<PathBuf>,
+    pub lrelease: Option<PathBuf>,
 }
 
 /// Only Qt 6 is supported.
@@ -433,6 +452,8 @@ pub fn find_tools<'a>(mut deps: impl Iterator<Item = &'a SysDep>) -> Option<QtTo
         qdbusxml2cpp: find("qdbusxml2cpp"),
         qmltyperegistrar: find("qmltyperegistrar"),
         qmllint: find("qmllint"),
+        lconvert: find("lconvert"),
+        lrelease: find("lrelease"),
     })
 }
 
@@ -447,18 +468,18 @@ pub struct Plan {
     pub sources: Vec<PathBuf>,
     /// Generated resource sources (qrc_*.cpp), linked directly into programs.
     pub resources: Vec<PathBuf>,
-    pub qml_manifest: Option<(PathBuf, String)>,
+    pub generated_files: Vec<(PathBuf, String)>,
     pub qml_registration: Option<Step>,
-    pub qml_resource: Option<Step>,
+    bundles: Vec<Step>,
 }
 
 impl Plan {
-    /// Headers before moc, then type registration before bundling QML resources.
+    /// Prepare headers and catalogs before building resources that use them.
     pub const PHASES: [fn(&Self) -> &[Step]; 4] = [
         |plan| &plan.ui,
         |plan| &plan.generate,
         |plan| plan.qml_registration.as_slice(),
-        |plan| plan.qml_resource.as_slice(),
+        |plan| &plan.bundles,
     ];
 }
 
@@ -608,15 +629,7 @@ pub fn plan(tools: &QtTools, files: &QtFiles, gen_dir: &Path, moc_flags: &[Strin
     if let Some(qml) = &files.qml {
         let manifest = gen_dir.join(QML_MANIFEST);
         let output = unique("qrc_easypp_qml".into(), ".cpp");
-        let name = format!(
-            "easypp_qml_{}",
-            gen_dir
-                .to_string_lossy()
-                .as_bytes()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        );
+        let name = format!("easypp_qml_{}", component_identifier(gen_dir));
         let mut contents = format!("<RCC><qresource prefix=\"{}\">\n", escape(&qml.prefix));
         let back_to_root = "../".repeat(gen_dir.components().count());
         let mut inputs = qml.files.clone();
@@ -666,11 +679,34 @@ pub fn plan(tools: &QtTools, files: &QtFiles, gen_dir: &Path, moc_flags: &[Strin
             );
         }
         contents.push_str("</qresource></RCC>\n");
-        plan.qml_manifest = Some((manifest.clone(), contents));
+        plan.generated_files.push((manifest.clone(), contents));
         plan.resources.push(output.clone());
-        plan.qml_resource = Some(rcc_step("rcc (QML)", name, &manifest, output, inputs));
+        plan.bundles
+            .push(rcc_step("rcc (QML)", name, &manifest, output, inputs));
+    }
+    if files.needs_translations() {
+        let bundle = translations::plan(tools, &files.translations, gen_dir, &mut plan);
+        let output = unique("qrc_easypp_translations".into(), ".cpp");
+        let name = format!("easypp_translations_{}", component_identifier(gen_dir));
+        plan.resources.push(output.clone());
+        plan.bundles.push(rcc_step(
+            "rcc (translations)",
+            name,
+            &bundle.manifest,
+            output,
+            bundle.catalogs,
+        ));
     }
     plan
+}
+
+fn component_identifier(gen_dir: &Path) -> String {
+    gen_dir
+        .to_string_lossy()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Resolve File= relative to the .kcfgc, as KConfig's build integration does.
@@ -764,6 +800,8 @@ mod tests {
             qdbusxml2cpp: None,
             qmltyperegistrar: None,
             qmllint: None,
+            lconvert: None,
+            lrelease: None,
         };
         let files = QtFiles {
             moc: vec![
@@ -777,6 +815,7 @@ mod tests {
             qml: None,
             kconfig: vec![],
             dbus: vec![],
+            translations: vec![],
         };
         let plan = plan(&tools, &files, Path::new("gen"), &["-DX".into()]);
         assert_eq!(plan.ui[0].output, PathBuf::from("gen/ui_window.h"));

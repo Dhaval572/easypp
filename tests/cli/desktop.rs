@@ -1,6 +1,101 @@
 use super::support::*;
 
 #[test]
+fn qt_translation_catalogs_work_in_static_and_shared_libraries() {
+    let Ok(bindir) = Command::new("pkg-config")
+        .args(["--variable=bindir", "Qt6Core"])
+        .output()
+    else {
+        return;
+    };
+    if !bindir.status.success() {
+        return;
+    }
+    let bindir = String::from_utf8_lossy(&bindir.stdout);
+    let bindir = Path::new(bindir.trim());
+    if !["lconvert", "lrelease"]
+        .into_iter()
+        .all(|tool| bindir.join(tool).is_file() || have(tool) || have(&format!("{tool}-qt6")))
+    {
+        return;
+    }
+    let p = Project::temporary("qt-translations");
+    p.write("src/libs/phrases/phrases.hpp", "int count();\n")
+        .write(
+            "src/libs/phrases/phrases.cpp",
+            "#include \"phrases.hpp\"\nint count() { return 1; }\n",
+        )
+        .write(
+            "src/bin/show.cpp",
+            r#"#include "phrases/phrases.hpp"
+#include <QtCore/QCoreApplication>
+#include <cstdio>
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    std::puts(qPrintable(QCoreApplication::translate("Phrases", "%n file(s)", nullptr, count())));
+}
+"#,
+        )
+        .write(
+            "src/libs/phrases/i18n/en/easypp_fixture.po",
+            r#"msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"X-Qt-Contexts: true\n"
+
+#, qt-format
+msgctxt "Phrases|"
+msgid "%n file(s)"
+msgid_plural "%n file(s)"
+msgstr[0] "one file"
+msgstr[1] "%n files"
+"#,
+        );
+
+    let french_catalog = |singular: &str| {
+        format!(
+            r#"<TS version="2.1" language="fr">
+<context><name>Phrases</name><message numerus="yes">
+<source>%n file(s)</source><translation><numerusform>{singular}</numerusform><numerusform>%n fichiers</numerusform></translation>
+</message></context></TS>"#
+        )
+    };
+    let french = "src/libs/phrases/i18n/fr/easypp_fixture.ts";
+    p.write(french, &french_catalog("un fichier"));
+    let run = |linkage: &str, language: &str| {
+        let out = Command::new(easypp())
+            .args(["run", "--release", "--linkage", linkage])
+            .current_dir(&p.dir)
+            .env("LANGUAGE", language)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let english = run("static", "en");
+    assert!(english.contains("Generating lconvert"), "{english}");
+    assert!(english.lines().any(|line| line == "one file"), "{english}");
+    let localized = run("shared", "fr_CA");
+    assert!(
+        localized.lines().any(|line| line == "un fichier"),
+        "{localized}"
+    );
+    let fresh = run("shared", "fr_CA");
+    assert!(!fresh.contains("Generating"), "{fresh}");
+    p.write(french, &french_catalog("un document"));
+    let changed = run("shared", "fr_CA");
+    assert!(changed.contains("Generating lrelease"), "{changed}");
+    assert!(!changed.contains("Generating lconvert"), "{changed}");
+    assert!(
+        changed.lines().any(|line| line == "un document"),
+        "{changed}"
+    );
+}
+
+#[test]
 fn a_kde_library_cannot_borrow_its_own_installed_headers() {
     if !have("g++") {
         return;

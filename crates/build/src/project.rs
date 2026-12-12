@@ -482,7 +482,7 @@ fn discover(
                 .chain(bins.iter().chain(&tests).flat_map(|t| t.system.iter()));
             Some(qt::find_tools(deps).ok_or_else(|| {
                 format!(
-                    "'{name}' needs Qt code generation (moc, uic or rcc), but no Qt \
+                    "'{name}' needs Qt code generation, but no Qt \
                      installation was found through its #includes and pkg-config"
                 )
             })?)
@@ -496,6 +496,15 @@ fn discover(
         return Err(
             "Qt D-Bus generation needs qdbusxml2cpp from the Qt 6 D-Bus development tools".into(),
         );
+    }
+    if let Some(tools) = &qt_tools {
+        if needs_qt.iter().any(|(_, files)| files.needs_translations()) && tools.lrelease.is_none()
+        {
+            return Err("Qt translations need lrelease from the Qt 6 Linguist tools".into());
+        }
+        if needs_qt.iter().any(|(_, files)| files.needs_lconvert()) && tools.lconvert.is_none() {
+            return Err("Qt .po catalogs need lconvert from the Qt 6 Linguist tools".into());
+        }
     }
     if needs_qt
         .iter()
@@ -575,6 +584,13 @@ fn framework_deps(files: &QtFiles, system: &System) -> Result<Vec<SysDep>, Strin
             system
                 .package("Qt6Qml")
                 .ok_or("QML resources need Qt 6 QML development files (Qt6Qml via pkg-config)")?,
+        );
+    }
+    if files.needs_translations() {
+        deps.push(
+            system.package("Qt6Core").ok_or(
+                "Qt translations need Qt 6 Core development files (Qt6Core via pkg-config)",
+            )?,
         );
     }
     Ok(deps)

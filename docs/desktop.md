@@ -37,6 +37,11 @@
     `easypp lint`. See the [named module example](../examples/qt-qml-module).
     If a QML app fails to start because Qt reports a missing import,
     `easypp run` names the module and explains how to make it available.
+  - **Translations** use `i18n/<locale>/<catalog>.ts` or `.po` within a library
+    or executable directory. The Qt 6 Linguist tools compile and embed the catalogs.
+    Qt loads an English catalog for plural forms and selects the preferred
+    available translation at application startup. `easypp export-cmake` cannot
+    export this generation step yet.
 
   Generated files go to `build/<profile>/gen/`, which is on the include path of
   the component and of everything that uses it. The tools are found through

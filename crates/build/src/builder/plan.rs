@@ -319,12 +319,9 @@ pub(super) fn run_codegen(
     plans: &[&Component],
     opts: &Options,
 ) -> Result<(), String> {
-    for (path, contents) in plans
-        .iter()
-        .filter_map(|plan| plan.plan.qml_manifest.as_ref())
-    {
+    for (path, contents) in plans.iter().flat_map(|plan| &plan.plan.generated_files) {
         generated::write_if_changed(path, contents)
-            .map_err(|e| format!("cannot write QML resource manifest {}: {e}", path.display()))?;
+            .map_err(|e| format!("cannot write Qt generated input {}: {e}", path.display()))?;
     }
     run_generated(
         project,
