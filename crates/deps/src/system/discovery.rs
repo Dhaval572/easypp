@@ -9,7 +9,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 14; // Prefer the extension package for Xlib extension headers.
+const RULES_VERSION: u32 = 15; // Match pkg-config package names with an API version suffix.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[

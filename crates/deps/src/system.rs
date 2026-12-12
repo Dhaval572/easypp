@@ -165,6 +165,7 @@ pub struct System {
     default_lib_dirs: HashSet<PathBuf>,
     by_name: HashMap<String, usize>,
     by_exact_name: HashMap<String, usize>,
+    versioned_packages: HashMap<String, (Vec<u32>, usize)>,
     conan_packages: Vec<usize>,
     resolved: RefCell<HashMap<String, Option<SysDep>>>,
     pkg_flags: RefCell<HashMap<String, Flags>>,
@@ -186,10 +187,19 @@ impl System {
     ) -> System {
         let mut by_name = HashMap::new();
         let mut by_exact_name = HashMap::new();
+        let mut versioned_packages = HashMap::new();
         for (i, package) in snapshot.packages.iter().enumerate() {
             if !crate::qt::is_unsupported_package(&package.name) {
                 by_name.entry(normalize(&package.name)).or_insert(i);
                 by_exact_name.entry(package.name.clone()).or_insert(i);
+                if let Some((base, version)) = package_api_version(&package.name) {
+                    let entry = versioned_packages
+                        .entry(base.to_ascii_lowercase())
+                        .or_insert_with(|| (version.clone(), i));
+                    if version > entry.0 {
+                        *entry = (version, i);
+                    }
+                }
             }
         }
         let conan_packages = crate::conan::metadata_files()
@@ -202,6 +212,7 @@ impl System {
             snapshot,
             by_name,
             by_exact_name,
+            versioned_packages,
             conan_packages,
             resolved: RefCell::new(resolved),
             pkg_flags: RefCell::new(pkg_flags),
@@ -570,6 +581,14 @@ impl System {
             candidates(include).into_iter().find_map(|c| {
                 self.package(&c)
                     .or_else(|| self.package(&format!("lib{c}")))
+                    .or_else(|| {
+                        let name = c.to_ascii_lowercase();
+                        let (_, index) = self
+                            .versioned_packages
+                            .get(&name)
+                            .or_else(|| self.versioned_packages.get(&format!("lib{name}")))?;
+                        Some(SysDep::Pkg(self.snapshot.packages[*index].name.clone()))
+                    })
             })
         })
     }
@@ -930,6 +949,17 @@ fn normalize(name: &str) -> String {
         .collect()
 }
 
+/// pkg-config packages can include an API version in their filename.
+fn package_api_version(name: &str) -> Option<(&str, Vec<u32>)> {
+    let (base, suffix) = name.rsplit_once('-')?;
+    let version = suffix
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<Vec<u32>, _>>()
+        .ok()?;
+    Some((base, version))
+}
+
 pub(crate) fn library_artifact_name(path: &str) -> Option<&str> {
     let file = Path::new(path).file_name()?.to_str()?;
     let stem = [".so", ".dll.a", ".a", ".dylib", ".lib", ".dll", ".tbd"]
@@ -1210,6 +1240,40 @@ mod tests {
         for (header, package) in cases {
             assert_eq!(system.resolve(header), Some(SysDep::Pkg(package.into())));
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn resolves_packages_with_versioned_pkg_config_filenames() {
+        let root =
+            std::env::temp_dir().join(format!("easypp-versioned-packages-{}", std::process::id()));
+        let header = "plist/plist.h";
+        fs::create_dir_all(root.join("plist")).unwrap();
+        fs::write(root.join(header), "").unwrap();
+        let snapshot = Snapshot {
+            include_dirs: vec![root.clone()],
+            builtin_dirs: vec![],
+            lib_dirs: vec![],
+            default_lib_dirs: vec![],
+            pc_dirs: vec![],
+            packages: ["libplist++-2.0", "libplist-1.10", "libplist-2.0"]
+                .into_iter()
+                .map(|name| Package {
+                    name: name.into(),
+                    include_dirs: vec![],
+                    cflags: vec![],
+                    libs: vec![],
+                    declared_libraries: vec![],
+                })
+                .collect(),
+            pkg_config: false,
+        };
+        let system = System::new(snapshot, HashMap::new(), HashMap::new());
+        assert_eq!(
+            system.resolve(header),
+            Some(SysDep::Pkg("libplist-2.0".into()))
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
