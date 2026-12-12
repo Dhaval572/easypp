@@ -857,11 +857,20 @@ fn compare_header_matches(
         .components()
         .count()
         .cmp(&left_dir.components().count())
-        .then_with(|| folder_version(right_dir).cmp(&folder_version(left_dir)))
+        .then_with(|| include_version(right, right_dir).cmp(&include_version(left, left_dir)))
         .then_with(|| gtk_variant(right_dir).cmp(&gtk_variant(left_dir)))
         .then(left.include_dirs.len().cmp(&right.include_dirs.len()))
         .then(left.name.len().cmp(&right.name.len()))
         .then(left.name.cmp(&right.name))
+}
+
+fn include_version(package: &Package, dir: &Path) -> Vec<u32> {
+    // Qt module names such as Qt3DCore contain digits unrelated to the
+    // installed Qt version. The modules share the selected Qt installation.
+    if package.name.starts_with("Qt6") {
+        return Vec::new();
+    }
+    folder_version(dir)
 }
 
 fn gtk_variant(dir: &Path) -> u32 {
@@ -1043,6 +1052,31 @@ mod tests {
             Vec::<u32>::new()
         );
         assert!(folder_version(Path::new("glibmm-2.68")) > folder_version(Path::new("glibmm-2.4")));
+    }
+
+    #[test]
+    fn qt_module_numbers_do_not_rank_as_versions() {
+        let package = |name: &str, dir: &str| Package {
+            name: name.into(),
+            include_dirs: vec![PathBuf::from(dir)],
+            cflags: vec![],
+            libs: vec![],
+            declared_libraries: vec![],
+        };
+        for (base, extension) in [("Core", "3DCore"), ("Gui", "3DInput")] {
+            let base = package(&format!("Qt6{base}"), &format!("/usr/include/qt6/Qt{base}"));
+            let extension = package(
+                &format!("Qt6{extension}"),
+                &format!("/usr/include/qt6/Qt{extension}"),
+            );
+            assert_eq!(
+                compare_header_matches(
+                    &(&base, &base.include_dirs[0]),
+                    &(&extension, &extension.include_dirs[0]),
+                ),
+                Ordering::Less
+            );
+        }
     }
 
     #[test]
