@@ -1,10 +1,10 @@
-use crate::codegen::{Context, Plan, Role, Stage, Step, Tool};
+use crate::codegen::{Plan, Role, Stage, Step, Tool};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
-pub(crate) struct Input {
+pub struct Input {
     source: PathBuf,
     locale: String,
     catalog: String,
@@ -13,6 +13,10 @@ pub(crate) struct Input {
 impl Input {
     pub(crate) fn needs_conversion(&self) -> bool {
         self.source.extension().is_some_and(|ext| ext == "po")
+    }
+
+    pub fn source(&self) -> &Path {
+        &self.source
     }
 }
 
@@ -66,54 +70,47 @@ pub(crate) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, Str
     Ok(inputs)
 }
 
-pub(super) struct Bundle {
-    pub manifest: PathBuf,
-    pub catalogs: Vec<PathBuf>,
-}
-
 /// Compile catalogs, and write the resource manifest that embeds them and the
 /// startup code that loads them.
-pub(super) fn plan(plan: &mut Plan, inputs: &[Input], ctx: &Context) -> Bundle {
-    let gen_dir = ctx.gen_dir;
+pub fn plan<'a>(
+    plan: &mut Plan,
+    inputs: &[Input],
+    output: &Path,
+    name: String,
+    tool_path: impl Fn(Tool) -> &'a Path,
+    source_path: impl Fn(&Path) -> PathBuf,
+) {
+    let gen_dir = output.parent().unwrap();
     let mut domains = BTreeSet::new();
     let mut catalogs = Vec::new();
     let mut contents = String::from("<RCC><qresource prefix=\"/i18n\">\n");
     for input in inputs {
+        let source = source_path(&input.source);
         let relative = format!("{}/{}.qm", input.locale, input.catalog);
         let qm = gen_dir.join("translations").join(&relative);
         let ts = if input.needs_conversion() {
             let ts = qm.with_extension("ts");
             plan.push(
-                Step::new(
-                    "lconvert",
-                    ctx.tools.path(Tool::LConvert),
-                    &input.source,
-                    &ts,
-                )
-                .arg("-i")
-                .arg(&input.source)
-                .arg("-o")
-                .arg(&ts)
-                .arg("-target-language")
-                .arg(&input.locale),
+                Step::new("lconvert", tool_path(Tool::LConvert), &source, &ts)
+                    .arg("-i")
+                    .arg(&source)
+                    .arg("-o")
+                    .arg(&ts)
+                    .arg("-target-language")
+                    .arg(&input.locale),
             );
             ts
         } else {
-            input.source.clone()
+            source.clone()
         };
         plan.push(
-            Step::new(
-                "lrelease",
-                ctx.tools.path(Tool::LRelease),
-                &input.source,
-                &qm,
-            )
-            .stage(Stage::Generate)
-            .dependencies([ts.clone()])
-            .args(["-silent", "-nounfinished", "-removeidentical"])
-            .arg(&ts)
-            .arg("-qm")
-            .arg(&qm),
+            Step::new("lrelease", tool_path(Tool::LRelease), &source, &qm)
+                .stage(Stage::Generate)
+                .dependencies([ts.clone()])
+                .args(["-silent", "-nounfinished", "-removeidentical"])
+                .arg(&ts)
+                .arg("-qm")
+                .arg(&qm),
         );
         let _ = writeln!(
             contents,
@@ -136,5 +133,15 @@ pub(super) fn plan(plan: &mut Plan, inputs: &[Input], ctx: &Context) -> Bundle {
     // Startup functions in static archives are otherwise discarded when they
     // do not supply a referenced symbol, just like rcc registration objects.
     plan.write(loader, source, Role::Resource);
-    Bundle { manifest, catalogs }
+    plan.push(
+        super::rcc_step(
+            tool_path(Tool::Rcc),
+            "rcc (translations)",
+            name,
+            &manifest,
+            output,
+            catalogs,
+        )
+        .stage(Stage::Bundle),
+    );
 }

@@ -51,7 +51,7 @@ Use `.lpp` or `.ll` for C++ Flex scanners and `.ypp` or `.yy` for C++
 Bison grammars. A C++ grammar named `parser.ypp` produces
 `parser.tab.cpp` and `parser.tab.hpp`. Each C++ parser has its own output
 directory for Bison's supporting headers. CMake export supports the C
-grammar layout.
+and C++ grammar layouts and regenerates missing Bison headers.
 
 ### Protocol Buffers and gRPC
 

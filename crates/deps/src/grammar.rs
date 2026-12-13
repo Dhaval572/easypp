@@ -71,8 +71,12 @@ impl Input {
     }
 
     pub fn private_output_dir(&self, directory: &Path) -> Option<PathBuf> {
-        (self.generator == Generator::Bison && self.cpp_skeleton)
+        self.tracks_auxiliary()
             .then(|| directory.join(format!("{}.bison", self.stem)))
+    }
+
+    pub fn tracks_auxiliary(&self) -> bool {
+        self.generator == Generator::Bison && self.cpp_skeleton
     }
 
     pub fn arguments(&self, source: &str, header: Option<&str>, input: &str) -> Vec<String> {

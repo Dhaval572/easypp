@@ -501,11 +501,11 @@ fn depfile_stale(path: &Path, output: &Path, tool: &str) -> bool {
         return true;
     };
     let stale = |input: &Path| mtime(input).is_none_or(|modified| modified > built);
-    if tool == codegen::Tool::Protoc.name() {
-        protobuf::depfile_paths(&contents).is_none_or(|mut inputs| inputs.any(stale))
-    } else {
-        easypp_core::depfile::paths(&contents)
+    match tool {
+        "protoc" => protobuf::depfile_paths(&contents).is_none_or(|mut inputs| inputs.any(stale)),
+        "qsb" => qt::shaders::depfile_paths(&contents).is_none_or(|mut inputs| inputs.any(stale)),
+        _ => easypp_core::depfile::paths(&contents)
             .iter()
-            .any(|input| stale(input))
+            .any(|input| stale(input)),
     }
 }

@@ -238,7 +238,7 @@ pub(crate) fn pkg_config(
     system: Option<&System>,
     dirs: &str,
     version: Option<&str>,
-    compiled: bool,
+    library: Option<&str>,
     sanitizer: &str,
 ) -> String {
     let name = &lib.name;
@@ -257,8 +257,8 @@ pub(crate) fn pkg_config(
     if subdir.is_empty() && !lib.codegen.protobuf.is_empty() {
         cflags.push(format!("-I${{includedir}}/{name}"));
     }
-    if compiled {
-        libs.extend(["-L${libdir}".to_string(), format!("-l{name}")]);
+    if let Some(library) = library {
+        libs.extend(["-L${libdir}".to_string(), library.to_owned()]);
         if !sanitizer.is_empty() {
             libs.push(sanitizer.to_string());
         }

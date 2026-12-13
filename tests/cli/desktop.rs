@@ -298,6 +298,136 @@ int main(int argc, char **argv)
         !diagnostics.contains("Cannot create children"),
         "{diagnostics}"
     );
+
+    if have("cmake") && have("ninja") {
+        p.write(
+            "src/bin/own/main.cpp",
+            r#"#include <QCoreApplication>
+#include <cstdio>
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    std::puts(qPrintable(QCoreApplication::translate("Phrases", "%n file(s)", nullptr, 1)));
+}
+"#,
+        )
+        .write(
+            "src/bin/own/i18n/fr/own.ts",
+            &catalog("fr", "une pièce", "%n pièces"),
+        );
+        let configure = |dir| {
+            run_cmake(
+                &p,
+                &[
+                    "-S",
+                    ".",
+                    "-B",
+                    dir,
+                    "-G",
+                    "Ninja",
+                    "-DCMAKE_BUILD_TYPE=Release",
+                ],
+            )
+        };
+        let build = |dir| run_cmake(&p, &["--build", dir, "-j2"]);
+        let run = |dir, name, args: &[&str], language| {
+            let out = Command::new(p.dir.join(dir).join(name))
+                .args(args)
+                .current_dir(&p.dir)
+                .env("LANGUAGE", language)
+                .env("QT_FORCE_STDERR_LOGGING", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+            text(&out)
+        };
+
+        p.ok(&["export-cmake"]);
+        configure("cmake-static");
+        build("cmake-static");
+        for (locale, expected) in [
+            ("en", "one file"),
+            ("en-Latn-US", "one US file"),
+            ("fr_CA", "un document"),
+        ] {
+            assert_eq!(run("cmake-static", "show", &[], locale).trim(), expected);
+        }
+        assert_eq!(run("cmake-static", "own", &[], "fr").trim(), "une pièce");
+        assert!(build("cmake-static").contains("no work to do"));
+        p.write(french, &catalog("fr", "un dossier", "%n dossiers"));
+        let changed = build("cmake-static");
+        assert!(changed.contains("/fr/easypp_fixture.qm"), "{changed}");
+        assert!(!changed.contains("/en/easypp_fixture.ts"), "{changed}");
+        assert_eq!(
+            run("cmake-static", "show", &[], "fr_CA").trim(),
+            "un dossier"
+        );
+
+        // The shared library still needs to load when the consumer only uses an inline API.
+        p.write(
+            "src/libs/phrases/phrases.hpp",
+            "inline int count() { return 1; }\n",
+        );
+        p.remove("src/libs/phrases/phrases.cpp");
+        p.write(french, &catalog("fr", "un document", "%n documents"));
+        p.ok(&["export-cmake", "--force", "--linkage", "shared"]);
+        configure("cmake-shared");
+        build("cmake-shared");
+        assert_eq!(
+            run("cmake-shared", "show", &[], "fr_CA").trim(),
+            "un document"
+        );
+        let library = p.dir.join("cmake-shared/libphrases.so");
+        let diagnostics = run(
+            "cmake-shared",
+            "late",
+            &[library.to_str().unwrap()],
+            "fr_CA",
+        );
+        assert!(
+            !diagnostics.contains("Cannot create children"),
+            "{diagnostics}"
+        );
+
+        let prefix = p.dir.join("prefix");
+        run_cmake(
+            &p,
+            &[
+                "--install",
+                "cmake-shared",
+                "--prefix",
+                prefix.to_str().unwrap(),
+            ],
+        );
+        let consumer = Project::temporary("installed-qt-translations");
+        consumer.write(
+            "main.cpp",
+            &fs::read_to_string(p.dir.join("src/bin/show.cpp")).unwrap(),
+        );
+        consumer.write(
+            "CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.25)\nproject(consumer LANGUAGES CXX)\nfind_package(p CONFIG REQUIRED)\nadd_executable(consumer main.cpp)\ntarget_link_libraries(consumer PRIVATE p::phrases)\n",
+        );
+        run_cmake(
+            &consumer,
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build",
+                "-G",
+                "Ninja",
+                &format!("-DCMAKE_PREFIX_PATH={}", prefix.display()),
+            ],
+        );
+        run_cmake(&consumer, &["--build", "build"]);
+        let output = Command::new(consumer.dir.join("build/consumer"))
+            .env("LANGUAGE", "fr_CA")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        assert_eq!(text(&output).trim(), "un document");
+    }
 }
 
 #[test]
@@ -595,7 +725,9 @@ fn run_cmake(project: &Project, args: &[&str]) -> String {
 #[ignore = "requires Qt 6 Wayland and Wayland development tools"]
 fn qt_wayland_generates_and_reuses_client_bindings() {
     let project = Project::temporary("qt-wayland");
+    let protocols = Project::temporary("wayland protocol package");
     let installed = "share/example-wayland-protocols/nested/easypp-example.xml";
+    let dependency = "share/example-wayland-protocols/nested/example-objects.xml";
     let local = "src/bin/wayland/protocols/easypp-example.xml";
     let xml = r#"<protocol name="easypp_example">
     <interface name="easypp_ping" version="1">
@@ -603,27 +735,23 @@ fn qt_wayland_generates_and_reuses_client_bindings() {
         <request name="attach"><arg name="object" type="object" interface="easypp_parent"/></request>
     </interface>
 </protocol>"#;
-    project
-        .write(
-            "share/example-wayland-protocols/nested/example-objects.xml",
-            r#"<protocol name="example_objects"><interface name="easypp_parent" version="1">
+    let objects = r#"<protocol name="example_objects"><interface name="easypp_parent" version="1">
                 <request name="destroy" type="destructor"/>
-            </interface></protocol>"#,
-        )
-        .write(installed, xml)
-        .write(
-            "src/bin/wayland/main.cpp",
-            r#"#include <qwayland-easypp-example.h>
+            </interface></protocol>"#;
+    protocols.write(dependency, objects).write(installed, xml);
+    project.write(
+        "src/bin/wayland/main.cpp",
+        r#"#include <qwayland-easypp-example.h>
 #include <cstring>
 int main() {
     return std::strcmp(QtWayland::easypp_ping::interface()->name, "easypp_ping");
 }
 "#,
-        );
-    let run = || {
+    );
+    let easypp = |args: &[&str]| {
         let out = Command::new(easypp())
-            .args(["run", "--release", "-j4"])
-            .env("XDG_DATA_DIRS", project.dir.join("share"))
+            .args(args)
+            .env("XDG_DATA_DIRS", protocols.dir.join("share"))
             .current_dir(&project.dir)
             .output()
             .unwrap();
@@ -631,11 +759,62 @@ int main() {
         assert!(out.status.success(), "{log}");
         log
     };
+    let run = || easypp(&["run", "--release", "-j4"]);
 
     let first = run();
     assert_eq!(first.matches("Generating wayland-scanner").count(), 4);
     assert_eq!(first.matches("Generating qtwaylandscanner").count(), 2);
     assert!(!run().contains("Generating"));
+
+    if have("cmake") && have("ninja") {
+        easypp(&["export-cmake"]);
+        let relocated = Project::temporary("relocated wayland protocols");
+        relocated.write(dependency, objects).write(installed, xml);
+        let out = Command::new("cmake")
+            .args([
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ])
+            .current_dir(&project.dir)
+            .env("CC", "clang")
+            .env("CXX", "clang++")
+            .env("XDG_DATA_DIRS", relocated.dir.join("share"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let build = || run_cmake(&project, &["--build", "build-cmake", "-j4"]);
+        build();
+        let out = Command::new(project.dir.join("build-cmake/wayland"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(!build().contains("Generating"));
+        relocated.write(
+            dependency,
+            &objects.replace("version=\"1\"", "version=\"2\""),
+        );
+        let changed = build();
+        assert!(changed.contains("Generating easypp-qt-wayland/wayland/wayland-protocols/wayland-example-objects-protocol.c"), "{changed}");
+        assert!(
+            !changed.contains("Generating easypp-qt-wayland/wayland/qwayland-"),
+            "{changed}"
+        );
+        let generated =
+            "build-cmake/src/bin/wayland/easypp-qt-wayland/wayland/qwayland-easypp-example.h";
+        project.remove(generated);
+        let recovered = build();
+        assert!(
+            recovered.contains("Generating easypp-qt-wayland/wayland/qwayland-easypp-example.h"),
+            "{recovered}"
+        );
+        assert!(project.exists(generated));
+    }
+
     project.write(local, &xml.replace("version=\"1\"", "version=\"2\""));
     let changed = run();
     assert_eq!(changed.matches("Generating").count(), 4);
@@ -749,7 +928,11 @@ fn qt_qml_named_library_registers_cpp_types_under_both_linkages() {
     project
         .write(
             "src/libs/counter/qml/qmldir",
-            "module Easypp.Library\nexport 2.0\ntypeinfo easypp.qmltypes\n",
+            "module Easypp.Library\nexport 2.0\ntypeinfo easypp.qmltypes\nCounterView 2.0 CounterView.qml\n",
+        )
+        .write(
+            "src/libs/counter/qml/CounterView.qml",
+            "import QtQml\nQtObject { property int value: 8 }\n",
         )
         .write(
             "src/libs/counter/counter.h",
@@ -782,8 +965,13 @@ int main(int argc, char **argv) {
     QQmlComponent component(&engine);
     component.setData("import Easypp.Library 2.0\nCounter {}", QUrl());
     std::unique_ptr<QObject> object(component.create());
+    QQmlComponent view(&engine);
+    view.setData("import Easypp.Library 2.0\nCounterView {}", QUrl());
+    std::unique_ptr<QObject> qmlObject(view.create());
     return !object || object->property("value").toInt() != 7
-        || !QFile::exists(":/qt/qml/Easypp/Library/qmldir");
+        || !qmlObject || qmlObject->property("value").toInt() != 8
+        || !QFile::exists(":/qt/qml/Easypp/Library/qmldir")
+        || !QFile::exists(":/qt/qml/Easypp/Library/easypp.qmltypes");
 }
 "#,
         );
@@ -791,6 +979,87 @@ int main(int argc, char **argv) {
         let run = || project.ok(&["run", "--release", "--linkage", linkage, "-j4"]);
         assert!(run().contains("Generating qmltyperegistrar"));
         assert!(!run().contains("Generating"));
+
+        if have("cmake") && have("ninja") {
+            project.ok(&["export-cmake", "--force", "--linkage", linkage]);
+            let build = format!("cmake-{linkage}");
+            run_cmake(
+                &project,
+                &[
+                    "-S",
+                    ".",
+                    "-B",
+                    &build,
+                    "-G",
+                    "Ninja",
+                    "-DCMAKE_BUILD_TYPE=Release",
+                ],
+            );
+            run_cmake(&project, &["--build", &build, "-j4"]);
+            let output = Command::new(project.dir.join(&build).join("check"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", text(&output));
+            assert!(run_cmake(&project, &["--build", &build]).contains("no work to do"));
+
+            let prefix = project.dir.join(format!("prefix-{linkage}"));
+            run_cmake(
+                &project,
+                &["--install", &build, "--prefix", prefix.to_str().unwrap()],
+            );
+            let consumer = Project::temporary("installed-qml-library");
+            consumer.write(
+                "main.cpp",
+                &fs::read_to_string(project.dir.join("src/bin/check.cpp")).unwrap(),
+            );
+            consumer.write(
+                "CMakeLists.txt",
+                "cmake_minimum_required(VERSION 3.25)\nproject(consumer LANGUAGES CXX)\nfind_package(p CONFIG REQUIRED)\nadd_executable(consumer main.cpp)\ntarget_link_libraries(consumer PRIVATE p::counter)\n",
+            );
+            run_cmake(
+                &consumer,
+                &[
+                    "-S",
+                    ".",
+                    "-B",
+                    "build",
+                    "-G",
+                    "Ninja",
+                    &format!("-DCMAKE_PREFIX_PATH={}", prefix.display()),
+                ],
+            );
+            run_cmake(&consumer, &["--build", "build", "-j2"]);
+            let output = Command::new(consumer.dir.join("build/consumer"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", text(&output));
+
+            let pkg_path = std::env::var_os("PKG_CONFIG_PATH");
+            let pkg_path = std::env::join_paths(
+                std::iter::once(prefix.join("lib/pkgconfig"))
+                    .chain(pkg_path.iter().flat_map(std::env::split_paths)),
+            )
+            .unwrap();
+            let flags = Command::new("pkg-config")
+                .args(["--cflags", "--libs", "counter"])
+                .env("PKG_CONFIG_PATH", pkg_path)
+                .output()
+                .unwrap();
+            assert!(flags.status.success(), "{}", text(&flags));
+            let flags = String::from_utf8(flags.stdout).unwrap();
+            let output = Command::new("clang++")
+                .args(["-std=c++23", "main.cpp", "-o", "consumer-pc"])
+                .args(flags.split_whitespace())
+                .arg(format!("-Wl,-rpath,{}", prefix.join("lib").display()))
+                .current_dir(&consumer.dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", text(&output));
+            let output = Command::new(consumer.dir.join("consumer-pc"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", text(&output));
+        }
     }
 }
 
@@ -841,12 +1110,42 @@ struct ModelForeign {
     let types = fs::read_to_string(typeinfo).unwrap();
     assert!(types.contains("name: \"modelSize\""));
     assert!(!types.contains("name: \"modelCount\""));
+
+    if have("cmake") && have("ninja") {
+        project.ok(&["export-cmake", "--linkage", "shared"]);
+        run_cmake(
+            &project,
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ],
+        );
+        let build = || run_cmake(&project, &["--build", "build-cmake", "-j4"]);
+        build();
+        let typeinfo = project
+            .dir
+            .join("build-cmake/src/libs/adapter/easypp-qml/adapter/easypp.qmltypes");
+        let types = fs::read_to_string(&typeinfo).unwrap();
+        assert!(types.contains("Easypp.Foreign/Model 1.0"), "{types}");
+        assert!(types.contains("name: \"modelSize\""), "{types}");
+        assert!(types.contains("name: \"QSortFilterProxyModel\""), "{types}");
+        project.write(provider, header);
+        assert!(build().contains("Automatic QML type registration"));
+        let types = fs::read_to_string(&typeinfo).unwrap();
+        assert!(types.contains("name: \"modelCount\""), "{types}");
+        assert!(!types.contains("name: \"modelSize\""), "{types}");
+    }
 }
 
 #[test]
 #[ignore = "requires Qt 6 Shader Tools"]
 fn qt_shaders_rebuild_when_an_include_changes() {
-    let project = Project::temporary("qt-shader");
+    let project = Project::temporary("qt shaders");
     let include = "src/bin/check/shaders/colors.glsl";
     project
         .write(
@@ -886,6 +1185,52 @@ void main() { color = tint(); }
     assert!(output.contains("Generating qsb"));
     assert!(output.contains("Generating rcc (shaders)"));
     assert!(!run().contains("Generating"));
+
+    if have("cmake") && have("ninja") {
+        project.ok(&["export-cmake"]);
+        run_cmake(
+            &project,
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ],
+        );
+        let build = || run_cmake(&project, &["--build", "build-cmake", "-j2"]);
+        let run = || {
+            let output = Command::new(project.dir.join("build-cmake/check"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", text(&output));
+        };
+        let pack = project.dir.join(
+            "build-cmake/src/bin/check/easypp-qt-shaders/check/Release/0/shaders/effects/sample.frag.qsb",
+        );
+        build();
+        run();
+        assert!(build().contains("no work to do"));
+        let original = fs::read(&pack).unwrap();
+
+        let added = "src/bin/check/shaders/new color.glsl";
+        project
+            .write(include, "#include \"new color.glsl\"\n")
+            .write(added, "vec4 tint() { return vec4(0, 0, 1, 1); }\n");
+        let output = build();
+        assert!(output.contains("sample.frag.qsb"), "{output}");
+        let updated = fs::read(&pack).unwrap();
+        assert_ne!(original, updated);
+
+        project.write(added, "vec4 tint() { return vec4(1, 0, 0, 1); }\n");
+        let output = build();
+        assert!(output.contains("sample.frag.qsb"), "{output}");
+        assert_ne!(updated, fs::read(&pack).unwrap());
+        run();
+        assert!(build().contains("no work to do"));
+    }
 }
 
 #[test]

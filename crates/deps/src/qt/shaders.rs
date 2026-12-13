@@ -11,9 +11,42 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
-pub(crate) struct Input {
+pub struct Input {
     source: PathBuf,
     relative: PathBuf,
+}
+
+impl Input {
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
+    fn pack_path(&self, gen_dir: &Path) -> PathBuf {
+        gen_dir.join("shaders").join(&self.relative)
+    }
+
+    pub fn bake(&self, tool: &Path, source: &Path, gen_dir: &Path, flags: &[&str]) -> Step {
+        let output = self.pack_path(gen_dir);
+        let depfile = output.with_added_extension("d");
+        let extension = self.source.extension().and_then(|ext| ext.to_str());
+        let glsl = if extension == Some("comp") {
+            "310es,430"
+        } else {
+            "100es,120,150"
+        };
+        let mut step = Step::new(Tool::Qsb.name(), tool, source, &output)
+            .args(["--glsl", glsl, "--hlsl", "50", "--msl", "12"]);
+        if extension == Some("vert") {
+            step = step.arg("-b");
+        }
+        step.args(flags)
+            .arg("--depfile")
+            .arg(&depfile)
+            .arg("-o")
+            .arg(&output)
+            .arg(source)
+            .writes_depfile(depfile)
+    }
 }
 
 pub(crate) fn discover(base: &Path, files: &[PathBuf]) -> Vec<Input> {
@@ -36,46 +69,61 @@ pub(crate) fn discover(base: &Path, files: &[PathBuf]) -> Vec<Input> {
         .collect()
 }
 
+/// qsb writes one literal path per continuation line, including spaces in paths.
+pub fn depfile_paths(contents: &str) -> Option<impl Iterator<Item = &Path>> {
+    let (_, prerequisites) = contents.split_once(": \\\n  ")?;
+    Some(prerequisites.split(" \\\n  ").map(Path::new))
+}
+
 pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], module: Option<&QmlModule>, ctx: &Context) {
     if inputs.is_empty() {
         return;
     }
+    let flags: &[_] = if !ctx.release {
+        &["-g"]
+    } else if process::in_path("spirv-opt") {
+        &["-O"]
+    } else {
+        &[]
+    };
+    for input in inputs {
+        plan.push(
+            input
+                .bake(
+                    ctx.tools.path(Tool::Qsb),
+                    input.source(),
+                    ctx.gen_dir,
+                    flags,
+                )
+                .dependencies(shader_dependencies(input.source())),
+        );
+    }
+    let id = super::component_identifier(ctx.gen_dir);
+    bundle(
+        plan,
+        inputs,
+        module,
+        ctx.tools.path(Tool::Rcc),
+        &ctx.gen_dir.join("qrc_easypp_shaders.cpp"),
+        format!("easypp_shaders_{id}"),
+    );
+}
+
+pub fn bundle(
+    plan: &mut Plan,
+    inputs: &[Input],
+    module: Option<&QmlModule>,
+    rcc: &Path,
+    output: &Path,
+    name: String,
+) {
+    let gen_dir = output.parent().unwrap();
     let prefix = module.map_or_else(
         || "/shaders".to_owned(),
         |module| format!("/qt/qml/{}/shaders", module.uri.replace('.', "/")),
     );
     let mut contents = format!("<RCC><qresource prefix=\"{}\">\n", escape(&prefix));
-    let mut packs = Vec::new();
-    let optimize = ctx.release && process::in_path("spirv-opt");
-    let output_root = ctx.gen_dir.join("shaders");
     for input in inputs {
-        let output = output_root.join(&input.relative);
-        let depfile = output.with_added_extension("d");
-        let extension = input.source.extension().and_then(|ext| ext.to_str());
-        let glsl = if extension == Some("comp") {
-            "310es,430"
-        } else {
-            "100es,120,150"
-        };
-        let mut step = Step::new("qsb", ctx.tools.path(Tool::Qsb), &input.source, &output)
-            .dependencies(shader_dependencies(&input.source))
-            .args(["--glsl", glsl, "--hlsl", "50", "--msl", "12"]);
-        if extension == Some("vert") {
-            step = step.arg("-b");
-        }
-        if optimize {
-            step = step.arg("-O");
-        } else if !ctx.release {
-            step = step.arg("-g");
-        }
-        plan.push(
-            step.arg("--depfile")
-                .arg(&depfile)
-                .arg("-o")
-                .arg(&output)
-                .arg(&input.source)
-                .writes_depfile(depfile),
-        );
         let relative = input.relative.to_string_lossy();
         let _ = writeln!(
             contents,
@@ -83,23 +131,15 @@ pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], module: Option<&QmlModule>
             escape(relative.as_ref()),
             escape(relative.as_ref()),
         );
-        packs.push(output);
     }
     contents.push_str("</qresource></RCC>\n");
-    let manifest = ctx.gen_dir.join("easypp_shaders.qrc");
+    let manifest = gen_dir.join("easypp_shaders.qrc");
     plan.write(manifest.clone(), contents, Role::Other);
-    let id = super::component_identifier(ctx.gen_dir);
-    plan.push(
-        rcc_step(
-            ctx,
-            "rcc (shaders)",
-            format!("easypp_shaders_{id}"),
-            &manifest,
-            &ctx.gen_dir.join("qrc_easypp_shaders.cpp"),
-            packs,
-        )
-        .stage(Stage::Bundle),
-    );
+    let packs = inputs
+        .iter()
+        .map(|input| input.pack_path(gen_dir))
+        .collect();
+    plan.push(rcc_step(rcc, "rcc (shaders)", name, &manifest, output, packs).stage(Stage::Bundle));
 }
 
 fn shader_dependencies(source: &Path) -> Vec<PathBuf> {

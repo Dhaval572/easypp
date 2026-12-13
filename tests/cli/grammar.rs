@@ -62,7 +62,7 @@ fn cpp_flex_and_bison_restore_a_missing_location_header() {
     if !have("flex") || !have("bison") {
         return;
     }
-    let p = Project::temporary("cpp-grammar");
+    let p = Project::temporary("cpp grammar");
     p.write(
         "src/bin/parse/scanner.lpp",
         r#"%option noyywrap
@@ -100,8 +100,24 @@ void yy::parser::error(const location_type&, const std::string&) {}
 "#,
     )
     .write(
+        "src/bin/parse/other.ypp",
+        r#"%require "3.2"
+%define api.namespace {other}
+%locations
+%define api.location.file "other_location.hh"
+%code {
+static int yylex(other::parser::semantic_type*, other::parser::location_type*) { return 0; }
+}
+%%
+input: %empty ;
+%%
+void other::parser::error(const location_type&, const std::string&) {}
+"#,
+    )
+    .write(
         "src/bin/parse/main.cpp",
-        r#"#include <parser.tab.hpp>
+        r#"#include <other.tab.hpp>
+#include <parser.tab.hpp>
 #include <FlexLexer.h>
 #include <sstream>
 
@@ -109,7 +125,7 @@ int main() {
     std::istringstream input("42");
     yyFlexLexer scanner(&input);
     int result = 0;
-    return yy::parser(scanner, result).parse() || result != 42;
+    return yy::parser(scanner, result).parse() || result != 42 || other::parser{}.parse();
 }
 "#,
     );
@@ -123,6 +139,56 @@ int main() {
     assert!(regenerated.contains("bison src/bin/parse/parser.ypp"));
     assert!(!regenerated.contains("Generating flex"));
     assert!(p.exists(location));
+
+    if have("cmake") && have("ninja") {
+        p.ok(&["export-cmake"]);
+        let other_path = "src/bin/parse/other.ypp";
+        let grammar = fs::read_to_string(p.dir.join(other_path)).unwrap();
+        for (dir, generator) in [("build-ninja", "Ninja"), ("build-make", "Unix Makefiles")] {
+            if generator == "Unix Makefiles" && !have("make") {
+                continue;
+            }
+            configure_cmake(&p, dir, generator);
+            let build = || cmake(&p, &["--build", dir, "--target", "parse", "-j4"]);
+            assert!(build().contains("Generating Bison parser"));
+            run_binary(&p, dir, "parse");
+            let unchanged = build();
+            assert!(
+                !unchanged.contains("Generating Bison parser"),
+                "{unchanged}"
+            );
+            assert!(!unchanged.contains("Building CXX object"), "{unchanged}");
+
+            let generated = format!("{dir}/src/bin/parse/easypp-grammar/parse");
+            let first = format!("{generated}/parser.bison/location.hh");
+            let second = format!("{generated}/other.bison/other_location.hh");
+            assert!(p.exists(&first));
+            assert!(p.exists(&second));
+            p.remove(&second);
+            let regenerated = build();
+            let generated_parsers: Vec<_> = regenerated
+                .lines()
+                .filter(|line| line.contains("Generating Bison parser from"))
+                .collect();
+            assert_eq!(generated_parsers.len(), 1, "{regenerated}");
+            assert!(
+                generated_parsers[0].ends_with("/other.ypp"),
+                "{regenerated}"
+            );
+            assert!(p.exists(&second));
+            run_binary(&p, dir, "parse");
+
+            p.write(
+                other_path,
+                &grammar.replace("other_location.hh", "new_location.hh"),
+            );
+            assert!(build().contains("Generating Bison parser from"));
+            assert!(!p.exists(&second));
+            assert!(p.exists(&format!("{generated}/other.bison/new_location.hh")));
+            run_binary(&p, dir, "parse");
+            p.write(other_path, &grammar);
+        }
+    }
 }
 
 #[test]
@@ -180,4 +246,52 @@ int main() {
     p.remove(header);
     assert!(run().contains("Generating flex"));
     assert!(p.exists(header));
+
+    if have("cmake") && have("ninja") {
+        p.ok(&["export-cmake"]);
+        configure_cmake(&p, "build-cmake", "Ninja");
+        let build = || cmake(&p, &["--build", "build-cmake"]);
+        build();
+        run_binary(&p, "build-cmake", "check");
+        let header = "build-cmake/src/bin/check/easypp-grammar/check/scanner.lex.hpp";
+        p.remove(header);
+        assert!(build().contains("Generating easypp-grammar/check/scanner.lex.cpp"));
+        assert!(p.exists(header));
+    }
+}
+
+fn configure_cmake(p: &Project, dir: &str, generator: &str) {
+    cmake(
+        p,
+        &[
+            "-S",
+            ".",
+            "-B",
+            dir,
+            "-G",
+            generator,
+            "-DCMAKE_BUILD_TYPE=Release",
+        ],
+    );
+}
+
+fn cmake(p: &Project, args: &[&str]) -> String {
+    let output = Command::new("cmake")
+        .args(args)
+        .current_dir(&p.dir)
+        .env("CC", "clang")
+        .env("CXX", "clang++")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "cmake {args:?}:\n{}",
+        text(&output)
+    );
+    text(&output)
+}
+
+fn run_binary(p: &Project, dir: &str, name: &str) {
+    let output = Command::new(p.dir.join(dir).join(name)).output().unwrap();
+    assert!(output.status.success(), "{}", text(&output));
 }

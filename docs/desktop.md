@@ -30,8 +30,8 @@
     component or install it through a Wayland protocol package. Easypp also
     searches the Wayland protocol directories under `XDG_DATA_DIRS`.
     `wayland-scanner` and `qtwaylandscanner` generate and compile the C
-    bindings and Qt wrappers. `easypp export-cmake` cannot export this
-    generation step yet.
+    bindings and Qt wrappers. CMake exports run both generators and locate
+    installed protocol XML using pkg-config and `XDG_DATA_DIRS` at configure time.
   - **QML**: a C++ executable directory containing `.qml` files gets an
     automatic resource bundle. For example, `src/bin/app/qml/Main.qml` is
     available at `qrc:/qml/Main.qml` to `QQmlApplicationEngine`. The bundle
@@ -47,8 +47,11 @@
     available to programs that link it. `QML_FOREIGN` can expose types from a
     sibling library when the module includes that library's headers. Easypp
     passes the library's moc metadata and any installed metadata from linked
-    Qt modules to the type registrar. For executable modules, `easypp lint`
-    runs `qmllint` and `easypp export-cmake` can export the build.
+    Qt modules to the type registrar. `easypp export-cmake` supports named
+    modules in executables and libraries, including QML files and type metadata.
+    Programs can link an installed CMake library target to load its module.
+    On Linux, the exported pkg-config metadata also retains module registration.
+    For executable modules, `easypp lint` runs `qmllint`.
     See the [named module example](../examples/qt-qml-module).
     If a QML app fails to start because Qt reports a missing import,
     `easypp run` names the module and explains how to make it available.
@@ -57,13 +60,14 @@
     shader packs and rebuilds them when an included shader file changes. For
     example, `shaders/effects/tint.frag` is available at
     `qrc:/shaders/effects/tint.frag.qsb`. Named QML modules get their shader
-    packs under `qrc:/qt/qml/<module path>/shaders/`. CMake export does not
-    support shader compilation yet.
+    packs under `qrc:/qt/qml/<module path>/shaders/`. CMake exports compile
+    the same shader packs and track both direct and nested includes.
   - **Translations** use `i18n/<locale>/<catalog>.ts` or `.po` within a library
     or executable directory. The Qt 6 Linguist tools compile and embed the catalogs.
     Qt loads an English catalog for plural forms and selects the preferred
-    available translation at application startup. `easypp export-cmake` cannot
-    export this generation step yet.
+    available translation at application startup. CMake exports use the same
+    catalogs and loader. Shared libraries carry their translations, and programs
+    built from the export embed translations from the static libraries they use.
 
   Generated files go to `build/<profile>/gen/`, which is on the include path of
   the component and of everything that uses it. The tools are found through

@@ -36,9 +36,9 @@ pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 pub const QML_METATYPES: &str = "easypp_metatypes.json";
 
 pub mod dbus;
-pub(crate) mod shaders;
-pub(crate) mod translations;
-pub(crate) mod wayland;
+pub mod shaders;
+pub mod translations;
+pub mod wayland;
 
 /// Find the SDK's metatype directory relative to the Qt installation's registrar.
 pub fn sdk_metatypes_directory(registrar: &Path) -> Option<PathBuf> {
@@ -441,14 +441,14 @@ pub(crate) fn moc_step(ctx: &Context, input: &Path, output: PathBuf) -> Step {
 }
 
 fn rcc_step(
-    ctx: &Context,
+    tool: &Path,
     label: &'static str,
     name: String,
     input: &Path,
     output: &Path,
     dependencies: Vec<PathBuf>,
 ) -> Step {
-    Step::new(label, ctx.tools.path(Tool::Rcc), input, output)
+    Step::new(label, tool, input, output)
         .stage(Stage::Generate)
         .role(Role::Resource)
         .dependencies(std::iter::once(input.to_path_buf()).chain(dependencies))
@@ -559,7 +559,7 @@ pub(crate) fn plan(
             identifier
         };
         plan.push(rcc_step(
-            ctx,
+            ctx.tools.path(Tool::Rcc),
             "rcc",
             name,
             qrc,
@@ -633,28 +633,32 @@ pub(crate) fn plan(
         contents.push_str("</qresource></RCC>\n");
         plan.write(manifest.clone(), contents, Role::Other);
         plan.push(
-            rcc_step(ctx, "rcc (QML)", name, &manifest, &output, inputs).stage(Stage::Bundle),
-        );
-    }
-    if !translations.is_empty() {
-        let bundle = translations::plan(plan, translations, ctx);
-        let output = unique("qrc_easypp_translations".into(), ".cpp");
-        let name = format!("easypp_translations_{}", component_identifier(gen_dir));
-        plan.push(
             rcc_step(
-                ctx,
-                "rcc (translations)",
+                ctx.tools.path(Tool::Rcc),
+                "rcc (QML)",
                 name,
-                &bundle.manifest,
+                &manifest,
                 &output,
-                bundle.catalogs,
+                inputs,
             )
             .stage(Stage::Bundle),
         );
     }
+    if !translations.is_empty() {
+        let output = unique("qrc_easypp_translations".into(), ".cpp");
+        let name = format!("easypp_translations_{}", component_identifier(gen_dir));
+        translations::plan(
+            plan,
+            translations,
+            &output,
+            name,
+            |tool| ctx.tools.path(tool),
+            Path::to_path_buf,
+        );
+    }
 }
 
-fn component_identifier(gen_dir: &Path) -> String {
+pub fn component_identifier(gen_dir: &Path) -> String {
     gen_dir
         .to_string_lossy()
         .as_bytes()

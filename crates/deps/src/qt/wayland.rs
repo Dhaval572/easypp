@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 #[derive(Clone, Debug)]
-pub(crate) struct Input {
+pub struct Input {
     name: String,
     xml: PathBuf,
     qt_bindings: bool,
@@ -265,14 +265,25 @@ fn installed_protocols() -> BTreeMap<String, PathBuf> {
 }
 
 pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], ctx: &Context) {
-    let gen_dir = ctx.gen_dir;
-    for Input {
-        name,
-        xml,
-        qt_bindings,
-    } in inputs
-    {
-        let scanner = ctx.tools.path(Tool::WaylandScanner);
+    for input in inputs {
+        input.plan(plan, ctx.gen_dir, input.xml(), |tool| ctx.tools.path(tool));
+    }
+}
+
+impl Input {
+    pub fn xml(&self) -> &Path {
+        &self.xml
+    }
+
+    pub fn plan<'a>(
+        &self,
+        plan: &mut Plan,
+        gen_dir: &Path,
+        xml: &Path,
+        tool_path: impl Fn(Tool) -> &'a Path,
+    ) {
+        let name = &self.name;
+        let scanner = tool_path(Tool::WaylandScanner);
         let header = gen_dir.join(format!("wayland-{name}-client-protocol.h"));
         let code = gen_dir
             .join("wayland-protocols")
@@ -289,8 +300,8 @@ pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], ctx: &Context) {
                     .arg(&output),
             );
         }
-        if !qt_bindings {
-            continue;
+        if !self.qt_bindings {
+            return;
         }
         for (mode, extension, role) in [
             ("client-header", "h", Role::Other),
@@ -300,7 +311,7 @@ pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], ctx: &Context) {
             plan.push(
                 Step::new(
                     "qtwaylandscanner",
-                    ctx.tools.path(Tool::QtWaylandScanner),
+                    tool_path(Tool::QtWaylandScanner),
                     xml,
                     output,
                 )

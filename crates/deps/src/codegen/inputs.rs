@@ -15,9 +15,9 @@ pub struct Inputs {
     /// KConfig `.kcfgc` files, each with a valid schema.
     pub kconfig: Vec<PathBuf>,
     pub dbus: Vec<dbus::Input>,
-    translations: Vec<translations::Input>,
-    wayland: Vec<wayland::Input>,
-    shaders: Vec<shaders::Input>,
+    pub translations: Vec<translations::Input>,
+    pub wayland: Vec<wayland::Input>,
+    pub shaders: Vec<shaders::Input>,
     pub gresource: Vec<PathBuf>,
     pub gdbus: Vec<glib::DbusInput>,
     pub grammar: Vec<grammar::Input>,

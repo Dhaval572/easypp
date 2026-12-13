@@ -344,13 +344,14 @@ fn library_metadata(
         } else {
             ""
         };
+        let link = format!("-l{name}");
         let pc = package::pkg_config(
             project,
             lib,
             system.as_ref(),
             "prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\nincludedir=${prefix}/include",
             version,
-            artifact.is_some(),
+            artifact.is_some().then_some(link.as_str()),
             sanitizer,
         );
         metadata.insert(Path::new("lib/pkgconfig").join(format!("{name}.pc")), pc);
