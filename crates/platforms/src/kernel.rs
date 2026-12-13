@@ -1,4 +1,5 @@
 //! Generates Kbuild inputs for out-of-tree Linux kernel modules.
+use crate::kernel::SOURCE_DIR;
 use easypp_build::{builder, project};
 use easypp_core::{cross, generated, options::Options, source::mask_comments_and_literals, ui};
 use std::fmt::Write;
@@ -8,8 +9,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-
-pub const SOURCE_DIR: &str = "src/kernel-module";
 
 fn is_entry(text: &str) -> bool {
     let text = mask_comments_and_literals(text);
