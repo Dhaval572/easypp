@@ -116,6 +116,15 @@ fn select(variable: &str, clang: &str, gcc: &str) -> Result<Compiler, String> {
     Ok(Compiler { program, args })
 }
 
+/// Whether the selected driver for `lang` is zig, which links only its own
+/// UBSan and TSan runtimes.
+pub fn is_zig(lang: Lang) -> bool {
+    std::path::Path::new(host(lang).program())
+        .file_stem()
+        .unwrap_or_default()
+        == "zig"
+}
+
 pub fn host(lang: Lang) -> &'static Compiler {
     match lang {
         Lang::C => C.as_ref().unwrap_or(&CLANG),

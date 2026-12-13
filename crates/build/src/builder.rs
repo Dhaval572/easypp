@@ -44,6 +44,23 @@ const SANITIZE: [&str; 3] = [
     "-fno-omit-frame-pointer",
 ];
 
+/// zig bundles only UBSan and TSan; its ASan hooks are stubs that link but
+/// never report, so asking for them would hide memory errors instead of
+/// failing the build.
+const ZIG_SANITIZE: [&str; 3] = [
+    "-fsanitize=undefined",
+    "-fno-sanitize-recover=undefined",
+    "-fno-omit-frame-pointer",
+];
+
+fn sanitize_flags(lang: Lang) -> &'static [&'static str] {
+    if toolchain::is_zig(lang) {
+        ZIG_SANITIZE.as_slice()
+    } else {
+        SANITIZE.as_slice()
+    }
+}
+
 /// Compiled into every debug executable. GUI and system libraries keep some
 /// memory until exit on purpose; reporting that as the student's leak would
 /// teach them to ignore the sanitizer.
@@ -316,7 +333,8 @@ fn build_targets(
             ]);
         }
         if opts.sanitizers() {
-            cmd.extend(SANITIZE.map(String::from));
+            let lang = if any_cpp { Lang::Cpp } else { Lang::C };
+            cmd.extend(sanitize_flags(lang).iter().map(|flag| String::from(*flag)));
         }
         cmd.extend(["-o".into(), path_str(&exe)]);
 
@@ -427,7 +445,7 @@ fn link_shared_library(
     }
     cmd.extend(lib.link_flags.iter().cloned());
     if opts.sanitizers() {
-        cmd.extend(SANITIZE.map(String::from));
+        cmd.extend(sanitize_flags(lang).iter().map(|flag| String::from(*flag)));
     }
     cmd.extend(["-o".into(), path_str(&output)]);
     let inputs: Vec<_> = objects.into_iter().chain(dependencies).collect();
