@@ -267,6 +267,7 @@ pub(super) struct CompileClass {
     grammar: bool,
     generated_c: bool,
     wayland: bool,
+    generated_binding: bool,
 }
 
 impl CompileClass {
@@ -286,6 +287,14 @@ impl CompileClass {
             third_party: src.starts_with("src/thirdparty"),
             grammar,
             generated_c: generated && lang == Lang::C,
+            generated_binding: generated
+                && [
+                    easypp_deps::soap::OUTPUT_DIR,
+                    easypp_deps::protobuf::OUTPUT_DIR,
+                    easypp_deps::glib::DBUS_OUTPUT_DIR,
+                ]
+                .iter()
+                .any(|dir| src.starts_with(generated_dir.join(dir))),
             wayland: generated
                 && src
                     .parent()
@@ -369,7 +378,7 @@ fn source_class_flags(
     if opts.shared {
         cmd.push("-fPIC".into());
     }
-    if third_party {
+    if third_party || class.generated_binding {
         cmd.push("-w".into());
     } else if lang == Lang::Cuda {
         // nvcc's generated host source uses GNU line markers.

@@ -14,7 +14,7 @@ use easypp_core::{
 };
 use easypp_deps::{
     codegen::{self, Stage, Step as CodegenStep},
-    qt,
+    protobuf, qt,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -139,7 +139,7 @@ fn component(
     moc_flags.extend(cflags.iter().cloned());
     // moc gets explicit compiler flags but has no compiler default include paths.
     let mut moc_flags = qt::moc_flags(&moc_flags);
-    if !inputs.qt.moc.is_empty() || inputs.uses_dbus() || !inputs.kconfig.is_empty() {
+    if inputs.uses_moc() {
         moc_flags.extend(
             project
                 .compiler_include_dirs
@@ -477,7 +477,7 @@ fn run_generated<'a>(
             !outputs_up_to_date(&s.output, &s.additional_outputs, &s.cmd, &s.inputs)
                 || s.depfile
                     .as_ref()
-                    .is_some_and(|path| depfile_stale(path, &s.output))
+                    .is_some_and(|path| depfile_stale(path, &s.output, s.tool))
                 || (s.track_auxiliary
                     && auxiliary_outputs(&s.output)
                         .is_none_or(|paths| paths.iter().any(|path| !path.is_file())))
@@ -496,11 +496,16 @@ fn run_generated<'a>(
     run_jobs(jobs, opts, Some(project))
 }
 
-fn depfile_stale(path: &Path, output: &Path) -> bool {
+fn depfile_stale(path: &Path, output: &Path, tool: &str) -> bool {
     let (Some(built), Ok(contents)) = (mtime(output), fs::read_to_string(path)) else {
         return true;
     };
-    easypp_core::depfile::paths(&contents)
-        .iter()
-        .any(|input| mtime(input).is_none_or(|modified| modified > built))
+    let stale = |input: &Path| mtime(input).is_none_or(|modified| modified > built);
+    if tool == codegen::Tool::Protoc.name() {
+        protobuf::depfile_paths(&contents).is_none_or(|mut inputs| inputs.any(stale))
+    } else {
+        easypp_core::depfile::paths(&contents)
+            .iter()
+            .any(|input| stale(input))
+    }
 }

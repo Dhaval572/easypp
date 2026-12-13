@@ -158,9 +158,11 @@ pub(crate) fn cmake_dependencies<'a>(
     let mut packages = BTreeSet::new();
     let mut qt = BTreeSet::new();
     let mut pc = BTreeSet::new();
+    let mut kdsoap = false;
     let deps: BTreeSet<_> = libraries.into_iter().flat_map(|lib| &lib.system).collect();
     for dep in deps {
         match dep {
+            SysDep::Pkg(name) if name.starts_with("KDSoap::") => kdsoap = true,
             SysDep::Pkg(name) if kde::is_native(name) => packages.extend(kde::package_name(name)),
             SysDep::Pkg(name) => {
                 if let Some(component) = qt_component(name) {
@@ -187,6 +189,13 @@ pub(crate) fn cmake_dependencies<'a>(
     }
     for package in packages {
         let _ = writeln!(w, "find_dependency({package})");
+    }
+    if kdsoap {
+        let _ = writeln!(
+            w,
+            "find_dependency({})",
+            easypp_deps::soap::KD_CMAKE_PACKAGE
+        );
     }
     if !pc.is_empty() {
         let _ = writeln!(w, "find_dependency(PkgConfig)");
@@ -245,6 +254,9 @@ pub(crate) fn pkg_config(
         format!("${{includedir}}/{subdir}")
     };
     let mut cflags = vec![format!("-I{include}")];
+    if subdir.is_empty() && !lib.codegen.protobuf.is_empty() {
+        cflags.push(format!("-I${{includedir}}/{name}"));
+    }
     if compiled {
         libs.extend(["-L${libdir}".to_string(), format!("-l{name}")]);
         if !sanitizer.is_empty() {

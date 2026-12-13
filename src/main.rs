@@ -5,7 +5,6 @@ mod export;
 mod install;
 mod invocation_env;
 mod package;
-mod project_config;
 mod report;
 mod scaffold;
 mod testrun;
@@ -206,7 +205,6 @@ fn run_action(
         });
     }
     let root = layout::find_root(&invoked_from)?;
-    let configuration = project_config::read(&root)?;
     let selected_build = matches!(
         action,
         Actions::Build { libs: true, .. }
@@ -492,7 +490,7 @@ fn run_action(
                 &opts,
                 destination.as_ref().unwrap(),
                 overwrite,
-                configuration.version.as_deref(),
+                project.version.as_deref(),
             )?;
             Ok(ExitCode::SUCCESS)
         }
@@ -504,12 +502,7 @@ fn run_action(
                     project::GENERATOR_SCRIPT
                 ));
             }
-            let count = export::write(
-                &project,
-                force,
-                opts.shared,
-                configuration.version.as_deref(),
-            )?;
+            let count = export::write(&project, force, opts.shared, project.version.as_deref())?;
             ui::status(
                 "Wrote",
                 &format!(

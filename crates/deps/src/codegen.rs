@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 /// steps of the stages before it.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Stage {
+    /// Intermediate inputs for source generators.
+    Input,
     /// Headers and translation units that later generators read or include,
     /// and generators nothing else depends on.
     Prepare,
@@ -32,7 +34,8 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Input,
         Self::Prepare,
         Self::Generate,
         Self::Collect,
@@ -71,6 +74,8 @@ pub struct Step {
     /// Files whose change makes the output stale.
     pub inputs: Vec<PathBuf>,
     pub additional_outputs: Vec<PathBuf>,
+    /// Additional outputs compiled into the component.
+    pub additional_sources: Vec<PathBuf>,
     /// Make-style list of inputs discovered by the generator itself.
     pub depfile: Option<PathBuf>,
 }
@@ -101,6 +106,7 @@ impl Step {
             stdout: false,
             track_auxiliary: false,
             additional_outputs: Vec::new(),
+            additional_sources: Vec::new(),
             depfile: None,
         }
     }
@@ -145,6 +151,12 @@ impl Step {
     /// Another file the command writes beside its primary output.
     pub fn also_writes(mut self, path: impl Into<PathBuf>) -> Self {
         self.additional_outputs.push(path.into());
+        self
+    }
+
+    pub fn also_compiles(mut self, path: PathBuf) -> Self {
+        self.additional_outputs.push(path.clone());
+        self.additional_sources.push(path);
         self
     }
 
@@ -217,7 +229,11 @@ impl Plan {
 
     /// Generated sources compiled into the component itself.
     pub fn sources(&self) -> impl Iterator<Item = &Path> {
-        self.outputs(Role::Source)
+        self.outputs(Role::Source).chain(
+            self.steps
+                .iter()
+                .flat_map(|step| step.additional_sources.iter().map(PathBuf::as_path)),
+        )
     }
 
     /// Generated resource and registration sources, linked directly into programs.

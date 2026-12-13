@@ -20,7 +20,7 @@ use self::plan::{Component, moc_predefines_path, run_codegen, target_key};
 pub(crate) use self::plan::{executable_key, gen_dir, lib_key};
 
 use crate::hints;
-use crate::project::{Project, Target};
+use crate::project::{Library, Project, Target};
 use easypp_core::{
     generated, layout::ExecutableSelection, options::Options, process, source::Lang, toolchain, ui,
 };
@@ -981,4 +981,15 @@ impl Freshness {
 
 pub fn generated_share(opts: &Options) -> PathBuf {
     opts.dir().join("gen/share")
+}
+
+/// Public binding headers produced by the library's built-in generators.
+pub fn generated_binding_headers<'a>(
+    opts: &Options,
+    lib: &'a Library,
+) -> impl Iterator<Item = (PathBuf, PathBuf)> + 'a {
+    let dir = plan::gen_dir(opts, &plan::lib_key(&lib.name));
+    lib.codegen
+        .install_headers()
+        .map(move |(output, relative)| (relative.clone(), dir.join(output).join(relative)))
 }

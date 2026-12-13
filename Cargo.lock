@@ -589,7 +589,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "toml",
  "windows-sys 0.61.2",
 ]
 
@@ -612,8 +611,10 @@ name = "easypp-core"
 version = "0.1.0"
 dependencies = [
  "rustix 1.1.6",
+ "serde",
  "shlex 1.3.0",
  "tempfile",
+ "toml",
 ]
 
 [[package]]

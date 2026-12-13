@@ -25,6 +25,7 @@ use easypp_core::{
         sorted_entries, walk,
     },
     options::Options,
+    project_config::{self, SoapBinding},
     source::{Lang, executable_name, thirdparty_files},
     ui,
 };
@@ -84,7 +85,11 @@ impl Library {
 
     /// Header-only libraries produce no archive.
     pub fn has_objects(&self) -> bool {
-        !self.sources.is_empty() || !self.codegen.grammar.is_empty()
+        !self.sources.is_empty()
+            || !self.codegen.grammar.is_empty()
+            || !self.codegen.gdbus.is_empty()
+            || !self.codegen.protobuf.is_empty()
+            || !self.codegen.soap.is_empty()
     }
 }
 
@@ -118,6 +123,7 @@ pub struct Target {
 pub struct Project {
     pub cuda: Option<crate::cuda::Toolkit>,
     pub root: PathBuf,
+    pub version: Option<String>,
     pub libs: BTreeMap<String, Library>,
     /// Library names with dependencies before dependents (build order).
     pub lib_order: Vec<String>,
@@ -201,13 +207,29 @@ pub fn load_for_watch(
     opts: &Options,
     inputs: &mut BTreeSet<PathBuf>,
 ) -> Result<Project, String> {
-    load_project(root, opts, ExecutableSelection::ALL, || {
+    let project = load_project(root, opts, ExecutableSelection::ALL, || {
         generator_hook::generate(root, opts, &ExecutableSelection::ALL, |generated| {
             inputs.clear();
             inputs.insert(PathBuf::from(GENERATOR_SCRIPT));
             inputs.extend(generated.inputs().cloned());
         })
-    })
+    })?;
+    let generators = project
+        .libs
+        .values()
+        .map(|lib| &lib.codegen)
+        .chain(project.targets().map(|target| &target.codegen));
+    inputs.extend(
+        generators
+            .flat_map(|codegen| &codegen.soap)
+            .flat_map(|binding| {
+                std::iter::once(binding.path())
+                    .chain(binding.imports().iter().map(PathBuf::as_path))
+            })
+            .filter(|path| !path.starts_with("src"))
+            .map(Path::to_path_buf),
+    );
+    Ok(project)
 }
 
 fn load_project(
@@ -321,6 +343,7 @@ fn discover(
     generated: Generated,
 ) -> Result<Project, String> {
     // Libraries.
+    let configuration = project_config::read(root)?;
     let mut libs = BTreeMap::new();
     let mut inventory = HashMap::new();
     for entry in sorted_entries(Path::new(LIBS_DIR)) {
@@ -518,6 +541,7 @@ fn discover(
             scan.moc,
             &mut scan.external,
             &system,
+            &configuration.soap,
         )?;
         let header_libraries = header_libraries(&system, scan.external, &name, &libs)?;
         let lib = libs.get_mut(&name).unwrap();
@@ -566,6 +590,7 @@ fn discover(
         includes: &includes,
         check_header,
         generated: &generated,
+        soap: &configuration.soap,
     };
     let (mut bins, mut tests) = discover_targets(&ctx, programs)?;
 
@@ -668,6 +693,7 @@ fn discover(
     Ok(Project {
         cuda,
         root: root.to_path_buf(),
+        version: configuration.version,
         libs,
         lib_order,
         bins,
@@ -691,6 +717,7 @@ struct Context<'a> {
     includes: &'a IncludeProbe<'a>,
     check_header: Option<HeaderCheck<'a>>,
     generated: &'a Generated,
+    soap: &'a [SoapBinding],
 }
 
 struct TargetLayout {
@@ -829,8 +856,14 @@ fn discover_targets(
         dependencies.extend(ctx.modules.libraries(&sources, None)?);
         let libs = link_order(&dependencies, ctx.libs, ctx.lib_order);
         // A single-file target owns only itself.
-        let codegen =
-            codegen::Inputs::discover(&entry, &files, scan.moc, &mut scan.external, ctx.system)?;
+        let codegen = codegen::Inputs::discover(
+            &entry,
+            &files,
+            scan.moc,
+            &mut scan.external,
+            ctx.system,
+            ctx.soap,
+        )?;
 
         let mut system: Vec<SysDep> = Vec::new();
         let header_libraries = header_libraries(ctx.system, scan.external, &name, ctx.libs)?;

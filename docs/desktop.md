@@ -84,3 +84,8 @@
   Changes to listed files regenerate the C source, which links directly into
   executables so registration runs at startup. The [VTE example](../examples/vte/) contains the
   upstream GTK 4 demo.
+- **GDBus**: name a D-Bus introspection file `weather.gdbus.xml` and put it in
+  the program or library that owns the interface. Include `weather.gdbus.h`
+  from C or C++. Easypp runs `gdbus-codegen`, compiles the generated C source,
+  and links `gio-2.0`. Native builds and CMake exports both support generation.
+  Library installations include the generated header.

@@ -117,7 +117,7 @@ pub fn run(
         }
     }
     let packages = package::libraries(project);
-    library_headers(project, &packages, &mut files)?;
+    library_headers(project, opts, &packages, &mut files)?;
     let metadata = library_metadata(project, opts, &packages, &mut files, version)?;
     let data = Path::new("data");
     if fs::symlink_metadata(data).is_ok_and(|metadata| !metadata.is_dir()) {
@@ -258,6 +258,7 @@ fn canonical_project(root: &Path) -> Result<PathBuf, String> {
 
 fn library_headers(
     project: &Project,
+    opts: &Options,
     packages: &BTreeSet<&str>,
     files: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<(), String> {
@@ -265,6 +266,20 @@ fn library_headers(
         let library = &project.libs[name];
         for (relative, path) in package::headers(project, library)? {
             files.insert(Path::new("include").join(relative), path);
+        }
+        let include = Path::new("include").join(if library.third_party {
+            package::include_subdir(library)
+        } else {
+            name.into()
+        });
+        for (relative, header) in builder::generated_binding_headers(opts, library) {
+            let destination = include.join(relative);
+            if files.insert(destination.clone(), header).is_some() {
+                return Err(format!(
+                    "multiple headers would install to {}",
+                    destination.display()
+                ));
+            }
         }
         for (relative, path) in project.generated_files(&library.dir) {
             if package::is_header(path) {
@@ -416,6 +431,11 @@ fn installed_target(
                 .sources
                 .iter()
                 .any(|source| Lang::of(source) == Some(Lang::Cpp))
+                || lib
+                    .codegen
+                    .protobuf
+                    .iter()
+                    .any(easypp_deps::protobuf::Input::is_cpp)
             {
                 "CXX"
             } else {
@@ -433,6 +453,13 @@ fn installed_target(
             out,
             "target_include_directories({target} INTERFACE \"${{_easypp_prefix}}/include/{subdir}\")"
         );
+        if !lib.third_party && !lib.codegen.protobuf.is_empty() {
+            let _ = writeln!(
+                out,
+                "target_include_directories({target} INTERFACE \"${{_easypp_prefix}}/include/{}\")",
+                lib.name
+            );
+        }
     }
     let dirs: Vec<_> = package::library_link_dirs(lib)
         .map(|p| export::quoted(&p.to_string_lossy()))

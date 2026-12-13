@@ -24,6 +24,13 @@ pub enum Tool {
     Bison,
     Msgfmt,
     GlibCompileResources,
+    GdbusCodegen,
+    Protoc,
+    ProtocGenC,
+    GrpcCppPlugin,
+    KdWsdl2Cpp,
+    Wsdl2h,
+    SoapCpp2,
 }
 
 /// Where a tool is installed.
@@ -57,6 +64,13 @@ impl Tool {
             Self::Bison => "bison",
             Self::Msgfmt => "msgfmt",
             Self::GlibCompileResources => "glib-compile-resources",
+            Self::GdbusCodegen => "gdbus-codegen",
+            Self::Protoc => "protoc",
+            Self::ProtocGenC => "protoc-gen-c",
+            Self::GrpcCppPlugin => "grpc_cpp_plugin",
+            Self::KdWsdl2Cpp => "kdwsdl2cpp",
+            Self::Wsdl2h => "wsdl2h",
+            Self::SoapCpp2 => "soapcpp2",
         }
     }
 
@@ -77,7 +91,14 @@ impl Tool {
             | Self::Flex
             | Self::Bison
             | Self::Msgfmt
-            | Self::GlibCompileResources => Lookup::Path,
+            | Self::GlibCompileResources
+            | Self::GdbusCodegen
+            | Self::Protoc
+            | Self::ProtocGenC
+            | Self::GrpcCppPlugin
+            | Self::KdWsdl2Cpp
+            | Self::Wsdl2h
+            | Self::SoapCpp2 => Lookup::Path,
         }
     }
 
@@ -97,7 +118,12 @@ impl Tool {
             Self::Flex => "install flex and make sure it is on PATH",
             Self::Bison => "install bison and make sure it is on PATH",
             Self::Msgfmt => "install the gettext tools",
-            Self::GlibCompileResources => "install the GLib development tools",
+            Self::GlibCompileResources | Self::GdbusCodegen => "install the GLib development tools",
+            Self::Protoc => "install the Protocol Buffers compiler",
+            Self::ProtocGenC => "install the protobuf-c compiler plugin",
+            Self::GrpcCppPlugin => "install the gRPC C++ compiler plugin",
+            Self::KdWsdl2Cpp => "install the Qt 6 KD SOAP development tools",
+            Self::Wsdl2h | Self::SoapCpp2 => "install the gSOAP development tools",
         }
     }
 }
@@ -188,6 +214,22 @@ impl Tools {
 
 fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
     let name = tool.name();
+    if tool == Tool::KdWsdl2Cpp {
+        return ["kdwsdl2cpp-qt6", name]
+            .into_iter()
+            .find_map(process::executable_in_path);
+    }
+    if matches!(
+        tool,
+        Tool::Wsdl2h
+            | Tool::SoapCpp2
+            | Tool::Protoc
+            | Tool::ProtocGenC
+            | Tool::GrpcCppPlugin
+            | Tool::GdbusCodegen
+    ) {
+        return process::executable_in_path(name);
+    }
     match tool.lookup() {
         // Commands keep the bare name so they do not change with PATH order.
         Lookup::Path => process::in_path(name).then(|| PathBuf::from(name)),

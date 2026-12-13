@@ -247,6 +247,12 @@ impl System {
             .map(|&i| SysDep::Pkg(self.snapshot.packages[i].name.clone()))
     }
 
+    pub(crate) fn exact_package(&self, name: &str) -> Option<SysDep> {
+        self.by_exact_name
+            .get(name)
+            .map(|&i| SysDep::Pkg(self.snapshot.packages[i].name.clone()))
+    }
+
     /// The system library behind an `#include`, if any.
     pub fn resolve(&self, include: &str) -> Option<SysDep> {
         if let Some(hit) = self.resolved.borrow().get(include) {

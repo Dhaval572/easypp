@@ -53,6 +53,62 @@ Bison grammars. A C++ grammar named `parser.ypp` produces
 directory for Bison's supporting headers. CMake export supports the C
 grammar layout.
 
+### Protocol Buffers and gRPC
+
+Put `.proto` files in the folder for the program or library that owns them.
+Paths in `import` statements and generated `#include` directives are relative
+to that folder. If all of the component's schemas are under `proto/`, use that
+subfolder as the root. For example, `proto/api/forecast.proto` then generates
+`api/forecast.pb.h` and can import `shared/reading.proto` from the same root.
+
+- Include `api/forecast.pb.h` for C++. Install `protoc` and the `protobuf`
+  development package.
+- Include `api/forecast.pb-c.h` for C. Install `protoc`, the `protoc-gen-c`
+  plugin, and the `libprotobuf-c` development package.
+- Include `api/forecast.grpc.pb.h` to generate C++ client and server stubs
+  alongside the message classes. Install `grpc_cpp_plugin` and the `grpc++`
+  development package in addition to Protobuf.
+
+You can keep schemas for checked-in bindings in the component. Easypp starts
+generation when a matching include still needs a header. Changes to imported
+schemas trigger regeneration. Libraries can expose bindings through a regular
+public header. Native builds and CMake exports both support generation and
+install the generated headers and runtime dependency metadata.
+
+### SOAP bindings
+
+Put a local WSDL and its schemas in the folder for the program or library
+that uses the binding. Easypp looks for generated headers requested by that
+component:
+
+- `#include "wsdl_weather.h"` selects KD SOAP and matches `weather.wsdl`.
+  Install KD SOAP for Qt 6. Easypp runs `kdwsdl2cpp` and Qt moc.
+- `#include "soapH.h"`, `"soapStub.h"`, or a header such as
+  `"soapWeatherBindingProxy.h"` selects gSOAP when there is one matching
+  WSDL. Install the gSOAP development tools and runtime. A C-only component
+  gets the C client API. C++ components can also request generated proxy
+  classes. Include the generated `.nsmap` for the WSDL binding if your
+  application needs its namespace table.
+
+Use an explicit mapping in `easypp.conf` when the header has a custom name
+or the component contains several WSDLs. Paths are relative to the project root.
+
+```toml
+[[soap]]
+wsdl = "src/libs/weather/weather.wsdl"
+backend = "kdsoap"
+header = "weather.h"
+```
+
+Set `backend = "gsoap"` for a gSOAP client. A custom gSOAP header forwards to
+`soapH.h`. Add `component = "src/bin/weather.cpp"` for a single-file target,
+or name the target's folder when its WSDL lives elsewhere. Each component
+can select its own backend. gSOAP supports one client binding per component.
+It uses the standard gSOAP C or C++ runtime.
+
+Changes to imported local schemas trigger regeneration. Native builds and
+CMake exports generate the bindings in their build directories.
+
 ### Project-specific generators
 
 Put a Python script at `easypp/generate.py` when the project needs a custom

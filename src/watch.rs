@@ -11,7 +11,7 @@
 //! needs no platform-specific API and is cheap for projects this size.
 
 use easypp_build::{builder, project};
-use easypp_core::{layout::walk_all, options::Options, ui};
+use easypp_core::{layout::walk_all, options::Options, project_config, ui};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -30,9 +30,13 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
     let mut inputs = BTreeSet::from([PathBuf::from(project::GENERATOR_SCRIPT)]);
     loop {
         let mut now = listing(Path::new("src"));
-        for path in &inputs {
+        for path in inputs
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([Path::new(project_config::FILE)])
+        {
             if let Ok(meta) = path.metadata() {
-                now.push((path.clone(), meta.modified().ok(), meta.len()));
+                now.push((path.to_path_buf(), meta.modified().ok(), meta.len()));
             }
         }
         if last.as_ref() != Some(&now) {

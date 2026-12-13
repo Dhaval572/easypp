@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<definitions name="Weather" targetNamespace="urn:weather" xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:tns="urn:weather" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/">
+  <types><xsd:schema targetNamespace="urn:weather" elementFormDefault="qualified">
+    <xsd:include schemaLocation="weather.xsd"/>
+  </xsd:schema></types>
+  <message name="TemperatureInput"><part name="parameters" element="tns:Temperature"/></message>
+  <message name="TemperatureOutput"><part name="parameters" element="tns:TemperatureResponse"/></message>
+  <portType name="WeatherPortType"><operation name="getTemperature"><input message="tns:TemperatureInput"/><output message="tns:TemperatureOutput"/></operation></portType>
+  <binding name="WeatherBinding" type="tns:WeatherPortType">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="getTemperature"><soap:operation soapAction="urn:weather:getTemperature"/><input><soap:body use="literal"/></input><output><soap:body use="literal"/></output></operation>
+  </binding>
+  <service name="WeatherService"><port name="WeatherPort" binding="tns:WeatherBinding"><soap:address location="http://localhost:9000/weather"/></port></service>
+</definitions>

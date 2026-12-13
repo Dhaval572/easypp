@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn is_native(name: &str) -> bool {
-    name.starts_with("KF6::") || name.starts_with("KDEGames6")
+    name.starts_with("KF6::") || name.starts_with("KDEGames6") || name.starts_with("KDSoap::")
 }
 
 #[derive(Default, Debug)]
@@ -72,7 +72,9 @@ pub fn packages(lib_dirs: &[PathBuf], packages: &mut Vec<Package>) -> Vec<PathBu
         };
         for dir in dirs.flatten().map(|e| e.path()) {
             let name = dir.file_name().unwrap_or_default().to_string_lossy();
-            if !(name.starts_with("KF6") || name.starts_with("KDEGames6")) {
+            let soap =
+                name.eq_ignore_ascii_case("KDSoap") || name.eq_ignore_ascii_case("KDSoap-qt6");
+            if !(soap || name.starts_with("KF6") || name.starts_with("KDEGames6")) {
                 continue;
             }
             tracked.push(dir.clone());
@@ -99,11 +101,19 @@ pub fn packages(lib_dirs: &[PathBuf], packages: &mut Vec<Package>) -> Vec<PathBu
                 prefix = parent;
             }
             let prefix = prefix.parent().unwrap_or(Path::new("/usr"));
+            let mut discovered = BTreeMap::new();
             for file in files {
                 tracked.push(file.clone());
                 if let Ok(text) = fs::read_to_string(file) {
-                    properties(&text, prefix, &mut targets);
+                    properties(&text, prefix, &mut discovered);
                 }
+            }
+            if !soap
+                || discovered
+                    .values()
+                    .any(|target| target.links.iter().any(|link| link.starts_with("Qt6::")))
+            {
+                targets.extend(discovered);
             }
         }
     }

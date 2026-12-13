@@ -3,7 +3,8 @@
 use super::{Need, Plan, Tool, Tools};
 use crate::qt::{self, QtFiles, dbus, shaders, translations, wayland};
 use crate::system::{SysDep, System};
-use crate::{glib, grammar, kde};
+use crate::{glib, grammar, kde, protobuf, soap};
+use easypp_core::project_config::SoapBinding;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -18,7 +19,10 @@ pub struct Inputs {
     wayland: Vec<wayland::Input>,
     shaders: Vec<shaders::Input>,
     pub gresource: Vec<PathBuf>,
+    pub gdbus: Vec<glib::DbusInput>,
     pub grammar: Vec<grammar::Input>,
+    pub protobuf: Vec<protobuf::Input>,
+    pub soap: Vec<soap::Input>,
 }
 
 /// What a component's generators need to plan their commands.
@@ -43,6 +47,7 @@ impl Inputs {
         moc: Vec<PathBuf>,
         unresolved: &mut BTreeSet<String>,
         system: &System,
+        soap_bindings: &[SoapBinding],
     ) -> Result<Self, String> {
         let kconfig: Vec<_> = files
             .iter()
@@ -60,7 +65,10 @@ impl Inputs {
             wayland: wayland::discover(files, unresolved, system)?,
             shaders: shaders::discover(base, files),
             gresource: glib::manifests(files),
+            gdbus: glib::discover_dbus(files, unresolved)?,
             grammar: grammar::discover(files)?,
+            protobuf: protobuf::discover(base, files, unresolved),
+            soap: soap::discover(base, files, unresolved, soap_bindings)?,
         })
     }
 
@@ -71,11 +79,17 @@ impl Inputs {
             && self.dbus.is_empty()
             && self.translations.is_empty()
             && self.wayland.is_empty()
-            && self.shaders.is_empty())
+            && self.shaders.is_empty()
+            && !self.soap.iter().any(soap::Input::uses_qt))
     }
 
     pub fn is_empty(&self) -> bool {
-        !self.uses_qt() && self.gresource.is_empty() && self.grammar.is_empty()
+        !self.uses_qt()
+            && self.gresource.is_empty()
+            && self.gdbus.is_empty()
+            && self.grammar.is_empty()
+            && self.protobuf.is_empty()
+            && self.soap.is_empty()
     }
 
     pub fn uses_dbus(&self) -> bool {
@@ -94,6 +108,13 @@ impl Inputs {
         !self.shaders.is_empty()
     }
 
+    pub fn uses_moc(&self) -> bool {
+        !self.qt.moc.is_empty()
+            || !self.kconfig.is_empty()
+            || self.uses_dbus()
+            || self.soap.iter().any(soap::Input::uses_qt)
+    }
+
     /// Generators these inputs run.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
@@ -102,8 +123,7 @@ impl Inputs {
                 needs.push(Need::new(tool, feature));
             }
         };
-        let moc = !self.qt.moc.is_empty() || !self.kconfig.is_empty() || self.uses_dbus();
-        need(moc, Tool::Moc, "Qt code generation");
+        need(self.uses_moc(), Tool::Moc, "Qt code generation");
         need(!self.qt.ui.is_empty(), Tool::Uic, "Qt code generation");
         let rcc = !self.qt.qrc.is_empty()
             || self.qt.qml.is_some()
@@ -149,12 +169,29 @@ impl Inputs {
             Tool::GlibCompileResources,
             "GResource manifests",
         );
+        need(!self.gdbus.is_empty(), Tool::GdbusCodegen, "GDBus bindings");
+        need(
+            !self.protobuf.is_empty(),
+            Tool::Protoc,
+            "Protocol Buffer bindings",
+        );
+        need(
+            self.protobuf.iter().any(protobuf::Input::uses_c_plugin),
+            Tool::ProtocGenC,
+            "C Protocol Buffer bindings",
+        );
+        need(
+            self.protobuf.iter().any(protobuf::Input::uses_grpc),
+            Tool::GrpcCppPlugin,
+            "gRPC C++ bindings",
+        );
         needs.extend(self.grammar.iter().map(|input| {
             Need::new(
                 input.generator.code_generator(),
                 input.path.display().to_string(),
             )
         }));
+        needs.extend(self.soap.iter().flat_map(soap::Input::needs));
         needs
     }
 
@@ -203,12 +240,16 @@ impl Inputs {
             "Qt shader resources need Qt 6 Core development files (Qt6Core via pkg-config)",
         )?;
         package(
-            !self.gresource.is_empty(),
+            !self.gresource.is_empty() || !self.gdbus.is_empty(),
             "gio-2.0",
-            "GResource manifests need GIO development headers",
+            "GResource and GDBus generation need GIO development headers",
         )?;
+        deps.extend(protobuf::Input::packages(&self.protobuf, system)?);
         if !self.kconfig.is_empty() {
             deps.extend(system.resolve("KConfigSkeleton"));
+        }
+        for input in &self.soap {
+            deps.extend(input.packages(system)?);
         }
         Ok(deps)
     }
@@ -224,7 +265,41 @@ impl Inputs {
         if self.uses_qt() || !self.gresource.is_empty() {
             flags.push(format!("-I{}", gen_dir.display()));
         }
+        if !self.soap.is_empty() {
+            flags.push(format!("-I{}", gen_dir.join(soap::OUTPUT_DIR).display()));
+        }
+        if !self.protobuf.is_empty() {
+            flags.push(format!(
+                "-I{}",
+                gen_dir.join(protobuf::OUTPUT_DIR).display()
+            ));
+        }
+        if !self.gdbus.is_empty() {
+            flags.push(format!(
+                "-I{}",
+                gen_dir.join(glib::DBUS_OUTPUT_DIR).display()
+            ));
+        }
         flags
+    }
+
+    /// Generated headers to publish, paired with their path inside the library's include directory.
+    pub fn install_headers(&self) -> impl Iterator<Item = (&'static str, PathBuf)> + '_ {
+        self.soap
+            .iter()
+            .flat_map(soap::Input::headers)
+            .map(|name| (soap::OUTPUT_DIR, PathBuf::from(name)))
+            .chain(
+                self.protobuf
+                    .iter()
+                    .flat_map(protobuf::Input::headers)
+                    .map(|header| (protobuf::OUTPUT_DIR, header)),
+            )
+            .chain(
+                self.gdbus
+                    .iter()
+                    .map(|input| (glib::DBUS_OUTPUT_DIR, PathBuf::from(input.header()))),
+            )
     }
 
     /// Include flags the component's own sources compile with.
@@ -258,7 +333,26 @@ impl Inputs {
             shaders::plan(&mut plan, &self.shaders, module, ctx);
         }
         glib::plan(&mut plan, &self.gresource, ctx);
+        for input in &self.gdbus {
+            input.plan(
+                &mut plan,
+                &ctx.gen_dir.join(glib::DBUS_OUTPUT_DIR),
+                ctx.tools.path(Tool::GdbusCodegen),
+                input.path.clone(),
+            );
+        }
         grammar::plan(&mut plan, &self.grammar, &ctx.gen_dir.join("grammar"));
+        for input in &self.protobuf {
+            input.plan(
+                &mut plan,
+                &ctx.gen_dir.join(protobuf::OUTPUT_DIR),
+                |tool| ctx.tools.path(tool).to_path_buf(),
+                Path::to_path_buf,
+            );
+        }
+        for input in &self.soap {
+            input.plan(&mut plan, ctx);
+        }
         plan
     }
 
@@ -311,6 +405,24 @@ impl Inputs {
                 .iter()
                 .map(|input| format!("{} {}", input.generator.tool(), input.path.display())),
         );
+        lines.extend(
+            self.gdbus
+                .iter()
+                .map(|input| format!("gdbus-codegen {}", input.path.display())),
+        );
+        lines.extend(
+            self.protobuf
+                .iter()
+                .map(|input| format!("protoc {}", input.path.display())),
+        );
+        lines.extend(self.soap.iter().map(|input| {
+            let tool = if input.uses_qt() {
+                "kdwsdl2cpp"
+            } else {
+                "wsdl2h / soapcpp2"
+            };
+            format!("{tool} {}", input.path().display())
+        }));
         lines
     }
 }
