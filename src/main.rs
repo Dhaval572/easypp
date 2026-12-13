@@ -3,6 +3,7 @@ mod doctor;
 mod export;
 #[cfg(target_os = "linux")]
 mod install;
+mod package;
 mod report;
 mod scaffold;
 mod testrun;

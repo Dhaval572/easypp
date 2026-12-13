@@ -205,6 +205,8 @@ locale directory to `bindtextdomain`.
   preserves link and include paths, warning flags, and CTest settings, and
   puts shared sanitizer logic in `cmake/EasyppSanitizers.cmake` when needed.
   Use `--force` to replace existing files at the generated paths.
+  Build the export and run `cmake --install build-cmake --prefix /path/to/prefix`
+  to install its programs, libraries, headers, and development metadata.
 - **Formatting and linting**: `easypp fmt` formats the project's own code
   (WebKit-like: four spaces, braces on every body, 120 columns) and
   `easypp lint` runs clang-tidy with checks that find real bugs (use after move,
@@ -437,9 +439,9 @@ nlohmann/json, and GoogleTest in one project.
 ## Installing a project
 
 Run `easypp install` to build and install the project's programs, libraries,
-headers, and runtime data. The system prefix is `/usr/local`, with
-executables in `bin/`, libraries in `lib/`, headers in `include/`, and XDG
-data in `share/`.
+headers, development metadata, and runtime data. The system prefix is
+`/usr/local`, with executables in `bin/`, libraries in `lib/`, headers in
+`include/`, and XDG data in `share/`.
 Use `--release` for an optimized build or `--linkage shared` to install
 shared libraries.
 
@@ -449,6 +451,25 @@ include `<score/score.hpp>` from the installed include directory and link
 with `-lscore` for a compiled library. Easypp installs `.h`, `.hh`, `.hpp`,
 `.hxx`, `.h++`, and `.cuh` headers and `.inc`, `.inl`, `.ipp`, `.tcc`, and
 `.tpp` fragments from these folders.
+
+Each library has a pkg-config file in `lib/pkgconfig/`. All the libraries in
+a project share one CMake package config in `lib/cmake/<project>/`. The
+project directory supplies the CMake package name and namespace, with
+non-alphanumeric characters replaced by underscores. For a project named
+`imagekit` with libraries `encode` and `decode`, use
+`pkg-config --cflags --libs encode decode` or link the targets in CMake:
+
+```cmake
+find_package(imagekit CONFIG REQUIRED)
+target_link_libraries(my_program PRIVATE imagekit::encode imagekit::decode)
+```
+
+For a custom prefix, add its `lib/pkgconfig` directory to `PKG_CONFIG_PATH`
+or pass the prefix to CMake as `-DCMAKE_PREFIX_PATH=/path/to/prefix`.
+The generated metadata uses paths relative to its install location, so it
+works in a `DESTDIR` staging tree and after moving the installed prefix.
+Easypp has no project version field. Its generated pkg-config files use
+`Version: 0`, and the CMake configs support unversioned package lookup.
 
 If a destination file already exists, the install stops before publishing
 anything. Use `easypp install --override` to replace existing files in

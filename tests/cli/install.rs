@@ -91,6 +91,162 @@ fn stages_a_runnable_package_without_installing_into_home() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", text(&output));
+    check_library_consumers(&prefix, "p", &["answer"]);
+}
+
+#[test]
+fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
+    let mut project = Project::temporary("project-package");
+    project.dir.set_file_name("imagekit");
+    project
+        .write(
+            "src/libs/answer/answer.hpp",
+            "#include <detail/offset.hpp>\nint answer();\n",
+        )
+        .write(
+            "src/libs/detail/offset.hpp",
+            "#include <vendor/vendor.hpp>\ninline constexpr int offset = vendor_offset;\n",
+        )
+        .write(
+            "src/thirdparty/vendor/include/vendor/vendor.hpp",
+            "inline constexpr int vendor_offset = 1;\n",
+        )
+        .write("src/libs/base/base.hpp", "int base();\n")
+        .write("src/libs/base/base.cpp", "int base() { return 42; }\n")
+        .write(
+            "src/libs/answer/answer.cpp",
+            "#include \"answer.hpp\"\n#include <base/base.hpp>\nint answer() { return base(); }\n",
+        );
+    for (linkage, ext) in [("static", "a"), ("shared", "so")] {
+        let native_prefix = project.dir.join("initial native prefix");
+        let output = Command::new(easypp())
+            .args(["install", "--release", "--linkage", linkage, "--prefix"])
+            .arg(&native_prefix)
+            .env_remove("DESTDIR")
+            .current_dir(&project.dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        let relocated = project
+            .dir
+            .join(format!("relocated native {linkage} prefix"));
+        fs::rename(&native_prefix, &relocated).unwrap();
+        assert!(relocated.join(format!("lib/libbase.{ext}")).is_file());
+        check_library_consumers(&relocated, "imagekit", &["answer", "base"]);
+
+        if have("cmake") && have("ninja") {
+            project.ok(&["export-cmake", "--force", "--linkage", linkage]);
+            let cmake_prefix = project.dir.join("initial cmake prefix");
+            let prefix_arg = format!("-DCMAKE_INSTALL_PREFIX={}", cmake_prefix.display());
+            let build = format!("cmake-build-{linkage}");
+            for args in [
+                &[
+                    "-S",
+                    ".",
+                    "-B",
+                    &build,
+                    "-G",
+                    "Ninja",
+                    "-DCMAKE_BUILD_TYPE=Release",
+                    "-DCMAKE_INSTALL_LIBDIR=lib",
+                    &prefix_arg,
+                ][..],
+                &["--build", &build],
+                &["--install", &build],
+            ] {
+                run_cmake(&project.dir, args);
+            }
+            let relocated = project
+                .dir
+                .join(format!("relocated cmake {linkage} prefix"));
+            fs::rename(&cmake_prefix, &relocated).unwrap();
+            assert!(relocated.join(format!("lib/libbase.{ext}")).is_file());
+            check_library_consumers(&relocated, "imagekit", &["answer", "base"]);
+        }
+    }
+}
+
+fn run_cmake(dir: &Path, args: &[&str]) {
+    let output = Command::new("cmake")
+        .args(args)
+        .current_dir(dir)
+        .env("CC", "clang")
+        .env("CXX", "clang++")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "cmake {args:?}:\n{}",
+        text(&output)
+    );
+}
+
+fn check_library_consumers(prefix: &Path, package: &str, libraries: &[&str]) {
+    assert!(prefix.join("lib/pkgconfig/answer.pc").is_file());
+    assert!(
+        prefix
+            .join(format!("lib/cmake/{package}/{package}Config.cmake"))
+            .is_file()
+    );
+    let consumer = Project::temporary("package-consumer");
+    consumer.write(
+        "main.cpp",
+        "#include <answer/answer.hpp>\nint main() { return answer() + offset != 43; }\n",
+    );
+    if have("pkg-config") {
+        let output = Command::new("pkg-config")
+            .args(["--cflags", "--libs", "answer"])
+            .env("PKG_CONFIG_PATH", prefix.join("lib/pkgconfig"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        let flags = String::from_utf8(output.stdout).unwrap();
+        let output = Command::new("sh")
+            .arg("-c")
+            .arg(format!("clang++ main.cpp {} -o pc_client", flags.trim()))
+            .current_dir(&consumer.dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        assert!(
+            Command::new(consumer.dir.join("pc_client"))
+                .env("LD_LIBRARY_PATH", prefix.join("lib"))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    if have("cmake") && have("ninja") {
+        let targets = libraries
+            .iter()
+            .map(|name| format!("{package}::{name}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        consumer.write(
+            "CMakeLists.txt",
+            &format!(
+                r#"
+cmake_minimum_required(VERSION 3.25)
+project(consumer LANGUAGES CXX)
+find_package({package} CONFIG REQUIRED)
+add_executable(cmake_client main.cpp)
+target_link_libraries(cmake_client PRIVATE {targets})
+"#
+            ),
+        );
+        let prefix = format!("-DCMAKE_PREFIX_PATH={}", prefix.display());
+        run_cmake(
+            &consumer.dir,
+            &["-S", ".", "-B", "build", "-G", "Ninja", &prefix],
+        );
+        run_cmake(&consumer.dir, &["--build", "build"]);
+        assert!(
+            Command::new(consumer.dir.join("build/cmake_client"))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
 }
 
 #[test]
@@ -132,7 +288,9 @@ fn header_only_libraries_install_upgrade_and_uninstall() {
     ] {
         assert!(!includes.join(path).exists(), "{path}");
     }
-    assert!(!prefix.join("lib").exists());
+    assert!(!prefix.join("lib/libunits.a").exists());
+    assert!(prefix.join("lib/pkgconfig/units.pc").is_file());
+    assert!(prefix.join("lib/cmake/p/pConfig.cmake").is_file());
 
     fs::rename(
         project.dir.join("src/libs/units/old.hpp"),
@@ -153,6 +311,8 @@ fn header_only_libraries_install_upgrade_and_uninstall() {
         .unwrap();
     assert!(removed.status.success(), "{}", text(&removed));
     assert!(!includes.join("units/new.hpp").exists());
+    assert!(!prefix.join("lib/pkgconfig/units.pc").exists());
+    assert!(!prefix.join("lib/cmake/p/pConfig.cmake").exists());
 }
 
 #[test]

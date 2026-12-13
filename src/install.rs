@@ -1,7 +1,12 @@
 //! Installs build artifacts and shared data into a local prefix.
-use easypp_build::{builder, project::Project};
-use easypp_core::{layout::LIBS_DIR, options::Options, ui};
-use std::collections::BTreeMap;
+use crate::{export, package};
+use easypp_build::{
+    builder,
+    project::{Library, Project},
+};
+use easypp_core::{options::Options, source::Lang, ui};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -110,7 +115,9 @@ pub fn run(
             files.insert(Path::new("lib").join(path.file_name().unwrap()), path);
         }
     }
-    library_headers(project, &root, &mut files)?;
+    let packages = package::libraries(project);
+    library_headers(project, &packages, &mut files)?;
+    let metadata = library_metadata(project, opts, &packages, &mut files)?;
     let data = Path::new("data");
     if fs::symlink_metadata(data).is_ok_and(|metadata| !metadata.is_dir()) {
         return Err("data/ must be a directory".into());
@@ -142,7 +149,7 @@ pub fn run(
         let source = generated.join(catalog.destination());
         add_data(source, destination)?;
     }
-    if files.is_empty() {
+    if files.is_empty() && metadata.is_empty() {
         return Err("there are no programs, libraries, headers, or data files to install".into());
     }
 
@@ -155,6 +162,11 @@ pub fn run(
         files
             .iter()
             .map(|(dest, src)| (dest.as_path(), Payload::File(src)))
+            .chain(
+                metadata
+                    .iter()
+                    .map(|(dest, text)| (dest.as_path(), Payload::Text(text))),
+            )
     };
     let prefix = match destination {
         Destination::Default => {
@@ -196,7 +208,11 @@ pub fn run(
     };
     ui::status(
         "Installed",
-        &format!("{} file(s) to {}", files.len(), prefix.display()),
+        &format!(
+            "{} file(s) to {}",
+            files.len() + metadata.len(),
+            prefix.display()
+        ),
     );
     Ok(())
 }
@@ -241,30 +257,17 @@ fn canonical_project(root: &Path) -> Result<PathBuf, String> {
 
 fn library_headers(
     project: &Project,
-    root: &Path,
+    packages: &BTreeSet<&str>,
     files: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<(), String> {
-    for library in project.libs.values().filter(|library| !library.third_party) {
-        let directory = root.join(&library.dir);
-        let resolved = directory.canonicalize().map_err(|e| {
-            format!(
-                "cannot resolve library directory {}: {e}",
-                directory.display()
-            )
-        })?;
-        if resolved != directory {
-            continue;
+    for &name in packages {
+        let library = &project.libs[name];
+        for (relative, path) in package::headers(project, library)? {
+            files.insert(Path::new("include").join(relative), path);
         }
-        walk(&library.dir, false, &mut |path, kind| {
-            if kind.is_file() && is_installable_header(path) {
-                let relative = path.strip_prefix(LIBS_DIR).unwrap();
-                files.insert(Path::new("include").join(relative), path.to_path_buf());
-            }
-            Ok(())
-        })?;
         for (relative, path) in project.generated_files(&library.dir) {
-            if is_installable_header(path) {
-                let destination = Path::new("include").join(&library.name).join(relative);
+            if package::is_header(path) {
+                let destination = Path::new("include").join(name).join(relative);
                 if files.contains_key(&destination) {
                     return Err(format!(
                         "multiple headers would install to {}",
@@ -278,15 +281,208 @@ fn library_headers(
     Ok(())
 }
 
-fn is_installable_header(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "h" | "hh" | "hpp" | "hxx" | "h++" | "cuh" | "inc" | "inl" | "ipp" | "tcc" | "tpp"
-            )
-        })
+fn library_metadata(
+    project: &Project,
+    opts: &Options,
+    packages: &BTreeSet<&str>,
+    files: &mut BTreeMap<PathBuf, PathBuf>,
+) -> Result<BTreeMap<PathBuf, String>, String> {
+    let mut metadata = BTreeMap::new();
+    let Some(first) = packages.first() else {
+        return Ok(metadata);
+    };
+    let namespace = package::project_name(project);
+    let mut config = format!("if(TARGET {namespace}::{first})\n  return()\nendif()\n");
+    package::cmake_dependencies(
+        &mut config,
+        packages.iter().map(|&name| &project.libs[name]),
+    );
+    let _ = writeln!(
+        config,
+        "get_filename_component(_easypp_prefix \"${{CMAKE_CURRENT_LIST_DIR}}/../../..\" ABSOLUTE)"
+    );
+    let system = package::native_system(project, packages, opts.cross.as_ref());
+    for name in project
+        .lib_order
+        .iter()
+        .map(String::as_str)
+        .filter(|name| packages.contains(name))
+    {
+        let lib = &project.libs[name];
+        export::validate_package(lib)?;
+        let artifact = builder::library_path(opts, name);
+        let artifact = artifact.file_name().unwrap().to_str().unwrap();
+        let artifact = files
+            .contains_key(&Path::new("lib").join(artifact))
+            .then_some(artifact);
+        let include = Path::new("include").join(if lib.third_party {
+            package::include_subdir(lib)
+        } else {
+            name.into()
+        });
+        let has_headers = files.keys().any(|path| path.starts_with(&include));
+        let modules = install_modules(project, lib, &include, files)?;
+        let sanitizer = if artifact.is_some() && opts.sanitizers() {
+            package::SANITIZER_LINK_FLAG
+        } else {
+            ""
+        };
+        let pc = package::pkg_config(
+            project,
+            lib,
+            system.as_ref(),
+            "prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\nincludedir=${prefix}/include",
+            artifact.is_some(),
+            sanitizer,
+        );
+        metadata.insert(Path::new("lib/pkgconfig").join(format!("{name}.pc")), pc);
+        config.push_str(&installed_target(
+            &namespace,
+            lib,
+            artifact,
+            opts,
+            has_headers,
+            &include,
+            &modules,
+        ));
+    }
+    let _ = writeln!(config, "unset(_easypp_prefix)");
+    metadata.insert(
+        Path::new("lib/cmake")
+            .join(&namespace)
+            .join(format!("{namespace}Config.cmake")),
+        config,
+    );
+    Ok(metadata)
+}
+
+fn install_modules(
+    project: &Project,
+    lib: &Library,
+    include: &Path,
+    files: &mut BTreeMap<PathBuf, PathBuf>,
+) -> Result<Vec<PathBuf>, String> {
+    let mut modules = Vec::new();
+    for source in lib
+        .sources
+        .iter()
+        .filter(|source| project.modules.provides(source))
+    {
+        let relative = source
+            .strip_prefix(&lib.dir)
+            .unwrap_or_else(|_| Path::new(source.file_name().unwrap()));
+        let dest = include.join(relative);
+        export::check_path(&dest)?;
+        if files.insert(dest.clone(), source.clone()).is_some() {
+            return Err(format!(
+                "multiple library files would install to {}",
+                dest.display()
+            ));
+        }
+        modules.push(dest);
+    }
+    Ok(modules)
+}
+
+fn installed_target(
+    namespace: &str,
+    lib: &Library,
+    artifact: Option<&str>,
+    opts: &Options,
+    has_headers: bool,
+    include: &Path,
+    modules: &[PathBuf],
+) -> String {
+    let target = format!("{namespace}::{}", lib.name);
+    let mut out = String::new();
+    let kind = match (artifact, opts.shared) {
+        (None, _) => "INTERFACE",
+        (Some(_), true) => "SHARED",
+        (Some(_), false) => "STATIC",
+    };
+    let _ = writeln!(out, "add_library({target} {kind} IMPORTED)");
+    if let Some(artifact) = artifact {
+        let _ = writeln!(
+            out,
+            "set_property(TARGET {target} PROPERTY IMPORTED_LOCATION \"${{_easypp_prefix}}/lib/{artifact}\")"
+        );
+        if !opts.shared {
+            let language = if lib
+                .sources
+                .iter()
+                .any(|source| Lang::of(source) == Some(Lang::Cpp))
+            {
+                "CXX"
+            } else {
+                "C"
+            };
+            let _ = writeln!(
+                out,
+                "set_property(TARGET {target} PROPERTY IMPORTED_LINK_INTERFACE_LANGUAGES {language})"
+            );
+        }
+    }
+    if has_headers {
+        let subdir = package::include_subdir(lib);
+        let _ = writeln!(
+            out,
+            "target_include_directories({target} INTERFACE \"${{_easypp_prefix}}/include/{subdir}\")"
+        );
+    }
+    let dirs: Vec<_> = package::library_link_dirs(lib)
+        .map(|p| export::quoted(&p.to_string_lossy()))
+        .collect();
+    if !dirs.is_empty() {
+        let _ = writeln!(
+            out,
+            "target_link_directories({target} INTERFACE {})",
+            dirs.join(" ")
+        );
+    }
+    let deps: Vec<_> = lib
+        .deps
+        .iter()
+        .map(|dep| format!("{namespace}::{dep}"))
+        .chain(lib.system.iter().map(package::cmake_dep))
+        .collect();
+    if !deps.is_empty() {
+        let _ = writeln!(
+            out,
+            "target_link_libraries({target} INTERFACE {})",
+            deps.join(" ")
+        );
+    }
+    if artifact.is_some() && opts.sanitizers() {
+        let _ = writeln!(
+            out,
+            "target_link_options({target} INTERFACE {})",
+            package::SANITIZER_LINK_FLAG
+        );
+    }
+    if !modules.is_empty() {
+        let module_dir = export::quoted_body(&include.to_string_lossy());
+        let include_dir = package::include_subdir(lib);
+        let _ = writeln!(
+            out,
+            "set_target_properties({target} PROPERTIES\n  \
+             IMPORTED_CXX_MODULES_COMPILE_FEATURES cxx_std_23\n  \
+             IMPORTED_CXX_MODULES_INCLUDE_DIRECTORIES \"${{_easypp_prefix}}/include/{include_dir}\"\n  \
+             IMPORTED_CXX_MODULES_LINK_LIBRARIES \"{}\"\n)\n\
+             target_compile_features({target} INTERFACE cxx_std_23)\n\
+             target_sources({target} INTERFACE FILE_SET CXX_MODULES\n  \
+             BASE_DIRS \"${{_easypp_prefix}}/{module_dir}\"\n  FILES",
+            deps.join(";")
+        );
+        for module in modules {
+            let _ = writeln!(
+                out,
+                "    \"${{_easypp_prefix}}/{}\"",
+                export::quoted_body(&module.to_string_lossy())
+            );
+        }
+        let _ = writeln!(out, ")");
+    }
+    out
 }
 
 /// A data/ directory mirrors share/. Recognize conventional top-level desktop

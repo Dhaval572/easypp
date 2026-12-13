@@ -35,6 +35,7 @@ const CREATE_FILE: OFlags = OFlags::WRONLY
 #[derive(Clone, Copy)]
 pub(super) enum Payload<'a> {
     File(&'a Path),
+    Text(&'a str),
     Launcher,
     Manifest,
     Remove(Signature),
@@ -522,6 +523,7 @@ fn publish(
                 }
                 copy_file(&mut input, &mut file, cancelled)?;
             }
+            Payload::Text(content) => file.write_all(content.as_bytes())?,
             Payload::Launcher => file.write_all(LAUNCHER.as_bytes())?,
             Payload::Manifest => {
                 let (_, manifest) = registry.as_ref().expect("manifest payload has a registry");
@@ -538,7 +540,9 @@ fn publish(
         };
         file.set_permissions(fs::Permissions::from_mode(mode))?;
         let stat = fstat(&file)?;
-        if let (Payload::File(_), Some((project, manifest))) = (payload, &mut registry) {
+        if let (Payload::File(_) | Payload::Text(_), Some((project, manifest))) =
+            (payload, &mut registry)
+        {
             let signature = Signature::read(&dir, &new, stat)?.ok_or_else(|| {
                 io::Error::other("staged file changed while recording its contents")
             })?;

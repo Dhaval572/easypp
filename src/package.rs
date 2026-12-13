@@ -1,0 +1,303 @@
+//! Development metadata shared by the native installer and the CMake export.
+
+use easypp_build::project::{Library, Project};
+use easypp_core::cross;
+use easypp_deps::{
+    kde,
+    system::{SysDep, System},
+};
+use std::collections::BTreeSet;
+use std::fmt::Write;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub(crate) const SANITIZER_LINK_FLAG: &str = "-fsanitize=address,undefined";
+
+pub(crate) fn project_name(project: &Project) -> String {
+    project.root.file_name().map_or_else(
+        || "project".into(),
+        |name| {
+            name.to_string_lossy()
+                .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        },
+    )
+}
+
+pub(crate) fn libraries(project: &Project) -> BTreeSet<&str> {
+    project
+        .libs
+        .values()
+        .filter(|lib| !lib.third_party)
+        .flat_map(|lib| {
+            std::iter::once(lib.name.as_str()).chain(lib.closure.iter().map(String::as_str))
+        })
+        .chain(
+            project
+                .bins
+                .iter()
+                .flat_map(|bin| bin.libs.iter().map(String::as_str)),
+        )
+        .collect()
+}
+
+pub(crate) fn include_subdir(lib: &Library) -> String {
+    if lib.third_party {
+        format!("easypp/thirdparty/{}", lib.name)
+    } else {
+        String::new()
+    }
+}
+
+pub(crate) fn headers(project: &Project, lib: &Library) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    fn walk(
+        dir: &Path,
+        base: &Path,
+        dest: &Path,
+        out: &mut Vec<(PathBuf, PathBuf)>,
+    ) -> Result<(), String> {
+        let error = |e| format!("cannot read {}: {e}", dir.display());
+        for entry in fs::read_dir(dir).map_err(error)? {
+            let entry = entry.map_err(error)?;
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            let path = entry.path();
+            let kind = entry.file_type().map_err(error)?;
+            if kind.is_dir() {
+                walk(&path, base, dest, out)?;
+            } else if kind.is_file() && is_header(&path) {
+                out.push((dest.join(path.strip_prefix(base).unwrap()), path));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    let mut base = project.root.join(&lib.dir);
+    let resolved = base
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", base.display()))?;
+    if resolved != base {
+        return Ok(out);
+    }
+    if lib.third_party
+        && base
+            .join("include")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+    {
+        base.push("include");
+    }
+    let dest = if lib.third_party {
+        include_subdir(lib)
+    } else {
+        lib.name.clone()
+    };
+    walk(&base, &base, Path::new(&dest), &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+pub(crate) fn is_header(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "h" | "hh" | "hpp" | "hxx" | "h++" | "cuh" | "inc" | "inl" | "ipp" | "tcc" | "tpp"
+            )
+        })
+}
+
+pub(crate) fn pkg_var(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn qt_component(name: &str) -> Option<&str> {
+    name.strip_prefix("Qt6::")
+        .or_else(|| name.strip_prefix("Qt6"))
+}
+
+pub(crate) fn cmake_dep(dep: &SysDep) -> String {
+    match dep {
+        SysDep::Pkg(name) if kde::is_native(name) => name.clone(),
+        SysDep::Pkg(name) => qt_component(name).map_or_else(
+            || format!("PkgConfig::{}", pkg_var(name)),
+            |component| format!("Qt6::{component}"),
+        ),
+        SysDep::Lib { name, .. } => name.clone(),
+        SysDep::OpenMp => "OpenMP::OpenMP_CXX".into(),
+        SysDep::CudaRuntime => "CUDA::cudart".into(),
+    }
+}
+
+pub(crate) fn cmake_dependencies<'a>(
+    w: &mut String,
+    libraries: impl IntoIterator<Item = &'a Library>,
+) {
+    let _ = writeln!(w, "include(CMakeFindDependencyMacro)");
+    let mut packages = BTreeSet::new();
+    let mut qt = BTreeSet::new();
+    let mut pc = BTreeSet::new();
+    let deps: BTreeSet<_> = libraries.into_iter().flat_map(|lib| &lib.system).collect();
+    for dep in deps {
+        match dep {
+            SysDep::Pkg(name) if kde::is_native(name) => packages.extend(kde::package_name(name)),
+            SysDep::Pkg(name) => {
+                if let Some(component) = qt_component(name) {
+                    qt.insert(component);
+                } else {
+                    pc.insert(name);
+                }
+            }
+            SysDep::OpenMp => {
+                packages.insert("OpenMP".into());
+            }
+            SysDep::CudaRuntime => {
+                packages.insert("CUDAToolkit".into());
+            }
+            SysDep::Lib { .. } => {}
+        }
+    }
+    if !qt.is_empty() {
+        let _ = writeln!(
+            w,
+            "find_dependency(Qt6 COMPONENTS {})",
+            qt.into_iter().collect::<Vec<_>>().join(" ")
+        );
+    }
+    for package in packages {
+        let _ = writeln!(w, "find_dependency({package})");
+    }
+    if !pc.is_empty() {
+        let _ = writeln!(w, "find_dependency(PkgConfig)");
+        for name in pc {
+            let _ = writeln!(
+                w,
+                "pkg_check_modules({} REQUIRED IMPORTED_TARGET {name})",
+                pkg_var(name)
+            );
+        }
+    }
+}
+
+pub(crate) fn library_link_dirs(lib: &Library) -> impl Iterator<Item = &Path> {
+    lib.system.iter().filter_map(|dep| match dep {
+        SysDep::Lib { dir: Some(dir), .. } => Some(dir.as_path()),
+        _ => None,
+    })
+}
+
+pub(crate) fn native_system(
+    project: &Project,
+    packages: &BTreeSet<&str>,
+    cross: Option<&cross::Target>,
+) -> Option<System> {
+    packages
+        .iter()
+        .any(|&name| {
+            project.libs[name]
+                .system
+                .iter()
+                .any(|dep| matches!(dep, SysDep::Pkg(name) if kde::is_native(name)))
+        })
+        .then(|| System::detect(cross))
+}
+
+pub(crate) fn pkg_config(
+    project: &Project,
+    lib: &Library,
+    system: Option<&System>,
+    dirs: &str,
+    compiled: bool,
+    sanitizer: &str,
+) -> String {
+    let name = &lib.name;
+    let mut out = format!("{dirs}\nName: {name}\nDescription: {name} library\nVersion: 0\n");
+    let mut requires = lib.deps.clone();
+    let mut libs = Vec::new();
+    let subdir = include_subdir(lib);
+    let include = if subdir.is_empty() {
+        "${includedir}".into()
+    } else {
+        format!("${{includedir}}/{subdir}")
+    };
+    let mut cflags = vec![format!("-I{include}")];
+    if compiled {
+        libs.extend(["-L${libdir}".to_string(), format!("-l{name}")]);
+        if !sanitizer.is_empty() {
+            libs.push(sanitizer.to_string());
+        }
+    }
+    let mut native = BTreeSet::new();
+    for dep in &lib.system {
+        match dep {
+            SysDep::Pkg(name) if kde::is_native(name) => {
+                native.insert(dep.clone());
+            }
+            SysDep::Pkg(name) => {
+                requires.insert(
+                    qt_component(name)
+                        .map_or_else(|| name.clone(), |component| format!("Qt6{component}")),
+                );
+            }
+            SysDep::Lib { name, dir } => {
+                if let Some(dir) = dir {
+                    libs.push(pc_quote(&format!("-L{}", dir.display())));
+                }
+                libs.push(format!("-l{name}"));
+            }
+            SysDep::OpenMp => {
+                cflags.push("-fopenmp".into());
+                libs.push("-fopenmp".into());
+            }
+            SysDep::CudaRuntime => {
+                if let Some(cuda) = &project.cuda {
+                    cflags.push(pc_quote(&format!("-I{}", cuda.include.display())));
+                    libs.push(pc_quote(&format!("-L{}", cuda.lib.display())));
+                }
+                libs.push("-lcudart".into());
+            }
+        }
+    }
+    if !native.is_empty() {
+        let system = system.expect("system metadata for native CMake dependencies");
+        cflags.extend(
+            system
+                .compile_flags(&native)
+                .iter()
+                .map(|flag| pc_quote(flag)),
+        );
+        libs.extend(
+            system
+                .link_flags(&native.into_iter().collect::<Vec<_>>())
+                .iter()
+                .map(|flag| pc_quote(flag)),
+        );
+    }
+    let _ = writeln!(
+        out,
+        "Requires: {}",
+        requires.into_iter().collect::<Vec<_>>().join(", ")
+    );
+    let _ = writeln!(out, "Libs: {}", libs.join(" "));
+    let _ = writeln!(out, "Cflags: {}", cflags.join(" "));
+    out
+}
+
+fn pc_quote(value: &str) -> String {
+    format!(
+        "\"{}\"",
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+    )
+}

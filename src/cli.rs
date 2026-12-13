@@ -128,7 +128,7 @@ pub enum Actions {
         #[arg(long, visible_alias = "tests")]
         test: bool,
     },
-    /// Build and install programs, project libraries, headers, and XDG data.
+    /// Build and install programs, libraries, headers, package metadata, and XDG data.
     #[command(
         after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release\nARM64 installs require DESTDIR."
     )]
