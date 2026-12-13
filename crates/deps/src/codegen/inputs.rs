@@ -14,7 +14,7 @@ pub struct Inputs {
     pub qt: QtFiles,
     /// KConfig `.kcfgc` files, each with a valid schema.
     pub kconfig: Vec<PathBuf>,
-    dbus: Vec<dbus::Input>,
+    pub dbus: Vec<dbus::Input>,
     translations: Vec<translations::Input>,
     wayland: Vec<wayland::Input>,
     shaders: Vec<shaders::Input>,

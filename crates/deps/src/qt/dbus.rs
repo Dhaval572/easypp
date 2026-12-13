@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
-pub(crate) struct Input {
+pub struct Input {
     xml: PathBuf,
     output: String,
     adaptor: Option<Adaptor>,
@@ -137,39 +137,65 @@ fn cpp_identifier(name: &str) -> bool {
 }
 
 impl Input {
+    pub fn inputs(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.xml.as_path()).chain(self.includes())
+    }
+
+    fn includes(&self) -> impl Iterator<Item = &Path> {
+        self.types
+            .iter()
+            .chain(self.adaptor.iter().map(|adaptor| &adaptor.header))
+            .map(PathBuf::as_path)
+    }
+
     /// The bindings, and moc for the QObject class in their header, which the
     /// generated source includes itself.
     pub(crate) fn plan(&self, plan: &mut Plan, ctx: &Context) {
         let dir = ctx.gen_dir.join("dbus");
+        let from_generated = "../".repeat(dir.components().count());
+        let step = self.bindings(
+            &dir,
+            ctx.tools.path(Tool::QDBusXml2Cpp),
+            Path::to_path_buf,
+            |include| format!("{from_generated}{}", include.display()),
+        );
+        plan.push(step);
+        let moc = dir.join(format!("moc_{}.cpp", self.output));
+        plan.push(super::moc_step(ctx, &self.header(&dir), moc));
+    }
+
+    fn header(&self, dir: &Path) -> PathBuf {
+        dir.join(format!("{}.h", self.output))
+    }
+
+    pub fn bindings(
+        &self,
+        dir: &Path,
+        tool: &Path,
+        path: impl Fn(&Path) -> PathBuf,
+        include_path: impl Fn(&Path) -> String,
+    ) -> Step {
         let base = dir.join(&self.output);
-        let header = dir.join(format!("{}.h", self.output));
-        let tool = ctx.tools.path(Tool::QDBusXml2Cpp);
+        let xml = path(&self.xml);
         let mut step = Step::new(
             "qdbusxml2cpp",
             tool,
-            &self.xml,
+            &xml,
             dir.join(format!("{}.cpp", self.output)),
         )
         .role(Role::Source)
-        .also_writes(&header)
+        .also_writes(self.header(dir))
         .arg("-m");
         step = match &self.adaptor {
             Some(adaptor) => step.arg("-a").arg(&base).arg("-l").arg(&adaptor.class),
             None => step.arg("-p").arg(&base),
         };
-        let from_generated = "../".repeat(dir.components().count());
-        for header in self
-            .types
-            .iter()
-            .chain(self.adaptor.iter().map(|adaptor| &adaptor.header))
-        {
+        for header in self.includes() {
             step = step
                 .arg("-i")
-                .arg(format!("{from_generated}{}", header.display()))
-                .depends_on(header);
+                .arg(include_path(header))
+                .depends_on(path(header));
         }
-        plan.push(step.arg(&self.xml));
-        let moc = dir.join(format!("moc_{}.cpp", self.output));
-        plan.push(super::moc_step(ctx, &header, moc));
+        step.arg(xml)
     }
 }

@@ -35,7 +35,7 @@ pub const QML_MANIFEST: &str = "easypp_qml.qrc";
 pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 pub const QML_METATYPES: &str = "easypp_metatypes.json";
 
-pub(crate) mod dbus;
+pub mod dbus;
 pub(crate) mod shaders;
 pub(crate) mod translations;
 pub(crate) mod wayland;

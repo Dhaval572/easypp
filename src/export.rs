@@ -11,7 +11,9 @@ use easypp_core::{
     layout::{BIN_DIR, LIBS_DIR, TESTS_DIR},
     source::Lang,
 };
-use easypp_deps::{codegen, conan, glib, grammar, kde, protobuf, qt, soap, system::SysDep};
+use easypp_deps::{
+    codegen, conan, gettext, glib, grammar, kde, protobuf, qt, soap, system::SysDep,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::io::ErrorKind;
@@ -29,9 +31,6 @@ pub fn write(
     shared: bool,
     version: Option<&str>,
 ) -> Result<usize, String> {
-    if !project.gettext.is_empty() {
-        return Err("CMake export does not support gettext catalog generation yet".into());
-    }
     if project.modules.has_header_units() {
         return Err(
             "CMake export does not support C++ header units. Build this project with easypp."
@@ -126,14 +125,13 @@ pub(crate) fn check_path(path: &Path) -> Result<(), String> {
 }
 
 fn validate_inputs(project: &Project) -> Result<(), String> {
+    for catalog in &project.gettext {
+        check_path(catalog.source())?;
+        check_path(catalog.destination())?;
+    }
     let check_sources = |name: &str, sources: &[PathBuf], inputs: &codegen::Inputs| {
         check_name(name)?;
         let files = &inputs.qt;
-        if inputs.uses_dbus() {
-            return Err(format!(
-                "cannot export {name:?}: CMake export does not support Qt D-Bus XML generation yet"
-            ));
-        }
         if inputs.uses_wayland() {
             return Err(format!(
                 "cannot export {name:?}: CMake export does not support Qt Wayland protocol generation yet"
@@ -158,6 +156,8 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
             .chain(&inputs.gresource)
             .chain(inputs.gdbus.iter().map(|input| &input.path))
             .chain(inputs.protobuf.iter().map(|input| &input.path))
+            .map(PathBuf::as_path)
+            .chain(inputs.dbus.iter().flat_map(qt::dbus::Input::inputs))
         {
             check_path(source)?;
         }
@@ -483,6 +483,22 @@ endif()
     }
 
     let mut files = Vec::new();
+    let gettext_target = if project.gettext.is_empty() {
+        None
+    } else {
+        let mut target = String::from("easypp_gettext");
+        while program_names.contains(target.as_str())
+            || lib_target.values().any(|name| name == &target)
+        {
+            target.push('_');
+        }
+        files.push((
+            Path::new("po").join(CMAKE_LISTS),
+            gettext_catalogs(&project.gettext, &target),
+        ));
+        add_subdirectory(w, Path::new(""), Path::new("po"));
+        Some(target)
+    };
     if project
         .libs
         .values()
@@ -564,9 +580,14 @@ endif()
         files.push((dir.join(CMAKE_LISTS), content));
         add_subdirectory(&mut src, Path::new("src"), dir);
     }
-    if !files.is_empty() {
+    if !project.libs.is_empty() || !targets.is_empty() {
         files.push((Path::new("src").join(CMAKE_LISTS), src));
         add_subdirectory(w, Path::new(""), Path::new("src"));
+    }
+    if let Some(gettext_target) = gettext_target {
+        for target in &targets {
+            let _ = writeln!(w, "add_dependencies({} {gettext_target})", target.name);
+        }
     }
     if let Some(first) = packages.first() {
         let config = install_package(w, &name, first, project, &packages, &installed_compiled);
@@ -583,6 +604,36 @@ endif()
     }
     files.push((CMAKE_LISTS.into(), out));
     Ok(files)
+}
+
+fn gettext_catalogs(catalogs: &[gettext::Catalog], target: &str) -> String {
+    let mut out = GENERATED.to_string();
+    let _ = writeln!(
+        out,
+        "include(GNUInstallDirs)\nfind_program(EASYPP_MSGFMT msgfmt REQUIRED)"
+    );
+    let mut outputs = Vec::new();
+    for catalog in catalogs {
+        let input = project_path_body(catalog.source());
+        let parent = catalog.destination().parent().unwrap();
+        let output = format!(
+            "${{PROJECT_BINARY_DIR}}/share/{}",
+            quoted_body(&catalog.destination().to_string_lossy())
+        );
+        let dir = quoted_body(&parent.to_string_lossy());
+        let locale = quoted_body(&parent.strip_prefix("locale").unwrap().to_string_lossy());
+        let _ = writeln!(
+            out,
+            "add_custom_command(OUTPUT \"{output}\"\n  COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"${{PROJECT_BINARY_DIR}}/share/{dir}\"\n  COMMAND \"${{EASYPP_MSGFMT}}\" -o \"{output}\" -- \"{input}\"\n  DEPENDS \"{input}\" \"${{EASYPP_MSGFMT}}\"\n  VERBATIM)\ninstall(FILES \"{output}\" DESTINATION \"${{CMAKE_INSTALL_LOCALEDIR}}/{locale}\")"
+        );
+        outputs.push(format!("\"{output}\""));
+    }
+    let _ = writeln!(
+        out,
+        "add_custom_target({target} ALL DEPENDS {})",
+        list(outputs)
+    );
+    out
 }
 
 fn install_package(
@@ -851,12 +902,11 @@ fn soap_sources(
     Some(dir)
 }
 
-fn emit_binding_sources(w: &mut String, plan: &codegen::Plan, sources: &mut Vec<String>) {
-    for step in &plan.steps {
-        let files = |paths: &[PathBuf]| cmake_arguments(paths.iter().map(|p| p.to_string_lossy()));
-        let dir = step.output.parent().unwrap().display();
-        let output = step.output.display();
-        let (normalize, helper, depfile) = step.depfile.as_ref().map_or_else(Default::default, |path| {
+fn emit_binding_command(w: &mut String, step: &codegen::Step) {
+    let files = |paths: &[PathBuf]| cmake_arguments(paths.iter().map(|p| p.to_string_lossy()));
+    let dir = step.output.parent().unwrap().display();
+    let output = step.output.display();
+    let (normalize, helper, depfile) = step.depfile.as_ref().map_or_else(Default::default, |path| {
             let path = path.display();
             let helper = format!("\"${{PROJECT_SOURCE_DIR}}/{PROTOBUF_DEPFILE}\"");
             (
@@ -864,15 +914,20 @@ fn emit_binding_sources(w: &mut String, plan: &codegen::Plan, sources: &mut Vec<
                 helper,
                 format!("  DEPFILE \"{path}\"\n"),
             )
-        });
-        let _ = writeln!(
-            w,
-            "add_custom_command(OUTPUT \"{output}\" {}\n  COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"{dir}\"\n  COMMAND {}\n{normalize}  DEPENDS \"{}\" {} {helper}\n{depfile}  VERBATIM)",
-            files(&step.additional_outputs),
-            cmake_arguments(&step.cmd),
-            step.cmd[0],
-            files(&step.inputs)
-        );
+    });
+    let _ = writeln!(
+        w,
+        "add_custom_command(OUTPUT \"{output}\" {}\n  COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"{dir}\"\n  COMMAND {}\n{normalize}  DEPENDS \"{}\" {} {helper}\n{depfile}  VERBATIM)",
+        files(&step.additional_outputs),
+        cmake_arguments(&step.cmd),
+        step.cmd[0],
+        files(&step.inputs)
+    );
+}
+
+fn emit_binding_sources(w: &mut String, plan: &codegen::Plan, sources: &mut Vec<String>) {
+    for step in &plan.steps {
+        emit_binding_command(w, step);
     }
     for file in &plan.files {
         let _ = writeln!(
@@ -903,6 +958,21 @@ fn binding_sources(
     let mut dirs: Vec<_> = soap_sources(w, &inputs.soap, target, sources)
         .into_iter()
         .collect();
+    if inputs.uses_dbus() {
+        let dir = binding_directory("qt-dbus", target);
+        for input in &inputs.dbus {
+            let step = input.bindings(
+                &Path::new(&dir).join("dbus"),
+                Path::new("$<TARGET_FILE:Qt6::qdbusxml2cpp>"),
+                |path| PathBuf::from(project_path_body(path)),
+                project_path_body,
+            );
+            emit_binding_command(w, &step);
+            let outputs = std::iter::once(&step.output).chain(&step.additional_outputs);
+            sources.extend(outputs.map(|p| format!("\"{}\"", p.display())));
+        }
+        dirs.push(dir);
+    }
     let mut plan = codegen::Plan::default();
     if !inputs.protobuf.is_empty() {
         let _ = writeln!(w, "find_program(EASYPP_PROTOC protoc REQUIRED)");
@@ -1271,10 +1341,18 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
             "add_test(NAME {name} COMMAND {name} WORKING_DIRECTORY \"${{PROJECT_SOURCE_DIR}}\")"
         );
         let _ = writeln!(w, "set_tests_properties({name} PROPERTIES TIMEOUT 60)");
+        let mut environment = Vec::new();
         if target.system.iter().any(qt::is_qt) {
-            let environment = crate::testrun::QT_TEST_ENVIRONMENT
-                .map(|(name, value)| format!("{name}=set:{value}"))
-                .join(";");
+            environment.extend(
+                crate::testrun::QT_TEST_ENVIRONMENT
+                    .map(|(name, value)| format!("{name}=set:{value}")),
+            );
+        }
+        if !project.gettext.is_empty() {
+            environment.push("XDG_DATA_DIRS=path_list_prepend:${PROJECT_BINARY_DIR}/share".into());
+        }
+        if !environment.is_empty() {
+            let environment = environment.join(";");
             let _ = writeln!(
                 w,
                 "set_tests_properties({name} PROPERTIES ENVIRONMENT_MODIFICATION \"{environment}\")"

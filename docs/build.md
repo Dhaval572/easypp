@@ -174,8 +174,10 @@ Put gettext catalogs in `po/<locale>/<domain>.po` and install the gettext
 tools to make `msgfmt` available. Easypp compiles catalogs to the standard
 `locale/<locale>/LC_MESSAGES/<domain>.mo` layout. It adds the generated data
 directory to `XDG_DATA_DIRS` for programs and tests and installs the catalogs
-under `share/locale`. Projects that use plain libintl can pass the generated
-locale directory to `bindtextdomain`.
+under `share/locale`. CMake exports build the catalogs in the build directory's
+`share/locale`, expose them to CTest through `XDG_DATA_DIRS`, and install them
+to `CMAKE_INSTALL_LOCALEDIR`. Projects that use plain libintl can pass the
+generated locale directory to `bindtextdomain`.
 
 ### C++ modules and header units
 

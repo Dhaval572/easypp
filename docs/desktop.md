@@ -24,7 +24,7 @@
     If the XML names custom C++ types, put their declarations or includes in
     `dbus/types.h`. Every proxy and adaptor generated for the component
     includes that header.
-    `easypp export-cmake` cannot export this generation step yet.
+    `easypp export-cmake` also generates proxies and typed adaptors.
   - **Wayland**: include `<qwayland-example-protocol.h>` to generate Qt
     client bindings for `example-protocol.xml`. Keep the XML inside the
     component or install it through a Wayland protocol package. Easypp also

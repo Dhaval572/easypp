@@ -89,6 +89,59 @@ int main(void) {
     let prefix = p.dir.join("prefix");
     p.ok(&["install", "--release", "--prefix", prefix.to_str().unwrap()]);
     assert!(prefix.join("share").join(compiled).is_file());
+
+    if have("cmake") && have("ninja") {
+        p.ok(&["export-cmake"]);
+        run_cmake(
+            &p,
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DCMAKE_INSTALL_LOCALEDIR=share/custom locale",
+            ],
+        );
+        let build = |target| run_cmake(&p, &["--build", "build-cmake", "--target", target]);
+        assert!(build("check_catalog").contains("LC_MESSAGES/hello.mo"));
+        assert!(!build("check_catalog").contains("LC_MESSAGES/hello.mo"));
+        let catalog_path = p.dir.join("build-cmake/share").join(compiled);
+        assert!(catalog_path.is_file());
+        let output = Command::new("ctest")
+            .args(["--test-dir", "build-cmake", "--output-on-failure"])
+            .current_dir(&p.dir)
+            .env("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        p.write(catalog, "msgid \"hello\"\nmsgstr \"salut\"\n");
+        assert!(build("check").contains("LC_MESSAGES/hello.mo"));
+        assert!(
+            fs::read(catalog_path)
+                .unwrap()
+                .windows(5)
+                .any(|bytes| bytes == b"salut")
+        );
+        let prefix = p.dir.join("cmake-prefix");
+        run_cmake(
+            &p,
+            &[
+                "--install",
+                "build-cmake",
+                "--prefix",
+                prefix.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            prefix
+                .join("share/custom locale/fr/LC_MESSAGES/hello.mo")
+                .is_file()
+        );
+    }
+
     p.remove(catalog);
     p.ok(&["build", "--release"]);
     assert!(
@@ -471,6 +524,71 @@ int main(int argc, char **argv) {
     assert_eq!(build().matches("Generating qdbusxml2cpp").count(), 2);
     project.remove("build/release/gen/bin/echo/dbus/echo_proxy.h");
     assert_eq!(build().matches("Generating qdbusxml2cpp").count(), 1);
+
+    if have("cmake") && have("ninja") {
+        project.ok(&["export-cmake"]);
+        run_cmake(
+            &project,
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ],
+        );
+        let build = || run_cmake(&project, &["--build", "build-cmake", "-j2"]);
+        let generated = "build-cmake/src/bin/echo/easypp-qt-dbus/echo/dbus";
+        build();
+        let output = Command::new(project.dir.join("build-cmake/echo"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        assert!(!build().contains("Generating"));
+        for (path, body) in [
+            (types_header, format!("{types}// Updated again.\n")),
+            (schema, xml.to_owned()),
+        ] {
+            project.write(path, &body);
+            let output = build();
+            assert!(
+                output.contains("Generating easypp-qt-dbus/echo/dbus/echo_proxy.cpp"),
+                "{output}"
+            );
+            assert!(
+                output.contains("Generating easypp-qt-dbus/echo/dbus/echo_adaptor.cpp"),
+                "{output}"
+            );
+        }
+        project.remove(&format!("{generated}/echo_proxy.h"));
+        let output = build();
+        assert!(
+            output.contains("Generating easypp-qt-dbus/echo/dbus/echo_proxy.cpp"),
+            "{output}"
+        );
+        assert!(
+            !output.contains("Generating easypp-qt-dbus/echo/dbus/echo_adaptor.cpp"),
+            "{output}"
+        );
+    }
+}
+
+fn run_cmake(project: &Project, args: &[&str]) -> String {
+    let output = Command::new("cmake")
+        .args(args)
+        .current_dir(&project.dir)
+        .env("CC", "clang")
+        .env("CXX", "clang++")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "cmake {args:?}:\n{}",
+        text(&output)
+    );
+    text(&output)
 }
 
 #[test]
