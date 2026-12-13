@@ -36,7 +36,9 @@ use easypp_deps::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub use crate::builder::generator_hook::{SCRIPT as GENERATOR_SCRIPT, exists as has_generator};
+pub use crate::builder::generator_hook::{
+    GeneratorExport, SCRIPT as GENERATOR_SCRIPT, exists as has_generator,
+};
 
 #[derive(Debug)]
 pub struct Library {
@@ -103,6 +105,8 @@ pub enum Kind {
 pub struct Target {
     pub name: String,
     pub kind: Kind,
+    /// The component's source directory or single-file entry point.
+    pub entry: PathBuf,
     /// Source directory relative to the project root.
     pub dir: PathBuf,
     pub sources: Vec<PathBuf>,
@@ -142,6 +146,10 @@ pub struct Project {
 }
 
 impl Project {
+    pub fn generator_export(&self) -> Option<&GeneratorExport> {
+        self.generated.export.as_ref()
+    }
+
     pub fn generated_files<'a>(
         &'a self,
         component: &Path,
@@ -198,6 +206,17 @@ pub fn load_for_build(
 ) -> Result<Project, String> {
     load_project(root, opts, executables.clone(), || {
         generator_hook::generate(root, opts, &executables, |_| {})
+    })
+}
+
+/// Prepare the files that source discovery needs and preserve the declared jobs.
+pub fn load_for_export(
+    root: &Path,
+    opts: &Options,
+    executables: ExecutableSelection,
+) -> Result<Project, String> {
+    load_project(root, opts, executables.clone(), || {
+        generator_hook::generate_for_export(root, opts, &executables)
     })
 }
 
@@ -898,13 +917,14 @@ fn discover_targets(
             Kind::Test => &mut tests,
         };
         let dir = if entry.is_dir() {
-            entry
+            entry.clone()
         } else {
             entry.parent().unwrap().to_path_buf()
         };
         targets.push(Target {
             name,
             kind,
+            entry,
             dir,
             sources,
             libs,

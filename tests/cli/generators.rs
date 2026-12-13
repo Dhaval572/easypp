@@ -1,4 +1,4 @@
-use super::support::{Project, easypp, have};
+use super::support::{Project, easypp, have, text};
 use std::{
     fs,
     process::Command,
@@ -149,6 +149,177 @@ else:
 }
 
 #[test]
+fn cmake_exports_project_generator_jobs_and_installs_generated_headers() {
+    if !have("python3") || !have("cmake") || !have("ninja") {
+        return;
+    }
+    let project = Project::temporary("export-generator");
+    let script = r#"import json
+import sys
+from pathlib import Path
+
+if sys.argv[1] == "plan":
+    extra = ["extra.hpp"] if Path("data/layout").read_text() == "extra" else []
+    print(json.dumps({"plan_inputs": ["data/layout"], "jobs": [
+        {"name": "text", "component": "src/libs/message",
+         "inputs": ["data/message.txt"], "outputs": ["data/message.txt"]},
+        {"name": "library", "component": "src/libs/message",
+         "generated_inputs": ["data/message.txt"], "outputs": ["api.hpp", "message.cpp"]},
+        {"name": "constants", "component": "src/libs/constants", "outputs": ["constants.hpp"]},
+        {"name": "executable", "component": "src/bin/app.cpp", "outputs": ["suffix.hpp"] + extra},
+    ]}))
+else:
+    name = sys.argv[2]
+    output = Path(sys.argv[3])
+    if name == "text":
+        (output / "data/message.txt").write_text(Path("data/message.txt").read_text())
+    elif name == "library":
+        (output / "api.hpp").write_text("const char *message();\n")
+        body = json.dumps((output / "data/message.txt").read_text())
+        (output / "message.cpp").write_text('#include "api.hpp"\nconst char *message() { return ' + body + '; }\n')
+    elif name == "constants":
+        (output / "constants.hpp").write_text('inline const char *punctuation = "!";\n')
+    else:
+        (output / "suffix.hpp").write_text('inline const char *suffix = "!";\n')
+        if Path("data/layout").read_text() == "extra":
+            (output / "extra.hpp").write_text("// An output added after the original export.\n")
+"#;
+    project
+        .write("easypp/generate.py", script)
+        .write("data/message.txt", "before")
+        .write("data/layout", "standard")
+        .write("src/libs/message/.keep", "")
+        .write("src/libs/constants/.keep", "")
+        .write("src/bin/app.cpp", "#include <message/api.hpp>\n#include <constants/constants.hpp>\n#include \"suffix.hpp\"\n#include <cstdio>\nint main() { std::printf(\"%s%s%s\\n\", message(), punctuation, suffix); }\n");
+    project.ok(&["export-cmake"]);
+    project.remove("build");
+
+    let cmake = |args: &[&str]| run_cmake(&project, args);
+    cmake(&[
+        "-S",
+        ".",
+        "-B",
+        "build-cmake",
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DEASYPP_EXECUTABLE=",
+    ]);
+    let build = || cmake(&["--build", "build-cmake", "--target", "app", "-j4"]);
+    let run = || {
+        let output = Command::new(project.dir.join("build-cmake/app"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        text(&output)
+    };
+    let output = build();
+    assert!(output.contains("generate.py (text)"), "{output}");
+    assert!(output.contains("generate.py (library)"), "{output}");
+    assert_eq!(run().trim(), "before!!");
+    assert!(build().contains("no work to do"));
+
+    project.write("data/message.txt", "after");
+    let output = build();
+    assert!(output.contains("generate.py (library)"), "{output}");
+    assert!(!output.contains("generate.py (executable)"), "{output}");
+    assert_eq!(run().trim(), "after!!");
+    let layout = fs::read_dir(project.dir.join("build-cmake/easypp-generated"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let generated = format!(
+        "build-cmake/easypp-generated/{}/src/libs/message/api.hpp",
+        layout.to_string_lossy()
+    );
+    project.remove(&generated);
+    let output = build();
+    assert!(output.contains("generate.py (library)"), "{output}");
+    assert!(!output.contains("generate.py (text)"), "{output}");
+    assert!(project.exists(&generated));
+
+    let prefix = project.dir.join("prefix");
+    cmake(&[
+        "--install",
+        "build-cmake",
+        "--prefix",
+        prefix.to_str().unwrap(),
+    ]);
+    assert!(prefix.join("include/message/api.hpp").is_file());
+    assert!(prefix.join("include/constants/constants.hpp").is_file());
+    let consumer = Project::temporary("installed-generator-library");
+    consumer.write("main.cpp", "#include <message/api.hpp>\n#include <string_view>\nint main() { return std::string_view(message()) != \"after\"; }\n");
+    consumer.write("CMakeLists.txt", "cmake_minimum_required(VERSION 3.25)\nproject(consumer LANGUAGES CXX)\nfind_package(p CONFIG REQUIRED)\nadd_executable(consumer main.cpp)\ntarget_link_libraries(consumer PRIVATE p::message)\n");
+    run_cmake(
+        &consumer,
+        &[
+            "-S",
+            ".",
+            "-B",
+            "build",
+            "-G",
+            "Ninja",
+            &format!("-DCMAKE_PREFIX_PATH={}", prefix.display()),
+        ],
+    );
+    run_cmake(&consumer, &["--build", "build"]);
+    let output = Command::new(consumer.dir.join("build/consumer"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+
+    let bad = script.replace(
+        "        (output / \"api.hpp\").write_text",
+        "        sys.exit(0)\n        (output / \"api.hpp\").write_text",
+    );
+    project.write("easypp/generate.py", &bad);
+    let output = Command::new("cmake")
+        .args(["--build", "build-cmake"])
+        .current_dir(&project.dir)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("did not create declared output"));
+    project.write("easypp/generate.py", script);
+    build();
+    assert_eq!(run().trim(), "after!!");
+
+    project.write("data/layout", "extra");
+    let output = Command::new("cmake")
+        .args(["--build", "build-cmake"])
+        .current_dir(&project.dir)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(
+        text(&output).contains("generator plan changed. Run easypp export-cmake --force"),
+        "{}",
+        text(&output)
+    );
+    project.ok(&["export-cmake", "--force"]);
+    build();
+    assert_eq!(run().trim(), "after!!");
+}
+
+fn run_cmake(project: &Project, args: &[&str]) -> String {
+    let output = Command::new("cmake")
+        .args(args)
+        .current_dir(&project.dir)
+        .env("CC", "clang")
+        .env("CXX", "clang++")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "cmake {args:?}:\n{}",
+        text(&output)
+    );
+    text(&output)
+}
+
+#[test]
 fn generated_qt_resource_manifests_track_their_assets() {
     if !have("python3")
         || !std::process::Command::new("pkg-config")
@@ -191,6 +362,32 @@ else:
     assert!(changed.contains("Generating rcc"), "{changed}");
     assert!(!changed.contains("easypp/generate.py"), "{changed}");
     assert!(changed.lines().any(|line| line == "second"), "{changed}");
+
+    if have("cmake") && have("ninja") {
+        project.ok(&["export-cmake"]);
+        run_cmake(
+            &project,
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ],
+        );
+        let build = || run_cmake(&project, &["--build", "build-cmake", "-j2"]);
+        build();
+        project.write("data/raw.txt", "third");
+        let updated = build();
+        assert!(!updated.contains("generate.py (manifest)"), "{updated}");
+        let output = Command::new(project.dir.join("build-cmake/example"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        assert_eq!(text(&output).trim(), "third");
+    }
 }
 
 #[test]

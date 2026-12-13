@@ -162,8 +162,14 @@ when their declarations, scripts, or inputs change or an output is missing.
 The component can include generated headers and compile generated C and C++
 sources. A generated `.qrc` goes through `rcc`, which also tracks the assets
 it references. The `info` and `doctor` commands inspect the source tree
-without running the hook. CMake export reports an error for projects with
-this hook. Frozen builds and tests reject projects with a hook before invoking
+without running the hook. CMake export runs the hook to discover generated
+sources and records the jobs it found. CMake checks the plan at configure time
+and reconfigures when tracked plan inputs change. The exported build runs the
+jobs with Python 3 and writes their outputs under its own build directory.
+Re-export when the job declarations or the generated source dependencies change. If a
+hook uses its `EASYPP` argument, CMake looks for `easypp` on `PATH` or uses the
+path set in `EASYPP_EXECUTABLE`. It passes an empty argument when Easypp is absent.
+Frozen builds and tests reject projects with a hook before invoking
 Python because the frozen report cannot verify custom generation.
 `easypp test --list` asks the hook for its plan so it can list generated tests
 without running generation jobs.

@@ -441,6 +441,7 @@ fn run_action(
         | Actions::Debug(_)
         | Actions::Install { .. }
         | Actions::Lint => project::load_for_build,
+        Actions::ExportCmake { .. } => project::load_for_export,
         _ => project::load_selected,
     };
     let project = loader(&root, &opts, executables).map_err(|error| {
@@ -496,12 +497,6 @@ fn run_action(
         }
         Actions::Debug(args) => debug_bin(&project, &mut opts, &args, &invoked_from),
         Actions::ExportCmake { force } => {
-            if project::has_generator(&root)? {
-                return Err(format!(
-                    "CMake export cannot represent the generator in {}",
-                    project::GENERATOR_SCRIPT
-                ));
-            }
             let count = export::write(&project, force, opts.shared, project.version.as_deref())?;
             ui::status(
                 "Wrote",

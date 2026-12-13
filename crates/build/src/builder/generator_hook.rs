@@ -36,6 +36,14 @@ pub(crate) struct Generated {
     components: BTreeMap<PathBuf, ComponentFiles>,
     metadata: Vec<PathBuf>,
     inputs: BTreeSet<PathBuf>,
+    pub(crate) export: Option<GeneratorExport>,
+}
+
+#[derive(Debug)]
+pub struct GeneratorExport {
+    pub root: PathBuf,
+    pub jobs: Vec<GeneratorJob>,
+    pub plan_inputs: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -112,20 +120,20 @@ impl Generated {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Hash, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Task {
-    name: String,
-    component: PathBuf,
+pub struct GeneratorJob {
+    pub name: String,
+    pub component: PathBuf,
     #[serde(default)]
-    inputs: Vec<PathBuf>,
+    pub inputs: Vec<PathBuf>,
     #[serde(default)]
-    generated_inputs: Vec<PathBuf>,
-    outputs: Vec<PathBuf>,
+    pub generated_inputs: Vec<PathBuf>,
+    pub outputs: Vec<PathBuf>,
 }
 
 struct TaskPlan {
-    task: Task,
+    task: GeneratorJob,
     directory: PathBuf,
     state: PathBuf,
     dependencies: BTreeSet<String>,
@@ -149,7 +157,7 @@ struct HookPlan {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Declaration {
-    Jobs(Vec<Task>),
+    Jobs(Vec<GeneratorJob>),
     Tracked(TrackedPlan),
 }
 
@@ -157,7 +165,7 @@ enum Declaration {
 #[serde(deny_unknown_fields)]
 struct TrackedPlan {
     plan_inputs: Vec<PathBuf>,
-    jobs: Vec<Task>,
+    jobs: Vec<GeneratorJob>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -300,6 +308,24 @@ pub(crate) fn generate(
     selection: &ExecutableSelection,
     observe: impl FnOnce(&Generated),
 ) -> Result<Generated, String> {
+    generate_selected(root, opts, selection, observe, false)
+}
+
+pub(crate) fn generate_for_export(
+    root: &Path,
+    opts: &Options,
+    selection: &ExecutableSelection,
+) -> Result<Generated, String> {
+    generate_selected(root, opts, selection, |_| {}, true)
+}
+
+fn generate_selected(
+    root: &Path,
+    opts: &Options,
+    selection: &ExecutableSelection,
+    observe: impl FnOnce(&Generated),
+    export: bool,
+) -> Result<Generated, String> {
     let Some(HookPlan {
         python,
         tasks: mut plans,
@@ -322,6 +348,13 @@ pub(crate) fn generate(
     });
 
     let mut generated = Generated::from_plans(plans.values());
+    if export {
+        generated.export = Some(GeneratorExport {
+            root: opts.dir().join("gen/project"),
+            jobs: plans.values().map(|plan| plan.task.clone()).collect(),
+            plan_inputs: inputs.clone(),
+        });
+    }
     generated.inputs.extend(inputs);
     observe(&generated);
     let names: BTreeMap<_, _> = plans
@@ -437,7 +470,7 @@ fn prune_generated(opts: &Options, selection: &ExecutableSelection, generated: &
 fn plan_tasks(
     root: &Path,
     opts: &Options,
-    tasks: Vec<Task>,
+    tasks: Vec<GeneratorJob>,
 ) -> Result<BTreeMap<String, TaskPlan>, String> {
     let mut plans = BTreeMap::new();
     let mut owners = BTreeMap::new();
