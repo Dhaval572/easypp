@@ -16,6 +16,34 @@ pub fn wait_with_progress(
 ) -> io::Result<ExitStatus> {
     let start = Instant::now();
     let mut next = interval;
+    #[cfg(target_os = "linux")]
+    if let Some(pid) = rustix::process::Pid::from_raw(i32::try_from(child.id()).unwrap_or_default())
+        && let Ok(fd) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
+    {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        use rustix::io::Errno;
+
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        loop {
+            let delay = next.saturating_sub(start.elapsed());
+            let Ok(timeout) = Timespec::try_from(delay) else {
+                break;
+            };
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) => {
+                    let elapsed = start.elapsed();
+                    progress(elapsed);
+                    next = elapsed.saturating_add(interval);
+                }
+                Ok(_) if fds[0].revents().intersects(PollFlags::IN | PollFlags::HUP) => {
+                    return child.wait();
+                }
+                Err(Errno::INTR) => {}
+                _ => break,
+            }
+        }
+    }
+
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);

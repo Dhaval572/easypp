@@ -10,15 +10,13 @@ easypp-core.workspace = true
 easypp-deps.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+tempfile = "3"
 turso = { version = "0.8.3", default-features = false }
 
 [target.'cfg(miri)'.dependencies]
 # Turso selects branches without std. Enable its public abort implementation
 # under Miri so it does not depend on the removed nightly abort intrinsic.
 branches = { version = "0.4.6", default-features = false, features = ["std"] }
-
-[dev-dependencies]
-tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

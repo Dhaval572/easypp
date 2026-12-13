@@ -1,4 +1,6 @@
 //! Dependencies between project-local C++ named module units.
+mod cache;
+
 use easypp_core::{
     cond::Conditions,
     depfile,
@@ -9,20 +11,22 @@ use easypp_core::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 type HeaderResolution = Arc<Mutex<Option<PathBuf>>>;
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug, serde::Deserialize, serde::Serialize)]
 struct Unit {
     provides: Option<String>,
     imports: BTreeSet<String>,
     headers: BTreeSet<HeaderUnit>,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize)]
 pub struct HeaderUnit {
     pub name: String,
     pub quoted: bool,
@@ -46,24 +50,27 @@ impl Modules {
     pub fn discover(
         sources: impl Iterator<Item = (PathBuf, Option<String>)>,
         opts: &Options,
+        system: &easypp_deps::system::Snapshot,
+        cache_enabled: bool,
         flags: impl FnMut(&Path, Option<&str>) -> Vec<String>,
     ) -> Result<Self, String> {
         let mut graph = Self::default();
+        let mut lexical = cache::Lexical::load(opts, cache_enabled);
         let mut sources: Vec<_> = sources
             .filter(|(path, _)| Lang::of(path) == Some(Lang::Cpp))
             .filter_map(|(path, library)| {
-                let text = fs::read_to_string(&path).ok()?;
-                let unit = parse(&text);
+                let unit = lexical.parse(&path)?;
                 Some((path, library, unit))
             })
             .collect();
+        lexical.save();
         // Direct declarations are a cheap indication that the project uses
         // named modules. The scanner can also find imports in included headers.
         if sources
             .iter()
             .any(|(_, _, unit)| unit.provides.is_some() || !unit.imports.is_empty())
         {
-            scan_named_modules(&mut sources, opts, flags);
+            scan_named_modules(&mut sources, opts, system, cache_enabled, flags);
         }
         for (path, library, unit) in sources {
             if let Some(name) = &unit.provides
@@ -316,92 +323,253 @@ impl Modules {
     }
 }
 
+#[derive(Hash, serde::Serialize)]
+struct ScanEntry<'a> {
+    directory: &'a Path,
+    file: &'a Path,
+    output: String,
+    arguments: Vec<String>,
+}
+
 fn scan_named_modules(
     sources: &mut [(PathBuf, Option<String>, Unit)],
     opts: &Options,
+    system: &easypp_deps::system::Snapshot,
+    cache_enabled: bool,
     mut flags: impl FnMut(&Path, Option<&str>) -> Vec<String>,
 ) {
-    if !toolchain::clang_cpp() || !process::in_path("clang-scan-deps") {
+    if !toolchain::clang_cpp() {
         return;
     }
+    let Some(scanner) = process::executable_in_path("clang-scan-deps") else {
+        return;
+    };
     let Ok(directory) = std::env::current_dir() else {
         return;
     };
-    let entries: Vec<_> = sources.iter().enumerate()
+    let mut entries: Vec<_> = sources
+        .iter()
+        .enumerate()
         // P1689 can't scan a header-unit import before its PCM exists.
         .filter(|(_, (_, _, unit))| unit.headers.is_empty())
         .map(|(index, (src, library, unit))| {
             let output = format!("easypp-scan-{index}.o");
             let mut arguments = flags(src, library.as_deref());
-            if unit.provides.is_some() || matches!(src.extension().and_then(|s| s.to_str()), Some("cppm" | "ixx" | "ccm" | "cxxm")) {
+            if unit.provides.is_some()
+                || matches!(
+                    src.extension().and_then(|s| s.to_str()),
+                    Some("cppm" | "ixx" | "ccm" | "cxxm")
+                )
+            {
                 arguments.extend(["-x".into(), "c++".into()]);
             }
-            arguments.extend(["-c".into(), src.display().to_string(), "-o".into(), output.clone()]);
-            serde_json::json!({ "directory": directory, "file": src, "output": output, "arguments": arguments })
-        }).collect();
+            arguments.extend([
+                "-c".into(),
+                src.display().to_string(),
+                "-o".into(),
+                output.clone(),
+            ]);
+            ScanEntry {
+                directory: &directory,
+                file: src,
+                output,
+                arguments,
+            }
+        })
+        .collect();
     if entries.is_empty() {
         return;
     }
 
-    // The database is private to this invocation, even during concurrent scans.
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let db = std::env::temp_dir().join(format!("easypp-scan-{}-{nonce}.json", std::process::id()));
-    let Ok(file) = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&db)
+    // These options can change preprocessing through files the scanner's
+    // depfile does not describe, such as a compiler response file.
+    let cache_enabled = cache_enabled
+        && !entries
+            .iter()
+            .flat_map(|entry| &entry.arguments)
+            .any(|arg| {
+                [
+                    "@",
+                    "--config",
+                    "-ivfsoverlay",
+                    "-fmodule-map-file",
+                    "-include-pch",
+                    "-Xclang",
+                ]
+                .iter()
+                .any(|prefix| arg.starts_with(prefix))
+            });
+    let path = opts.dir().join("module-scan-v1.json");
+    let fingerprint = cache_enabled.then(|| scan_fingerprint(&entries, &scanner, system, opts));
+    if let Some(rules) = fingerprint.and_then(|key| cache::load_scan(&path, key)) {
+        apply_scan_rules(sources, rules);
+        return;
+    }
+
+    let Ok(temporary) = tempfile::tempdir() else {
+        return;
+    };
+    let db = temporary.path().join("compile_commands.json");
+    let depfiles: Vec<_> = if cache_enabled {
+        entries
+            .iter_mut()
+            .map(|entry| {
+                let file = temporary.path().join(&entry.output).with_extension("d");
+                entry
+                    .arguments
+                    .extend(["-MD".into(), "-MF".into(), file.display().to_string()]);
+                file
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let Ok(file) = fs::File::create(&db) else {
+        return;
+    };
+    if serde_json::to_writer(file, &entries).is_err() {
+        return;
+    }
+    let count = entries.len();
+    let started = SystemTime::now();
+    let Ok(output) = Command::new(&scanner)
+        .arg("-format=p1689")
+        .arg(format!("-compilation-database={}", db.display()))
+        .arg("-j")
+        .arg(opts.jobs.to_string())
+        .output()
     else {
         return;
     };
-    let result = serde_json::to_writer(file, &entries).ok().and_then(|()| {
-        Command::new("clang-scan-deps")
-            .arg("-format=p1689")
-            .arg(format!("-compilation-database={}", db.display()))
-            .arg("-j")
-            .arg(opts.jobs.to_string())
-            .output()
-            .ok()
-    });
-    let _ = fs::remove_file(&db);
-    let Some(output) = result else { return };
     let Ok(document) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
         return;
     };
-    let Some(rules) = document["rules"].as_array() else {
+    let Some(scanned) = document["rules"].as_array() else {
         return;
     };
-    for rule in rules {
-        let Some(index) = rule["primary-output"]
-            .as_str()
-            .and_then(|output| {
-                Path::new(output)
-                    .file_name()?
-                    .to_str()?
-                    .strip_prefix("easypp-scan-")
+    let rules: Vec<_> = scanned
+        .iter()
+        .filter_map(|rule| {
+            let index = Path::new(rule["primary-output"].as_str()?)
+                .file_name()?
+                .to_str()?
+                .strip_prefix("easypp-scan-")?
+                .strip_suffix(".o")?
+                .parse()
+                .ok()?;
+            let provides = rule["provides"]
+                .as_array()
+                .and_then(|entries| entries.first())
+                .and_then(|entry| entry["logical-name"].as_str())
+                .map(str::to_owned);
+            let imports = rule["requires"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["logical-name"].as_str().map(str::to_owned))
+                .collect();
+            Some(cache::Rule {
+                index,
+                provides,
+                imports,
             })
-            .and_then(|output| output.strip_suffix(".o")?.parse::<usize>().ok())
-        else {
-            continue;
-        };
-        let Some((_, _, unit)) = sources.get_mut(index) else {
-            continue;
-        };
-        // Failed units (for example those needing generated Qt headers) can be
-        // absent from otherwise valid output. Leave their source-text plan intact.
-        unit.provides = rule["provides"]
-            .as_array()
-            .and_then(|entries| entries.first())
-            .and_then(|entry| entry["logical-name"].as_str())
-            .map(str::to_owned);
-        unit.imports = rule["requires"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry["logical-name"].as_str().map(str::to_owned))
-            .collect();
+        })
+        .collect();
+    // Failed units can be absent, for example when Qt headers have not yet
+    // been generated. Apply partial answers for this invocation only.
+    apply_scan_rules(sources, rules.iter().cloned());
+    if let Some(key) = fingerprint
+        && output.status.success()
+        && rules.len() == count
+        && let Some(files) = scan_inputs(&depfiles, &directory)
+    {
+        cache::save_scan(&path, key, files, rules, started);
+    }
+}
+
+fn scan_fingerprint(
+    entries: &[ScanEntry<'_>],
+    scanner: &Path,
+    system: &easypp_deps::system::Snapshot,
+    opts: &Options,
+) -> u64 {
+    let mut key = DefaultHasher::new();
+    process::program_identity(scanner).hash(&mut key);
+    system.fingerprint().hash(&mut key);
+    let mut environment: Vec<_> = std::env::vars_os().collect();
+    environment.sort_unstable();
+    environment.hash(&mut key);
+    entries.hash(&mut key);
+    let project = entries[0].directory;
+    let source_tree = project.join("src");
+    let generated_tree = project.join(opts.dir()).join("gen");
+    for root in [&source_tree, &generated_tree] {
+        easypp_core::layout::hash_directory_tree(root, &mut key);
+    }
+    let mut include_dirs = BTreeSet::new();
+    for entry in entries {
+        let mut args = entry.arguments.iter().map(String::as_str);
+        while let Some(arg) = args.next() {
+            if let Some(dir) = ["-I", "-isystem", "-iquote", "-idirafter", "-F"]
+                .iter()
+                .find_map(|prefix| arg.strip_prefix(prefix))
+            {
+                let dir = if dir.is_empty() {
+                    args.next().unwrap_or(".")
+                } else {
+                    dir
+                };
+                include_dirs.insert(Path::new(dir));
+            }
+        }
+    }
+    let mut additional_trees = BTreeSet::new();
+    for dir in include_dirs
+        .into_iter()
+        .chain(system.include_dirs.iter().map(PathBuf::as_path))
+    {
+        process::file_stamp(Some(dir)).hash(&mut key);
+        if let Ok(resolved) = project.join(dir).canonicalize()
+            && resolved != project
+            && resolved.starts_with(project)
+            && !resolved.starts_with(&source_tree)
+            && !resolved.starts_with(&generated_tree)
+        {
+            additional_trees.insert(resolved);
+        }
+    }
+    for root in additional_trees {
+        easypp_core::layout::hash_directory_tree(&root, &mut key);
+    }
+    key.finish()
+}
+
+fn scan_inputs(depfiles: &[PathBuf], root: &Path) -> Option<BTreeSet<PathBuf>> {
+    let mut files = BTreeSet::new();
+    for depfile in depfiles {
+        let paths = depfile::paths(&fs::read_to_string(depfile).ok()?);
+        if paths.is_empty() {
+            return None;
+        }
+        files.extend(paths.into_iter().map(|path| root.join(path)));
+    }
+    let directories: BTreeSet<_> = files
+        .iter()
+        .filter_map(|path| path.parent().map(Path::to_path_buf))
+        .collect();
+    files.extend(directories);
+    Some(files)
+}
+
+fn apply_scan_rules(
+    sources: &mut [(PathBuf, Option<String>, Unit)],
+    rules: impl IntoIterator<Item = cache::Rule>,
+) {
+    for rule in rules {
+        if let Some((_, _, unit)) = sources.get_mut(rule.index) {
+            unit.provides = rule.provides;
+            unit.imports = rule.imports;
+        }
     }
 }
 

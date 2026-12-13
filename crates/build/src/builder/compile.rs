@@ -261,32 +261,74 @@ pub(super) fn base_includes() -> Vec<String> {
     vec![format!("-I{}", LIBS_DIR)]
 }
 
-fn compile_flags(
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) struct CompileClass {
+    lang: Lang,
+    third_party: bool,
+    grammar: bool,
+    generated_c: bool,
+    wayland: bool,
+}
+
+impl CompileClass {
+    pub(super) fn of(src: &Path, generated_dir: &Path) -> Self {
+        let lang = Lang::of(src).expect("only sources are compiled");
+        let generated = src.starts_with(generated_dir);
+        let grammar = generated
+            && src.parent().is_some_and(|parent| {
+                parent.ends_with("grammar")
+                    || (parent.extension().is_some_and(|ext| ext == "bison")
+                        && parent
+                            .parent()
+                            .is_some_and(|path| path.ends_with("grammar")))
+            });
+        Self {
+            lang,
+            third_party: src.starts_with("src/thirdparty"),
+            grammar,
+            generated_c: generated && lang == Lang::C,
+            wayland: generated
+                && src
+                    .parent()
+                    .is_some_and(|parent| parent.ends_with("wayland-protocols")),
+        }
+    }
+}
+
+pub(super) fn compile_class_flags(
     project: &Project,
     opts: &Options,
-    src: &Path,
+    class: CompileClass,
     system_cflags: &[String],
+    standard_module: bool,
 ) -> Vec<String> {
-    let mut flags = source_flags(opts, src, &project.system_includes, system_cflags);
-    if Lang::of(src) == Some(Lang::Cuda) {
+    let mut flags = source_class_flags(opts, class, &project.system_includes, system_cflags);
+    if class.lang == Lang::Cuda {
         let cuda = project.cuda.as_ref().expect("discovered CUDA toolkit");
         flags[0] = path_str(&cuda.nvcc);
         flags.extend(cuda.architecture_flag());
     }
-    if project.modules.is_standard_source(src) {
+    if standard_module {
         flags.push("-w".into());
     }
-    if src.starts_with(opts.dir().join("gen")) && Lang::of(src) == Some(Lang::C) {
+    if class.generated_c {
         flags.push("-Wno-overlength-strings".into());
-        if src
-            .parent()
-            .is_some_and(|parent| parent.ends_with("wayland-protocols"))
-        {
+        if class.wayland {
             // wayland-scanner emits zero-length arrays for protocols with no argument types.
             flags.push("-Wno-pedantic".into());
         }
     }
     flags
+}
+
+fn compile_flags(project: &Project, opts: &Options, src: &Path, cflags: &[String]) -> Vec<String> {
+    compile_class_flags(
+        project,
+        opts,
+        CompileClass::of(src, &opts.dir().join("gen")),
+        cflags,
+        project.modules.is_standard_source(src),
+    )
 }
 
 pub(crate) fn source_flags(
@@ -295,18 +337,24 @@ pub(crate) fn source_flags(
     system_includes: &[PathBuf],
     system_cflags: &[String],
 ) -> Vec<String> {
-    let lang = Lang::of(src).expect("only sources are compiled");
+    source_class_flags(
+        opts,
+        CompileClass::of(src, &opts.dir().join("gen")),
+        system_includes,
+        system_cflags,
+    )
+}
+
+fn source_class_flags(
+    opts: &Options,
+    class: CompileClass,
+    system_includes: &[PathBuf],
+    system_cflags: &[String],
+) -> Vec<String> {
+    let lang = class.lang;
     // Third-party code is not the student's: the GNU dialect (it often relies on
     // extensions) and no warnings, so it can never break a -Werror build.
-    let third_party = src.starts_with("src/thirdparty");
-    let generated_grammar = src.starts_with(opts.dir().join("gen"))
-        && src.parent().is_some_and(|parent| {
-            parent.ends_with("grammar")
-                || (parent.extension().is_some_and(|ext| ext == "bison")
-                    && parent
-                        .parent()
-                        .is_some_and(|path| path.ends_with("grammar")))
-        });
+    let third_party = class.third_party;
     let std = match (lang, third_party) {
         (Lang::C, false) => C_STD,
         (Lang::Cpp, false) => CPP_STD,
@@ -329,7 +377,7 @@ pub(crate) fn source_flags(
     } else {
         cmd.extend(WARNINGS.map(String::from));
     }
-    if generated_grammar {
+    if class.grammar {
         let flags = if lang == Lang::Cpp {
             grammar::CPP_FLAGS
         } else {

@@ -241,8 +241,8 @@ locale directory to `bindtextdomain`.
 
 - **Builds are incremental and parallel**: clang depfiles track headers,
   and anything whose flags changed is rebuilt.
-  `compile_commands.json` is written at the project root (where clangd, VS Code
-  and CLion look) on every build. `easypp watch` keeps it up to date while you
+  Easypp keeps `compile_commands.json` up to date at the project root, where
+  clangd, VS Code and CLion look. `easypp watch` keeps it up to date while you
   edit: adding a file, a library or a system `#include` updates it within half
   a second, without building. In Qt projects it also runs moc, uic and rcc, so
   a new `ui_form.h` exists as soon as `form.ui` is saved.
@@ -257,12 +257,13 @@ locale directory to `bindtextdomain`.
   Compiler cache entries can be reused after `easypp clean`.
 - **Discovery cache**: `build/easypp.db` (an embedded Turso database) stores the
   compiler's search paths, the parsed pkg-config index, which system library
-  each header maps to, and each source file's `#include` list. The first build
-  fills it, which takes about 0.2 s longer. Later runs skip detection, so a
-  no-op build takes about 10 ms instead of about 100 ms. The system part is
-  redone when clang, pkg-config, `PKG_CONFIG_PATH` or any include, library or
-  pkg-config folder changes. `--no-cache` ignores the cache, and `easypp clean`
-  deletes it.
+  each header maps to, and each source file's `#include` list. Native projects
+  can reuse host discovery through the user cache directory
+  (`$XDG_CACHE_HOME/easypp/toolchains` when set). Cross-target settings, Conan
+  metadata, and explicit compiler flags use project-local discovery.
+  Easypp refreshes discovery when the toolchain or its search paths change.
+  Named modules also cache Clang's dependency scan and track its source and
+  header inputs. `--no-cache` bypasses discovery caches.
 
 ## Comparing build environments
 

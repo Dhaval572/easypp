@@ -28,7 +28,7 @@ const FALLBACK_PC_DIRS: &[&str] = &[
     "/usr/share/pkgconfig",
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Package {
     pub name: String,
     /// `-I` folders from Cflags, minus the compiler's default ones.
@@ -42,7 +42,7 @@ pub struct Package {
 /// Everything learned by asking clang and reading pkg-config files. This is
 /// the slow part of start-up (tens of milliseconds), so it is cached per
 /// project and only redone when [`Snapshot::fingerprint`] changes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Snapshot {
     /// The compiler's `#include <...>` search list.
     pub include_dirs: Vec<PathBuf>,
@@ -59,6 +59,57 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn detect_with_host_cache() -> Self {
+        let Some(path) = host_cache_path() else {
+            return Self::detect();
+        };
+        #[derive(serde::Deserialize, serde::Serialize)]
+        struct Cached<S> {
+            fingerprint: u64,
+            snapshot: S,
+        }
+        if let Ok(file) = easypp_core::generated::open_regular(&path)
+            && let Ok(cached) =
+                serde_json::from_reader::<_, Cached<Self>>(std::io::BufReader::new(file))
+            && cached.fingerprint == cached.snapshot.host_cache_fingerprint()
+        {
+            return cached.snapshot;
+        }
+
+        let snapshot = Self::detect();
+        let cached = Cached {
+            fingerprint: snapshot.host_cache_fingerprint(),
+            snapshot: &snapshot,
+        };
+        if let Ok(content) = serde_json::to_string(&cached) {
+            let _ = easypp_core::generated::write_if_changed(&path, &content);
+        }
+        snapshot
+    }
+
+    fn host_cache_fingerprint(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let mut key = DefaultHasher::new();
+        self.fingerprint().hash(&mut key);
+        // A new checkout must see edits to installed metadata made in place,
+        // even when the containing directory's timestamp is unchanged.
+        let files: BTreeSet<_> = self
+            .pc_dirs
+            .iter()
+            .filter_map(|directory| fs::read_dir(directory).ok())
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "pc"))
+            .collect();
+        for path in files {
+            path.hash(&mut key);
+            process::file_stamp(Some(&path)).hash(&mut key);
+        }
+        key.finish()
+    }
+
     pub fn detect() -> Snapshot {
         let mut include_dirs = compiler_include_dirs(None);
         if include_dirs.is_empty() {
@@ -403,6 +454,7 @@ fn compiler_lib_dirs(driver: &str, flags: &[String]) -> Vec<PathBuf> {
 fn pkg_config_paths() -> Vec<PathBuf> {
     crate::conan::package_dir()
         .into_iter()
+        .filter(|path| path.is_dir())
         .map(Path::to_path_buf)
         .chain(
             std::env::var_os("PKG_CONFIG_PATH")
@@ -410,6 +462,69 @@ fn pkg_config_paths() -> Vec<PathBuf> {
                 .flat_map(std::env::split_paths),
         )
         .collect()
+}
+
+fn host_cache_path() -> Option<PathBuf> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    // Keep Conan overlays and explicit compiler options, including relative
+    // response files and search flags, in the checkout's existing cache.
+    if crate::conan::package_dir().is_some_and(Path::is_dir)
+        || [Lang::C, Lang::Cpp]
+            .into_iter()
+            .any(|lang| toolchain::compile_flags(lang).next().is_some())
+        || !toolchain::link_flags().is_empty()
+    {
+        return None;
+    }
+    let search_paths = [
+        "CPATH",
+        "C_INCLUDE_PATH",
+        "CPLUS_INCLUDE_PATH",
+        "LIBRARY_PATH",
+        "PKG_CONFIG_PATH",
+        "PKG_CONFIG_LIBDIR",
+        "COMPILER_PATH",
+    ];
+    if search_paths
+        .iter()
+        .filter_map(std::env::var_os)
+        .any(|value| std::env::split_paths(&value).any(|path| !path.is_absolute()))
+    {
+        return None;
+    }
+
+    if ["SDKROOT", "GCC_EXEC_PREFIX"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .any(|value| !value.is_empty() && !Path::new(&value).is_absolute())
+    {
+        return None;
+    }
+
+    let root = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|home| {
+                    home.join(if cfg!(target_os = "macos") {
+                        "Library/Caches"
+                    } else {
+                        ".cache"
+                    })
+                })
+        })?;
+    let mut key = DefaultHasher::new();
+    toolchain::host(Lang::C).hash(&mut key);
+    toolchain::host(Lang::Cpp).hash(&mut key);
+    toolchain::environment_identity().hash(&mut key);
+    Some(
+        root.join("easypp/toolchains")
+            .join(format!("host-v1-{:016x}.json", key.finish())),
+    )
 }
 
 pub(crate) fn pkg_config_command() -> Command {

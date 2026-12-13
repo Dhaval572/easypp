@@ -153,7 +153,7 @@ impl Resolver {
     /// third-party header.
     pub(super) fn scan(
         &self,
-        files: Vec<PathBuf>,
+        files: &[PathBuf],
         own_lib: Option<&str>,
         modules: &Modules,
         check_header: Option<(&System, HeaderCheck<'_>)>,
@@ -169,7 +169,7 @@ impl Resolver {
             .collect();
         visited.extend(work.iter().cloned());
         // The component's own files, to report which of them need moc.
-        let own: HashMap<PathBuf, PathBuf> = work.iter().cloned().zip(files).collect();
+        let own: HashMap<PathBuf, &PathBuf> = work.iter().cloned().zip(files).collect();
         let mut moc = Vec::new();
         let mut defines_main = false;
         let mut macro_include = false;
@@ -189,7 +189,7 @@ impl Resolver {
             {
                 if include == MOC_MARKER {
                     if let Some(original) = own.get(&file) {
-                        moc.push(original.clone());
+                        moc.push((*original).clone());
                     }
                     continue;
                 }
@@ -210,7 +210,7 @@ impl Resolver {
                         ));
                     }
                     if let Some((system, check)) = check_header {
-                        check(system, include, own.get(&file).unwrap_or(&file));
+                        check(system, include, own.get(&file).copied().unwrap_or(&file));
                     }
                     external.insert(include.to_string());
                     continue;

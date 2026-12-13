@@ -133,7 +133,7 @@ pub struct Cache {
     headers: HashMap<String, Option<SysDep>>,
     flags: HashMap<String, Flags>,
     index: IncludeIndex,
-    /// Set when the system had to be detected again this run.
+    /// Set when this project needs a fresh system snapshot.
     redetected: bool,
 }
 
@@ -351,7 +351,9 @@ impl Cache {
         self.stored = None;
         self.headers.clear();
         self.flags.clear();
-        System::detect(cross)
+        cross.map_or_else(System::detect_cached_host, |target| {
+            System::detect(Some(target))
+        })
     }
 
     pub fn take_index(&mut self) -> IncludeIndex {

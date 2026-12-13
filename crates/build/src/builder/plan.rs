@@ -1,7 +1,8 @@
 //! Build inputs, code generation, and the editor compilation database.
 
 use super::compile::{
-    base_includes, compile_command, compile_header_units, compile_units, source_flags,
+    CompileClass, base_includes, compile_class_flags, compile_command, compile_header_units,
+    compile_units, source_flags,
 };
 use super::jobs::{Job, auxiliary_outputs, outputs_up_to_date, run_jobs};
 use super::{mtime, object_path, path_str};
@@ -17,10 +18,55 @@ use easypp_deps::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// Written at the project root, where every LSP looks for it.
 pub const COMPILE_DB: &str = "compile_commands.json";
+
+#[derive(Hash, serde::Serialize)]
+struct CompileEntry<'a> {
+    directory: &'a str,
+    file: String,
+    output: String,
+    arguments: Vec<String>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct DatabaseStamp {
+    entries: u64,
+    modified: SystemTime,
+    size: u64,
+    preserved: Vec<PathBuf>,
+}
+
+impl DatabaseStamp {
+    fn current(&self, entries: u64, root: &Path) -> bool {
+        self.entries == entries
+            && fs::symlink_metadata(COMPILE_DB).is_ok_and(|info| {
+                info.is_file()
+                    && info.len() == self.size
+                    && info.modified().ok() == Some(self.modified)
+            })
+            && self.preserved.iter().all(|file| root.join(file).is_file())
+    }
+
+    fn record(path: &Path, entries: u64, preserved: Vec<PathBuf>) {
+        if let Ok(info) = fs::symlink_metadata(COMPILE_DB)
+            && info.is_file()
+            && let Ok(modified) = info.modified()
+            && let Ok(content) = serde_json::to_string(&Self {
+                entries,
+                modified,
+                size: info.len(),
+                preserved,
+            })
+        {
+            let _ = generated::write_if_changed(path, &content);
+        }
+    }
+}
 
 /// A library or program with everything needed to build it, including the
 /// files Qt's code generators produce for it.
@@ -236,31 +282,93 @@ impl<'a> BuildPlan<'a> {
         )
     }
 
+    fn editor_sources<'b>(&self, component: &'b Component) -> impl Iterator<Item = &'b PathBuf> {
+        component
+            .sources
+            .iter()
+            .filter(|src| src.starts_with("src") || self.project.generated.owner(src).is_some())
+    }
+
+    fn editor_entries<'b>(&self, directory: &'b str) -> Vec<CompileEntry<'b>> {
+        self.components()
+            .flat_map(|component| {
+                self.editor_sources(component).map(|src| {
+                    let obj = object_path(self.opts, src);
+                    CompileEntry {
+                        directory,
+                        file: path_str(src),
+                        output: path_str(&obj),
+                        arguments: compile_command(
+                            self.project,
+                            self.opts,
+                            src,
+                            &obj,
+                            &component.cflags,
+                        ),
+                    }
+                })
+            })
+            .collect()
+    }
+
+    fn hash_editor_templates(&self, directory: &str, key: &mut DefaultHasher) {
+        directory.hash(key);
+        let output = self.opts.dir();
+        output.hash(key);
+        let generated = output.join("gen");
+        for component in self.components() {
+            let mut classes = HashMap::new();
+            for src in self.editor_sources(component) {
+                let class = CompileClass::of(src, &generated);
+                let arguments = classes.entry(class).or_insert_with(|| {
+                    let mut flags = DefaultHasher::new();
+                    compile_class_flags(self.project, self.opts, class, &component.cflags, false)
+                        .hash(&mut flags);
+                    flags.finish()
+                });
+                src.hash(key);
+                arguments.hash(key);
+            }
+        }
+    }
+
     /// Rewrites the editor's compilation database when its contents change.
     /// Returns the number of entries when the file was written.
     pub fn write_compile_commands(&self) -> Result<Option<usize>, String> {
         let (project, opts) = (self.project, self.opts);
         let directory = path_str(&project.root);
         let path = Path::new(COMPILE_DB);
+        let active = (!project.modules.is_empty()).then(|| self.editor_entries(&directory));
+        let stamp = opts.cache_dir().join("compile-db-v1.json");
+        let mut key = DefaultHasher::new();
+        if let Some(active) = &active {
+            active.hash(&mut key);
+        } else {
+            self.hash_editor_templates(&directory, &mut key);
+        }
+        project.executables.binaries.hash(&mut key);
+        project.executables.tests.hash(&mut key);
+        project.executables.name.hash(&mut key);
+        let key = key.finish();
+        // Older versions wrote it under build/, where a stale copy can confuse editors.
+        let _ = generated::remove_file(&Path::new(BUILD_DIR).join(COMPILE_DB));
+        if opts.cache
+            && let Ok(file) = generated::open_regular(&stamp)
+            && let Ok(previous) =
+                serde_json::from_reader::<_, DatabaseStamp>(std::io::BufReader::new(file))
+            && previous.current(key, &project.root)
+        {
+            return Ok(None);
+        }
+
         let previous = fs::read_to_string(path).ok();
-        let mut entries: Vec<_> = self
-            .components()
-            .flat_map(|component| {
-                component
-                    .sources
-                    .iter()
-                    .filter(|src| src.starts_with("src") || project.generated.owner(src).is_some())
-                    .map(|src| {
-                        let obj = object_path(opts, src);
-                        serde_json::json!({
-                            "directory": directory,
-                            "file": path_str(src),
-                            "output": path_str(&obj),
-                            "arguments": compile_command(project, opts, src, &obj, &component.cflags),
-                        })
-                    })
-            })
-            .collect();
+        let mut entries: Vec<_> = active
+            .unwrap_or_else(|| self.editor_entries(&directory))
+            .into_iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("cannot serialize {COMPILE_DB}: {e}"))?;
+        let mut preserved = Vec::new();
         if project.executables != ExecutableSelection::ALL
             && let Some(previous) = &previous
             && let Ok(previous) = serde_json::from_str::<Vec<serde_json::Value>>(previous)
@@ -287,21 +395,26 @@ impl<'a> BuildPlan<'a> {
                             .is_some_and(|entry| entry != *name)
                     })
                 });
-                (unselected || other_name) && project.root.join(file).is_file()
+                let keep = (unselected || other_name) && project.root.join(file).is_file();
+                if keep {
+                    preserved.push(file.to_path_buf());
+                }
+                keep
             }));
         }
         let mut content = serde_json::to_string_pretty(&entries)
             .map_err(|e| format!("cannot serialize {COMPILE_DB}: {e}"))?;
         content.push('\n');
 
-        // Older versions wrote it under build/, where a stale copy can confuse editors.
-        let _ = generated::remove_file(&Path::new(BUILD_DIR).join(COMPILE_DB));
-        if previous.as_deref() == Some(content.as_str()) {
-            return Ok(None);
+        let changed = previous.as_deref() != Some(content.as_str());
+        if changed {
+            generated::publish(path, &content, true)
+                .map_err(|e| format!("cannot write {COMPILE_DB}: {e}"))?;
         }
-        generated::publish(path, &content, true)
-            .map_err(|e| format!("cannot write {COMPILE_DB}: {e}"))?;
-        Ok(Some(entries.len()))
+        if opts.cache {
+            DatabaseStamp::record(&stamp, key, preserved);
+        }
+        Ok(changed.then_some(entries.len()))
     }
 }
 

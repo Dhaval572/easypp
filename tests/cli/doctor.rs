@@ -1,6 +1,70 @@
 use super::support::*;
 
 #[test]
+fn fresh_checkouts_reuse_host_discovery_with_the_same_toolchain() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(compiler) = easypp_core::process::executable_in_path("clang") else {
+        return;
+    };
+    let shared = Project::temporary("shared-toolchain-host");
+    shared.write(
+        "clang",
+        "#!/bin/sh\nprintf 'probe\\n' >> \"$HOST_PROBES\"\nexec \"$REAL_CLANG\" \"$@\"\n",
+    );
+    shared.write(
+        "pc/fixture.pc",
+        "Name: fixture\nDescription: fixture\nVersion: 1\n",
+    );
+    fs::set_permissions(shared.dir.join("clang"), fs::Permissions::from_mode(0o755)).unwrap();
+    let log = shared.dir.join("probe.log");
+    let run = |project: &Project, args: &[&str]| {
+        let out = Command::new(easypp())
+            .current_dir(&project.dir)
+            .env("XDG_CACHE_HOME", shared.dir.join("cache"))
+            .env("CC", shared.dir.join("clang"))
+            .env("REAL_CLANG", &compiler)
+            .env("HOST_PROBES", &log)
+            .env_remove("CPPFLAGS")
+            .env_remove("CFLAGS")
+            .env_remove("CXXFLAGS")
+            .env_remove("LDFLAGS")
+            .env_remove("CPATH")
+            .env_remove("C_INCLUDE_PATH")
+            .env_remove("CPLUS_INCLUDE_PATH")
+            .env_remove("LIBRARY_PATH")
+            .env_remove("PKG_CONFIG_PATH")
+            .env("PKG_CONFIG_LIBDIR", shared.dir.join("pc"))
+            .env_remove("COMPILER_PATH")
+            .args(["info", "--release"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    let one = Project::temporary("shared-toolchain-first");
+    let two = Project::temporary("shared-toolchain-second");
+    one.write("src/bin/main.c", "int main(void) {}\n");
+    two.write("src/bin/main.c", "int main(void) {}\n");
+    run(&one, &[]);
+    let first = fs::read_to_string(&log).unwrap();
+    assert!(!first.is_empty());
+    run(&two, &[]);
+    assert_eq!(fs::read_to_string(&log).unwrap(), first);
+    shared.write(
+        "pc/fixture.pc",
+        "Name: fixture\nDescription: fixture\nVersion: 2.0\n",
+    );
+    let three = Project::temporary("shared-toolchain-invalidated");
+    three.write("src/bin/main.c", "int main(void) {}\n");
+    run(&three, &[]);
+    let invalidated = fs::read_to_string(&log).unwrap();
+    assert!(invalidated.len() > first.len());
+    run(&two, &["--no-cache"]);
+    assert!(fs::read_to_string(&log).unwrap().len() > invalidated.len());
+}
+
+#[test]
 fn doctor_checks_the_toolchain_inside_and_outside_projects() {
     let standalone = Project::temporary("doctor-standalone");
     fs::create_dir(&standalone.dir).unwrap();

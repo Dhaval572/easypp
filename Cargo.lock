@@ -621,6 +621,7 @@ version = "0.1.0"
 dependencies = [
  "easypp-core",
  "quick-xml",
+ "serde",
  "serde_json",
 ]
 

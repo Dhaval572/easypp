@@ -1,6 +1,58 @@
 use super::support::*;
 
 #[test]
+fn module_scanner_cache_tracks_compiler_reported_headers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(scanner) = easypp_core::process::executable_in_path("clang-scan-deps") else {
+        return;
+    };
+    let p = Project::temporary("cached-module-scanner");
+    p.write("src/libs/math/math.cppm", "export module math;\nexport int answer() { return 42; }\n")
+        .write("src/libs/other/other.cppm", "export module other;\nexport int answer() { return 7; }\n")
+        .write("src/bin/imports.hpp", "import math;\n")
+        .write("src/bin/check.cpp", "#include \"imports.hpp\"\n#include <cstdio>\nint main() { std::printf(\"%d\\n\", answer()); }\n")
+        .write(
+            "tools/clang-scan-deps",
+            "#!/bin/sh\nprintf 'scan\\n' >> \"$SCAN_LOG\"\nexec \"$REAL_SCANNER\" \"$@\"\n",
+        );
+    fs::set_permissions(
+        p.dir.join("tools/clang-scan-deps"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let log = p.dir.join("scan.log");
+    let invoke = |extra: &[&str]| {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .env("SCAN_LOG", &log)
+            .env("REAL_SCANNER", &scanner)
+            .args(["run", "--release", "check"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let scans = || fs::read_to_string(&log).unwrap().lines().count();
+    assert_eq!(invoke(&[]), "42");
+    assert_eq!(scans(), 1);
+    assert_eq!(invoke(&[]), "42");
+    assert_eq!(scans(), 1);
+    p.write("src/bin/imports.hpp", "import other;\n");
+    assert_eq!(invoke(&[]), "7");
+    assert_eq!(scans(), 2);
+    assert_eq!(invoke(&["--no-cache"]), "7");
+    assert_eq!(scans(), 3);
+}
+
+#[test]
 fn named_modules_link_and_rebuild_importers() {
     let p = Project::new("cpp-modules");
     p.remove("src");
@@ -118,8 +170,7 @@ fn standard_library_modules_build_on_demand() {
 fn module_scanner_follows_headers_and_compiler_changes_rebuild_modules() {
     use std::os::unix::fs::PermissionsExt;
 
-    let p = Project::new("module-scanner");
-    p.remove("src/bin/hello.cpp");
+    let p = Project::temporary("module-scanner");
     p.write(
         "src/libs/math/math.cppm",
         "export module math;\nexport int answer() { return 42; }\n",

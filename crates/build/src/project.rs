@@ -62,13 +62,14 @@ pub struct Library {
 }
 
 impl Library {
-    fn new(name: String, dir: PathBuf, files: Vec<PathBuf>, third_party: bool) -> Self {
+    fn new(name: String, dir: PathBuf, files: &[PathBuf], third_party: bool) -> Self {
         Self {
             name,
             dir,
             sources: files
-                .into_iter()
+                .iter()
                 .filter(|f| Lang::of(f).is_some())
+                .cloned()
                 .collect(),
             deps: BTreeSet::new(),
             system: BTreeSet::new(),
@@ -248,7 +249,7 @@ fn load_project(
         match &cache {
             Some(c) if c.redetected() => {
                 eprintln!(
-                    "cache: detected the system, saved to {}",
+                    "cache: saved the system snapshot to {}",
                     opts.cache_dir().join("easypp.db").display()
                 )
             }
@@ -319,6 +320,7 @@ fn discover(
 ) -> Result<Project, String> {
     // Libraries.
     let mut libs = BTreeMap::new();
+    let mut inventory = HashMap::new();
     for entry in sorted_entries(Path::new(LIBS_DIR)) {
         if !entry.is_dir() {
             if Lang::of(&entry).is_some() {
@@ -330,7 +332,8 @@ fn discover(
             continue;
         }
         let files = component_files(&entry, generated.files(&entry));
-        let lib = Library::new(file_name(&entry), entry, files, false);
+        let lib = Library::new(file_name(&entry), entry.clone(), &files, false);
+        inventory.insert(entry, files);
         libs.insert(lib.name.clone(), lib);
     }
 
@@ -359,7 +362,11 @@ fn discover(
                 ));
             }
             let files = thirdparty_files(&entry);
-            libs.insert(name.clone(), Library::new(name, entry, files, true));
+            libs.insert(
+                name.clone(),
+                Library::new(name, entry.clone(), &files, true),
+            );
+            inventory.insert(entry, files);
         }
     }
 
@@ -381,6 +388,33 @@ fn discover(
         generated.library_root(),
         cache.is_some(),
     );
+    let mut programs = Vec::new();
+    for (enabled, kind, directory) in [
+        (executables.binaries, Kind::Bin, BIN_DIR),
+        (executables.tests, Kind::Test, TESTS_DIR),
+    ] {
+        if enabled {
+            programs.extend(
+                target_layouts(
+                    Path::new(directory),
+                    executables.name.as_deref(),
+                    &generated,
+                    Path::new(""),
+                )?
+                .into_iter()
+                .map(|layout| (kind, layout)),
+            );
+        }
+    }
+    let files_by_component: HashMap<&Path, &[PathBuf]> = inventory
+        .iter()
+        .map(|(entry, files)| (entry.as_path(), files.as_slice()))
+        .chain(
+            programs
+                .iter()
+                .map(|(_, layout)| (layout.entry.as_path(), layout.files.as_slice())),
+        )
+        .collect();
     let mut scan_flags = HashMap::new();
     let modules = crate::modules::Modules::discover(
         libs.values()
@@ -391,18 +425,14 @@ fn discover(
                     .map(|src| (src, Some(lib.name.clone())))
             })
             .chain(
-                executables
-                    .directories()
-                    .flat_map(|dir| {
-                        easypp_core::source::target_files(
-                            Path::new(dir),
-                            executables.name.as_deref(),
-                        )
-                    })
-                    .chain(generated.program_sources().cloned())
+                programs
+                    .iter()
+                    .flat_map(|(_, layout)| layout.sources.iter().cloned())
                     .map(|src| (src, None)),
             ),
         opts,
+        system.snapshot(),
+        cache.is_some(),
         |src, owner| {
             let component = owner
                 .map(|name| libs[name].dir.as_path())
@@ -431,7 +461,7 @@ fn discover(
                         if !visited.insert(path.clone()) {
                             continue;
                         }
-                        let files = component_files(&path, generated.files(&path));
+                        let files = files_by_component[path.as_path()];
                         let scan = resolver.scan(
                             files,
                             None,
@@ -457,13 +487,9 @@ fn discover(
     let mut scans: Vec<_> = libs
         .values()
         .map(|lib| {
-            let files = if lib.third_party {
-                thirdparty_files(&lib.dir)
-            } else {
-                component_files(&lib.dir, generated.files(&lib.dir))
-            };
+            let files = &inventory[&lib.dir];
             let scan = resolver.scan(
-                files.clone(),
+                files,
                 Some(&lib.name),
                 &modules,
                 check_header.map(|check| (&system, check)),
@@ -486,7 +512,7 @@ fn discover(
     for (name, files, mut scan) in scans {
         let codegen = codegen::Inputs::discover(
             &libs[&name].dir,
-            &files,
+            files,
             scan.moc,
             &mut scan.external,
             &system,
@@ -539,7 +565,7 @@ fn discover(
         check_header,
         generated: &generated,
     };
-    let (mut bins, mut tests) = discover_targets(&ctx, &executables)?;
+    let (mut bins, mut tests) = discover_targets(&ctx, programs)?;
 
     includes.save();
 
@@ -745,32 +771,22 @@ pub fn test_names(root: &Path, opts: &Options) -> Result<Vec<String>, String> {
 
 fn discover_targets(
     ctx: &Context,
-    executables: &ExecutableSelection,
+    programs: Vec<(Kind, TargetLayout)>,
 ) -> Result<(Vec<Target>, Vec<Target>), String> {
-    let mut scans = Vec::new();
-    for (enabled, kind, directory) in [
-        (executables.binaries, Kind::Bin, BIN_DIR),
-        (executables.tests, Kind::Test, TESTS_DIR),
-    ] {
-        if enabled {
-            for layout in target_layouts(
-                Path::new(directory),
-                executables.name.as_deref(),
-                ctx.generated,
-                Path::new(""),
-            )? {
-                let scan = ctx.resolver.scan(
-                    layout.files.clone(),
-                    None,
-                    ctx.modules,
-                    ctx.check_header.map(|check| (ctx.system, check)),
-                    Some(&layout.sources),
-                    ctx.generated.include_dir(&layout.entry),
-                );
-                scans.push((kind, layout, scan));
-            }
-        }
-    }
+    let mut scans: Vec<_> = programs
+        .into_iter()
+        .map(|(kind, layout)| {
+            let scan = ctx.resolver.scan(
+                &layout.files,
+                None,
+                ctx.modules,
+                ctx.check_header.map(|check| (ctx.system, check)),
+                Some(&layout.sources),
+                ctx.generated.include_dir(&layout.entry),
+            );
+            (kind, layout, scan)
+        })
+        .collect();
     ctx.resolver.expand_macros(
         ctx.includes,
         scans.iter_mut().map(|(kind, layout, scan)| {

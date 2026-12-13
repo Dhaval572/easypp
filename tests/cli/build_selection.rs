@@ -161,6 +161,12 @@ fn selective_build_keeps_compile_commands_for_unselected_sources() {
             .starts_with("build/debug/")
     );
     assert!(!after.contains_key(deleted));
+
+    p.ok(&["build", "--libs"]);
+    p.remove(test);
+    p.ok(&["build", "--libs"]);
+    assert_eq!(entries().len(), 2);
+    assert!(!entries().contains_key(test));
 }
 
 #[test]

@@ -179,6 +179,14 @@ impl System {
         System::new(snapshot, HashMap::new(), HashMap::new())
     }
 
+    pub fn detect_cached_host() -> System {
+        Self::new(
+            Snapshot::detect_with_host_cache(),
+            HashMap::new(),
+            HashMap::new(),
+        )
+    }
+
     /// Builds the lookup state from a snapshot and previously resolved answers.
     pub fn new(
         snapshot: Snapshot,

@@ -1,7 +1,9 @@
 //! Project directories, root discovery, and the shared project lock.
 
 use crate::ui;
+use std::collections::HashSet;
 use std::fs::{self, File, Metadata, TryLockError};
+use std::hash::{Hash, Hasher};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -96,6 +98,35 @@ pub fn walk(dir: &Path) -> Vec<PathBuf> {
 /// Visit files under `dir`, including hidden entries, in sorted order.
 pub fn walk_all(dir: &Path, mut visit: impl FnMut(PathBuf, Metadata)) {
     walk_files(dir, true, &mut visit);
+}
+
+/// Include directory additions and removals in a search-path fingerprint.
+pub fn hash_directory_tree(root: &Path, key: &mut impl Hasher) {
+    let mut pending = vec![root.to_path_buf()];
+    let mut seen = HashSet::new();
+    while let Some(path) = pending.pop() {
+        let Ok(resolved) = path.canonicalize() else {
+            continue;
+        };
+        resolved.hash(key);
+        if !seen.insert(resolved) {
+            continue;
+        }
+        crate::process::file_stamp(Some(&path)).hash(key);
+        let mut subdirs: Vec<_> = fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_type()
+                    .is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
+            })
+            .map(|entry| entry.path())
+            .collect();
+        subdirs.sort_unstable();
+        pending.extend(subdirs);
+    }
 }
 
 fn walk_files(dir: &Path, include_hidden: bool, visit: &mut impl FnMut(PathBuf, Metadata)) {

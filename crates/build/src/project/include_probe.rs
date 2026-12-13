@@ -7,7 +7,6 @@ use easypp_deps::system::System;
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -242,7 +241,7 @@ impl ProbeCache {
         let mut environment: Vec<_> = std::env::vars_os().collect();
         environment.sort_unstable();
         environment.hash(&mut context);
-        project_directories(&mut context);
+        easypp_core::layout::hash_directory_tree(Path::new("src"), &mut context);
         Self {
             file,
             context: context.finish(),
@@ -291,33 +290,5 @@ impl ProbeCache {
             self.dirty = false;
         }
         Ok(())
-    }
-}
-
-fn project_directories(key: &mut DefaultHasher) {
-    let mut pending = vec![PathBuf::from("src")];
-    let mut seen = HashSet::new();
-    while let Some(path) = pending.pop() {
-        let Ok(resolved) = path.canonicalize() else {
-            continue;
-        };
-        resolved.hash(key);
-        if !seen.insert(resolved) {
-            continue;
-        }
-        process::file_stamp(Some(&path)).hash(key);
-        let mut subdirs: Vec<_> = fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|entry| {
-                entry
-                    .file_type()
-                    .is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
-            })
-            .map(|entry| entry.path())
-            .collect();
-        subdirs.sort_unstable();
-        pending.extend(subdirs);
     }
 }

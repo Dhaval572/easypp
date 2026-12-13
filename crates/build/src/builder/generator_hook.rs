@@ -10,7 +10,7 @@ use easypp_core::{
     options::Options,
     parallel::TaskGraph,
     process,
-    source::{Lang, executable_name},
+    source::executable_name,
     ui,
 };
 use serde::{Deserialize, Serialize};
@@ -98,14 +98,6 @@ impl Generated {
             .iter()
             .find(|(_, part)| file.starts_with(&part.directory))
             .map(|(component, _)| component.as_path())
-    }
-
-    pub(crate) fn program_sources(&self) -> impl Iterator<Item = &PathBuf> {
-        self.components
-            .iter()
-            .filter(|(component, _)| !component.starts_with(LIBS_DIR))
-            .flat_map(|(_, part)| &part.files)
-            .filter(|file| Lang::of(file).is_some())
     }
 
     pub(crate) fn written_files(&self) -> impl Iterator<Item = &PathBuf> {
