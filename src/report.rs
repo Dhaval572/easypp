@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const SCHEMA_VERSION: u64 = 1;
@@ -191,17 +191,33 @@ fn snapshot(
 ) -> Result<Value, String> {
     let labels =
         |dependencies: &[SysDep]| dependencies.iter().map(SysDep::label).collect::<Vec<_>>();
+    let add_source_options = |mut entry: Value, sources: &[PathBuf]| {
+        let flags: BTreeMap<_, _> = sources
+            .iter()
+            .filter_map(|path| {
+                let options: Vec<_> = project.compile_options(path).collect();
+                (!options.is_empty()).then(|| (path.to_string_lossy(), options))
+            })
+            .collect();
+        if !flags.is_empty() {
+            entry["source_compile_flags"] = json!(flags);
+        }
+        entry
+    };
     let libraries: Vec<_> = project
         .libs
         .values()
         .map(|library| {
-            json!({
-                "name": library.name,
-                "project_libraries": library.closure,
-                "dependencies": library.system.iter().map(SysDep::label).collect::<Vec<_>>(),
-                "compile_flags": library.cflags,
-                "link_flags": library.link_flags,
-            })
+            add_source_options(
+                json!({
+                    "name": library.name,
+                    "project_libraries": library.closure,
+                    "dependencies": library.system.iter().map(SysDep::label).collect::<Vec<_>>(),
+                    "compile_flags": library.cflags,
+                    "link_flags": library.link_flags,
+                }),
+                &library.sources,
+            )
         })
         .collect();
     let executables = |target_kind| {
@@ -209,13 +225,16 @@ fn snapshot(
             .iter()
             .filter(|target| target.kind == target_kind)
             .map(|target| {
-                json!({
-                    "name": target.name,
-                    "project_libraries": target.libs,
-                    "dependencies": labels(&target.system),
-                    "compile_flags": target.cflags,
-                    "link_flags": target.link_flags,
-                })
+                add_source_options(
+                    json!({
+                        "name": target.name,
+                        "project_libraries": target.libs,
+                        "dependencies": labels(&target.system),
+                        "compile_flags": target.cflags,
+                        "link_flags": target.link_flags,
+                    }),
+                    &target.sources,
+                )
             })
             .collect::<Vec<_>>()
     };

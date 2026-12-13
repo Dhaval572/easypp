@@ -278,6 +278,35 @@ generated locale directory to `bindtextdomain`.
   `easypp new` writes these settings as `.clang-format` and `.clang-tidy`, so
   the editor agrees with the commands; a project's own files always win.
 
+### Source selection and compiler flags
+
+The source layout defines the targets. If a folder contains sources for a
+different platform or examples that should be built separately, exclude those
+paths in `easypp.conf`. Use `[[compile]]` to pass compiler flags to specific
+files or folders.
+
+```toml
+exclude = ["src/libs/**/examples", "src/libs/board/embedded"]
+
+[[compile]]
+path = "src/libs/numerics/precise"
+flags = ["-DDOUBLE_PRECISION=1"]
+```
+
+Patterns are project-relative and can use `*` within a path component or `**`
+for nested folders. A matching folder applies to its contents. Each flag is
+one compiler argument. Matching compile rules are applied in file order,
+after project-wide compiler flags. Compilation databases and CMake exports
+include the scoped flags and omit excluded sources.
+
+A library can put its own `[[compile]]` rules in an `easypp.conf` at the
+top of its directory. Patterns there are relative to the library. Use
+`path = "**"` to match all its sources. Library rules run after the root
+rules and apply only to that library's sources.
+
+For native builds, an include directory added with `CPPFLAGS=-Ipath` can
+also identify an internal library when the included header lives inside it.
+
 ### Environment files
 
 Easypp reads `.env` from the project root, even when invoked from a

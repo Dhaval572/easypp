@@ -1,6 +1,25 @@
 use super::support::*;
 
 #[test]
+fn configured_include_root_resolves_the_owning_library() {
+    let p = Project::temporary("configured-include-root");
+    p.write(".env", "CPPFLAGS=-I src/libs/port/include\n")
+        .write(
+            "src/libs/port/include/board/answer.h",
+            "int answer(void);\n",
+        )
+        .write(
+            "src/libs/port/answer.c",
+            "#include <board/answer.h>\nint answer(void) { return 42; }\n",
+        )
+        .write(
+            "src/bin/probe.c",
+            "#include <board/answer.h>\nint main(void) { return answer() != 42; }\n",
+        );
+    p.ok(&["run", "--release"]);
+}
+
+#[test]
 fn targeted_static_commands_build_only_reachable_libraries() {
     let project = Project::temporary("targeted-libraries");
     project

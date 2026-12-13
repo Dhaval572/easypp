@@ -328,6 +328,9 @@ impl<'a> BuildPlan<'a> {
                 });
                 src.hash(key);
                 arguments.hash(key);
+                for flag in self.project.compile_options(src) {
+                    flag.hash(key);
+                }
             }
         }
     }

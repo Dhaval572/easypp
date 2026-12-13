@@ -2,6 +2,7 @@
 
 use super::{component_compile_flags, includes::Scan};
 use crate::builder;
+use easypp_core::project_config::{self, CompileRule};
 use easypp_core::{depfile, generated, options::Options, parallel, process, source::Lang, ui};
 use easypp_deps::system::System;
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,7 @@ pub(super) struct IncludeProbe<'a> {
     system: &'a System,
     system_includes: &'a [PathBuf],
     generated_libraries: Option<&'a Path>,
+    compile: &'a [CompileRule],
     cache: Option<OnceCell<RefCell<ProbeCache>>>,
 }
 
@@ -27,6 +29,7 @@ impl<'a> IncludeProbe<'a> {
         system: &'a System,
         system_includes: &'a [PathBuf],
         generated_libraries: Option<&'a Path>,
+        compile: &'a [CompileRule],
         cache_enabled: bool,
     ) -> Self {
         Self {
@@ -34,6 +37,7 @@ impl<'a> IncludeProbe<'a> {
             system,
             system_includes,
             generated_libraries,
+            compile,
             cache: cache_enabled.then(OnceCell::new),
         }
     }
@@ -86,7 +90,8 @@ impl<'a> IncludeProbe<'a> {
                 .map(PathBuf::as_path)
                 .filter(|src| matches!(Lang::of(src), Some(Lang::C | Lang::Cpp)))
             {
-                let args = builder::source_flags(self.opts, src, self.system_includes, &flags);
+                let mut args = builder::source_flags(self.opts, src, self.system_includes, &flags);
+                args.extend(project_config::compile_options(self.compile, src).cloned());
                 let key = cache.as_mut().map(|cache| cache.key(&args));
                 if let Some(entry) = cache.as_ref().and_then(|cache| cache.entries.get(src))
                     && Some(entry.key) == key

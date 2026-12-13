@@ -128,6 +128,7 @@ pub struct Project {
     pub cuda: Option<crate::cuda::Toolkit>,
     pub root: PathBuf,
     pub version: Option<String>,
+    compile: Vec<project_config::CompileRule>,
     pub libs: BTreeMap<String, Library>,
     /// Library names with dependencies before dependents (build order).
     pub lib_order: Vec<String>,
@@ -146,6 +147,10 @@ pub struct Project {
 }
 
 impl Project {
+    pub fn compile_options<'a>(&'a self, source: &'a Path) -> impl Iterator<Item = &'a String> {
+        project_config::compile_options(&self.compile, source)
+    }
+
     pub fn generator_export(&self) -> Option<&GeneratorExport> {
         self.generated.export.as_ref()
     }
@@ -362,10 +367,13 @@ fn discover(
     generated: Generated,
 ) -> Result<Project, String> {
     // Libraries.
-    let configuration = project_config::read(root)?;
+    let mut configuration = project_config::read(root)?;
     let mut libs = BTreeMap::new();
     let mut inventory = HashMap::new();
     for entry in sorted_entries(Path::new(LIBS_DIR)) {
+        if project_config::excluded(&configuration.exclude, &entry) {
+            continue;
+        }
         if !entry.is_dir() {
             if Lang::of(&entry).is_some() {
                 ui::warn(&format!(
@@ -375,7 +383,12 @@ fn discover(
             }
             continue;
         }
-        let files = component_files(&entry, generated.files(&entry));
+        let files = component_files(
+            &entry,
+            generated.files(&entry),
+            &configuration.exclude,
+            Path::new(""),
+        );
         let lib = Library::new(file_name(&entry), entry.clone(), &files, false);
         inventory.insert(entry, files);
         libs.insert(lib.name.clone(), lib);
@@ -389,7 +402,7 @@ fn discover(
     if thirdparty.is_dir() {
         system_includes.push(thirdparty.to_path_buf());
         for entry in sorted_entries(thirdparty) {
-            if !entry.is_dir() {
+            if !entry.is_dir() || project_config::excluded(&configuration.exclude, &entry) {
                 continue;
             }
             let include = entry.join("include");
@@ -405,7 +418,8 @@ fn discover(
                     "src/libs/{name} and src/thirdparty/{name} have the same name; rename one"
                 ));
             }
-            let files = thirdparty_files(&entry);
+            let mut files = thirdparty_files(&entry);
+            files.retain(|file| !project_config::excluded(&configuration.exclude, file));
             libs.insert(
                 name.clone(),
                 Library::new(name, entry.clone(), &files, true),
@@ -414,8 +428,25 @@ fn discover(
         }
     }
 
+    for lib in libs.values() {
+        configuration
+            .compile
+            .extend(project_config::library_compile_rules(root, &lib.dir)?);
+    }
+
     let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
-    let resolver = Resolver::new(&libs, &system_includes, index, generated.library_root());
+    let configured_includes = if opts.cross.is_none() {
+        easypp_core::toolchain::preprocessor_include_dirs()
+    } else {
+        Vec::new()
+    };
+    let resolver = Resolver::new(
+        &libs,
+        &system_includes,
+        index,
+        generated.library_root(),
+        configured_includes,
+    );
     let system = match cache.as_mut() {
         Some(c) => c.system(opts.cross.as_ref()),
         None => System::detect(opts.cross.as_ref()),
@@ -430,6 +461,7 @@ fn discover(
         &system,
         &system_includes,
         generated.library_root(),
+        &configuration.compile,
         cache.is_some(),
     );
     let mut programs = Vec::new();
@@ -443,6 +475,7 @@ fn discover(
                     Path::new(directory),
                     executables.name.as_deref(),
                     &generated,
+                    &configuration.exclude,
                     Path::new(""),
                 )?
                 .into_iter()
@@ -525,7 +558,9 @@ fn discover(
                     flags.extend(component_compile_flags(&system, opts, &dependencies, owner));
                     flags
                 });
-            crate::builder::source_flags(opts, src, &system_includes, flags)
+            let mut flags = crate::builder::source_flags(opts, src, &system_includes, flags);
+            flags.extend(project_config::compile_options(&configuration.compile, src).cloned());
+            flags
         },
     )?;
     let mut scans: Vec<_> = libs
@@ -713,6 +748,7 @@ fn discover(
         cuda,
         root: root.to_path_buf(),
         version: configuration.version,
+        compile: configuration.compile,
         libs,
         lib_order,
         bins,
@@ -746,12 +782,19 @@ struct TargetLayout {
     sources: Vec<PathBuf>,
 }
 
-fn component_files(entry: &Path, generated: &[PathBuf]) -> Vec<PathBuf> {
+fn component_files(
+    entry: &Path,
+    generated: &[PathBuf],
+    exclude: &[project_config::SourcePattern],
+    root: &Path,
+) -> Vec<PathBuf> {
     let mut files = if entry.is_dir() {
         walk(entry)
     } else {
         vec![entry.to_path_buf()]
     };
+    files
+        .retain(|file| !project_config::excluded(exclude, file.strip_prefix(root).unwrap_or(file)));
     files.extend_from_slice(generated);
     files
 }
@@ -760,6 +803,7 @@ fn target_layouts(
     dir: &Path,
     selected: Option<&str>,
     generated: &Generated,
+    exclude: &[project_config::SourcePattern],
     root: &Path,
 ) -> Result<Vec<TargetLayout>, String> {
     let mut targets = Vec::new();
@@ -773,7 +817,10 @@ fn target_layouts(
             continue;
         }
         let relative = entry.strip_prefix(root).unwrap_or(&entry);
-        let files = component_files(&entry, generated.files(relative));
+        if project_config::excluded(exclude, relative) {
+            continue;
+        }
+        let files = component_files(&entry, generated.files(relative), exclude, root);
         let sources: Vec<PathBuf> = files
             .iter()
             .filter(|f| Lang::of(f).is_some())
@@ -809,12 +856,17 @@ fn target_layouts(
 
 pub fn test_names(root: &Path, opts: &Options) -> Result<Vec<String>, String> {
     let generated = generator_hook::declared_files(root, opts)?;
-    Ok(
-        target_layouts(&root.join(TESTS_DIR), None, &generated, root)?
-            .into_iter()
-            .map(|target| target.name)
-            .collect(),
-    )
+    let configuration = project_config::read(root)?;
+    Ok(target_layouts(
+        &root.join(TESTS_DIR),
+        None,
+        &generated,
+        &configuration.exclude,
+        root,
+    )?
+    .into_iter()
+    .map(|target| target.name)
+    .collect())
 }
 
 fn discover_targets(

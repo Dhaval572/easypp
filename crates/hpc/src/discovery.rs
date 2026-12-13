@@ -62,7 +62,7 @@ pub(super) fn resolve(
     verbose: bool,
     provision: bool,
 ) -> Result<(Environment, Vec<String>), String> {
-    let requirements = requirements::for_project(root, crate::slurm::uses_pmix(), executables);
+    let requirements = requirements::for_project(root, crate::slurm::uses_pmix(), executables)?;
     if requirements.is_empty() {
         return Ok((environment, Vec::new()));
     }

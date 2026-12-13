@@ -141,7 +141,7 @@ fn source_job(
     let depfile = depfile_path(&obj);
     let bmi = project.modules.provides(src).then(|| bmi_path(opts, src));
     let fresh = bmi.as_ref().is_none_or(|path| path.is_file())
-        && depfile_inputs(&depfile, &project.root).is_some_and(|mut inputs| {
+        && depfile_inputs(&depfile).is_some_and(|mut inputs| {
             if let Some(plan) = project.modules.plan(src) {
                 inputs.extend(compiler.map(Path::to_path_buf));
                 inputs.extend(
@@ -330,13 +330,15 @@ pub(super) fn compile_class_flags(
 }
 
 fn compile_flags(project: &Project, opts: &Options, src: &Path, cflags: &[String]) -> Vec<String> {
-    compile_class_flags(
+    let mut flags = compile_class_flags(
         project,
         opts,
         CompileClass::of(src, &opts.dir().join("gen")),
         cflags,
         project.modules.is_standard_source(src),
-    )
+    );
+    flags.extend(project.compile_options(src).cloned());
+    flags
 }
 
 pub(crate) fn source_flags(
@@ -460,34 +462,7 @@ pub(super) fn compile_command(
     cmd
 }
 
-/// Parses a Makefile-style depfile written by `clang -MD -MP`.
-fn depfile_inputs(path: &Path, root: &Path) -> Option<Vec<PathBuf>> {
+fn depfile_inputs(path: &Path) -> Option<Vec<PathBuf>> {
     let text = fs::read_to_string(path).ok()?;
-    let mut paths = depfile::paths(&text);
-    // Skip the compiler's absolute system header paths on ordinary builds.
-    paths.retain(|path| path.is_relative() || path.starts_with(root));
-    Some(paths)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
-    fn keeps_relative_and_absolute_project_headers() {
-        let dir = tempfile::tempdir().unwrap();
-        let dep = dir.path().join("a.d");
-        let project_header = dir.path().join("src/settings.hpp");
-        fs::write(
-            &dep,
-            format!(
-                "obj/a.o: src/a.cpp {} /usr/include/cstdio\n",
-                project_header.display()
-            ),
-        )
-        .unwrap();
-        let inputs = depfile_inputs(&dep, dir.path()).unwrap();
-        assert_eq!(inputs, [PathBuf::from("src/a.cpp"), project_header]);
-    }
+    Some(depfile::paths(&text))
 }

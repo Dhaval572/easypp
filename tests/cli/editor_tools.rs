@@ -122,6 +122,109 @@ fn export_cmake_builds() {
 }
 
 #[test]
+fn selects_sources_and_applies_scoped_flags_in_native_and_cmake_builds() {
+    let p = Project::temporary("source-options");
+    p.write(
+        "easypp.conf",
+        r#"exclude = ["src/libs/**/examples", "src/tests/unsupported.c"]
+
+[[compile]]
+path = "src/libs/port"
+flags = ["-DPORT_VALUE=10"]
+"#,
+    );
+    let configure = |offset| {
+        p.write(
+            "src/libs/port/easypp.conf",
+            &format!(
+                r#"[[compile]]
+path = "**"
+flags = ["-DPORT_LOCAL=1"]
+
+[[compile]]
+path = "answer.c"
+flags = ["-DANSWER_OFFSET={offset}"]
+"#
+            ),
+        );
+    };
+    configure(32);
+    p.write("src/libs/port/answer.h", "int answer(void);\n")
+        .write(
+            "src/libs/port/answer.c",
+            "#include \"answer.h\"\n#ifndef PORT_LOCAL\n#error missing library options\n#endif\nint answer(void) { return PORT_VALUE + ANSWER_OFFSET; }\n",
+        )
+        .write(
+            "src/libs/port/examples/nested/example.c",
+            "#error this example is not part of the library\n",
+        )
+        .write("src/tests/unsupported.c", "#error this test is excluded\n")
+        .write("src/libs/other/answer.h", "int unrelated(void);\n")
+        .write(
+            "src/libs/other/answer.c",
+            "#include \"answer.h\"\n#if defined(PORT_LOCAL) || defined(ANSWER_OFFSET)\n#error library options leaked\n#endif\nint unrelated(void) { return 0; }\n",
+        )
+        .write(
+            "src/bin/probe.c",
+            "#include <stdio.h>\n#include \"port/answer.h\"\n#include \"other/answer.h\"\n#ifdef PORT_VALUE\n#error library options leaked\n#endif\nint main(void) { printf(\"%d\\n\", answer() + unrelated()); }\n",
+        );
+    assert!(p.ok(&["run", "--release"]).lines().any(|line| line == "42"));
+    assert!(!p.ok(&["test", "--list"]).contains("unsupported"));
+    assert!(!p.ok(&["build", "--release"]).contains("Compiling "));
+    p.ok(&["build", "--release", "--report"]);
+
+    configure(89);
+    assert!(
+        p.fails(&[
+            "build",
+            "--release",
+            "--frozen",
+            "build/release/build-report.json"
+        ])
+        .contains("source_compile_flags")
+    );
+    let rebuilt = p.ok(&["run", "--release"]);
+    assert!(
+        rebuilt.contains("Compiling src/libs/port/answer.c"),
+        "{rebuilt}"
+    );
+    assert!(!rebuilt.contains("Compiling src/bin/probe.c"), "{rebuilt}");
+    assert!(!rebuilt.contains("Compiling src/libs/other/"), "{rebuilt}");
+    assert!(rebuilt.lines().any(|line| line == "99"), "{rebuilt}");
+    let database = fs::read_to_string(p.dir.join("compile_commands.json")).unwrap();
+    assert!(database.contains("-DANSWER_OFFSET=89"), "{database}");
+    assert!(!database.contains("-DANSWER_OFFSET=32"), "{database}");
+
+    if have("cmake") && have("ninja") {
+        p.ok(&["export-cmake"]);
+        for args in [
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ][..],
+            &["--build", "build-cmake"],
+        ] {
+            let out = Command::new("cmake")
+                .args(args)
+                .current_dir(&p.dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+        }
+        let out = Command::new(p.dir.join("build-cmake/probe"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "99");
+    }
+}
+
+#[test]
 fn cmake_export_rejects_names_cmake_cannot_represent() {
     let p = Project::new("cmake-names");
     p.write("src/bin/another program.cpp", "int main() {}\n");

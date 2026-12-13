@@ -21,6 +21,7 @@ pub(super) struct Resolver {
     /// (name, relative dir, canonical dir)
     libs: Vec<(String, PathBuf, PathBuf)>,
     thirdparty: Vec<PathBuf>,
+    configured_includes: Vec<PathBuf>,
     index: RefCell<IncludeIndex>,
 }
 
@@ -30,6 +31,7 @@ impl Resolver {
         thirdparty: &[PathBuf],
         index: IncludeIndex,
         generated_root: Option<&Path>,
+        configured_includes: Vec<PathBuf>,
     ) -> Self {
         Resolver {
             libs_root: PathBuf::from(LIBS_DIR),
@@ -43,6 +45,7 @@ impl Resolver {
                 })
                 .collect(),
             thirdparty: thirdparty.to_vec(),
+            configured_includes,
             index: RefCell::new(index),
         }
     }
@@ -61,18 +64,30 @@ impl Resolver {
             .then(|| from.parent())
             .flatten()
             .map(|p| p.join(include));
-        let candidates = here
+        let project_paths = here
             .into_iter()
             .chain(std::iter::once(self.libs_root.join(include)))
             .chain(generated.map(|dir| dir.join(include)))
-            .chain(self.generated_root.as_ref().map(|dir| dir.join(include)))
-            .chain(self.thirdparty.iter().map(|dir| dir.join(include)));
-        for candidate in candidates {
+            .chain(self.generated_root.as_ref().map(|dir| dir.join(include)));
+        for candidate in project_paths {
             if candidate.is_file() {
                 return fs::canonicalize(&candidate).ok();
             }
         }
-        None
+        // A caller can add a public include root inside a library via CPPFLAGS.
+        // Leave external headers to normal system dependency discovery.
+        for dir in &self.configured_includes {
+            let candidate = dir.join(include);
+            if candidate.is_file() {
+                let canonical = fs::canonicalize(&candidate).ok()?;
+                return self.owner(&canonical).is_some().then_some(canonical);
+            }
+        }
+        self.thirdparty
+            .iter()
+            .map(|dir| dir.join(include))
+            .find(|candidate| candidate.is_file())
+            .and_then(|candidate| fs::canonicalize(candidate).ok())
     }
 
     pub(super) fn into_index(self) -> IncludeIndex {

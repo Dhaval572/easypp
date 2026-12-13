@@ -155,6 +155,12 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
     }
     let check_sources = |name: &str, sources: &[PathBuf], inputs: &codegen::Inputs| {
         check_name(name)?;
+        for flag in sources
+            .iter()
+            .flat_map(|source| project.compile_options(source))
+        {
+            check_literal(flag)?;
+        }
         let files = &inputs.qt;
         for source in sources
             .iter()
@@ -293,6 +299,23 @@ fn source_path(project: &Project, dir: &Path, p: &Path) -> String {
         path(local)
     } else {
         format!("\"{}\"", build_source_body(project, p))
+    }
+}
+
+fn source_compile_options(w: &mut String, project: &Project, dir: &Path, sources: &[PathBuf]) {
+    for source in sources {
+        let flags: Vec<_> = project
+            .compile_options(source)
+            .map(|flag| quoted(flag))
+            .collect();
+        if !flags.is_empty() {
+            let source = source_path(project, dir, source);
+            let _ = writeln!(
+                w,
+                "set_property(SOURCE {source} APPEND PROPERTY COMPILE_OPTIONS {})",
+                list(flags)
+            );
+        }
     }
 }
 
@@ -1705,6 +1728,7 @@ fn library(
     } else {
         let kind = if shared { "SHARED" } else { "STATIC" };
         let _ = writeln!(w, "add_library({target} {kind} {})", list(sources));
+        source_compile_options(w, project, dir, &lib.sources);
         let _ = writeln!(w, "easypp_enable_sanitizers({target})");
         if shared && cfg!(target_os = "linux") {
             let _ = writeln!(
@@ -1890,6 +1914,7 @@ fn program(
 
     let name = &target.name;
     let _ = writeln!(w, "add_executable({name} {})", list(sources));
+    source_compile_options(w, project, dir, &target.sources);
     let _ = writeln!(w, "easypp_enable_sanitizers({name})");
     for dir in grammar_dirs.into_iter().chain(binding_dirs) {
         let _ = writeln!(w, "target_include_directories({name} PRIVATE \"{dir}\")");

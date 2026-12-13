@@ -231,9 +231,16 @@ fn run_action(
             name: args.name.clone(),
         },
         Actions::Debug(ref args) => {
+            let configuration = easypp_core::project_config::read(&root)?;
             let test = args.name.as_ref().is_some_and(|name| {
                 !source::target_files(&root.join(BIN_DIR), Some(name))
                     .iter()
+                    .filter(|entry| {
+                        !easypp_core::project_config::excluded(
+                            &configuration.exclude,
+                            entry.strip_prefix(&root).unwrap_or(entry),
+                        )
+                    })
                     .any(|entry| {
                         source::Lang::of(entry).is_some()
                             || easypp_deps::grammar::Generator::from_path(entry).is_some()

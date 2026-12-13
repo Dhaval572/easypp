@@ -2,6 +2,7 @@
 
 use crate::cond::Conditions;
 use crate::layout::{ExecutableSelection, LIBS_DIR, THIRDPARTY_DIR, sorted_entries, walk};
+use crate::project_config::{SourcePattern, excluded};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -202,6 +203,7 @@ pub fn thirdparty_files(dir: &Path) -> Vec<PathBuf> {
 fn project_sources<'a>(
     root: &'a Path,
     executables: &'a ExecutableSelection,
+    exclude: &'a [SourcePattern],
 ) -> impl Iterator<Item = PathBuf> + 'a {
     let vendor_files = sorted_entries(&root.join(THIRDPARTY_DIR))
         .into_iter()
@@ -216,13 +218,22 @@ fn project_sources<'a>(
                 .directories()
                 .flat_map(|dir| target_files(&root.join(dir), executables.name.as_deref())),
         )
+        .filter(move |file| !excluded(exclude, file.strip_prefix(root).unwrap_or(file)))
 }
 
-pub fn uses_cuda(root: &Path, executables: &ExecutableSelection) -> bool {
-    project_sources(root, executables).any(|file| Lang::of(&file) == Some(Lang::Cuda))
+pub fn uses_cuda(
+    root: &Path,
+    executables: &ExecutableSelection,
+    exclude: &[SourcePattern],
+) -> bool {
+    project_sources(root, executables, exclude).any(|file| Lang::of(&file) == Some(Lang::Cuda))
 }
 
-pub fn project_includes(root: &Path, executables: &ExecutableSelection) -> BTreeSet<String> {
+pub fn project_includes(
+    root: &Path,
+    executables: &ExecutableSelection,
+    exclude: &[SourcePattern],
+) -> BTreeSet<String> {
     let thirdparty = root.join(THIRDPARTY_DIR);
     let mut local = vec![root.join(LIBS_DIR), thirdparty.clone()];
     local.extend(
@@ -235,7 +246,7 @@ pub fn project_includes(root: &Path, executables: &ExecutableSelection) -> BTree
             }),
     );
     let mut external = BTreeSet::new();
-    for file in project_sources(root, executables) {
+    for file in project_sources(root, executables, exclude) {
         if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
             for token in include_tokens(&text) {
                 let (name, quoted) = include_target(&token);
@@ -354,13 +365,13 @@ mod tests {
         .unwrap();
         let executables = ExecutableSelection::ALL;
 
-        assert!(!uses_cuda(project.path(), &executables));
+        assert!(!uses_cuda(project.path(), &executables, &[]));
         assert_eq!(
-            project_includes(project.path(), &executables),
+            project_includes(project.path(), &executables, &[]),
             BTreeSet::from(["vendor_dependency.h".into()])
         );
         fs::write(vendor.join("src/required.cu"), "").unwrap();
-        assert!(uses_cuda(project.path(), &executables));
+        assert!(uses_cuda(project.path(), &executables, &[]));
     }
 
     use super::*;

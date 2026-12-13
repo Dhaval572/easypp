@@ -57,6 +57,47 @@ fn escaped_depfile_paths_stay_incremental() {
 }
 
 #[test]
+fn tracks_external_headers_in_depfiles() {
+    let sdk = tempfile::tempdir().unwrap();
+    let header = sdk.path().join("settings.h");
+    fs::write(&header, "#define SETTINGS_VALUE 13\n").unwrap();
+    let p = Project::temporary("external-header");
+    p.write(
+        "src/bin/main.c",
+        "#include <settings.h>\n#include <stdio.h>\nint main(void) { printf(\"value=%d\\n\", SETTINGS_VALUE); }\n",
+    )
+    .write(
+        "src/bin/unrelated.c",
+        "int main(void) { return 0; }\n",
+    );
+
+    let run = |args: &[&str]| {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("CPPFLAGS", format!("-isystem '{}'", sdk.path().display()))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+
+    run(&["build", "--release"]);
+    assert!(run(&["run", "--release", "main"]).contains("value=13"));
+    let unchanged = run(&["build", "--release"]);
+    assert!(!unchanged.contains("Compiling "), "{unchanged}");
+
+    fs::write(&header, "#define SETTINGS_VALUE 42\n").unwrap();
+    let rebuilt = run(&["build", "--release"]);
+    assert!(rebuilt.contains("Compiling src/bin/main.c"), "{rebuilt}");
+    assert!(
+        !rebuilt.contains("Compiling src/bin/unrelated.c"),
+        "{rebuilt}"
+    );
+    assert!(run(&["run", "--release", "main"]).contains("value=42"));
+}
+
+#[test]
 fn touching_a_header_recompiles_only_its_users() {
     let p = Project::temporary("incremental-header");
     p.write(

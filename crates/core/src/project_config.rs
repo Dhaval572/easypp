@@ -1,7 +1,11 @@
 //! Optional project metadata. The source layout still defines all targets.
 
 use crate::{generated, layout};
-use serde::Deserialize;
+use glob::{MatchOptions, Pattern};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, Error as _},
+};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -13,6 +17,70 @@ pub struct Configuration {
     pub version: Option<String>,
     #[serde(default)]
     pub soap: Vec<SoapBinding>,
+    #[serde(default)]
+    pub exclude: Vec<SourcePattern>,
+    #[serde(default)]
+    pub compile: Vec<CompileRule>,
+}
+
+#[derive(Debug)]
+pub struct SourcePattern(Pattern);
+
+impl<'de> Deserialize<'de> for SourcePattern {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        if value.is_empty()
+            || !Path::new(&value)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(D::Error::custom(
+                "expected a project-relative source pattern",
+            ));
+        }
+        Pattern::new(&value).map(Self).map_err(D::Error::custom)
+    }
+}
+
+impl SourcePattern {
+    fn matches(&self, source: &Path) -> bool {
+        source.ancestors().any(|path| {
+            self.0.matches_path_with(
+                path,
+                MatchOptions {
+                    require_literal_separator: true,
+                    ..MatchOptions::new()
+                },
+            )
+        })
+    }
+}
+
+pub fn excluded(rules: &[SourcePattern], source: &Path) -> bool {
+    rules.iter().any(|rule| rule.matches(source))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompileRule {
+    pub path: SourcePattern,
+    pub flags: Vec<String>,
+    #[serde(skip)]
+    scope: PathBuf,
+}
+
+pub fn compile_options<'a>(
+    rules: &'a [CompileRule],
+    source: &'a Path,
+) -> impl Iterator<Item = &'a String> {
+    rules
+        .iter()
+        .filter(move |rule| {
+            source
+                .strip_prefix(&rule.scope)
+                .is_ok_and(|relative| rule.path.matches(relative))
+        })
+        .flat_map(|rule| &rule.flags)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -31,18 +99,36 @@ pub struct SoapBinding {
     pub header: Option<String>,
 }
 
-pub fn read(root: &Path) -> Result<Configuration, String> {
-    let path = root.join(FILE);
-    let mut file = match generated::open_regular(&path) {
+fn read_file<T: Default + DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let mut file = match generated::open_regular(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Configuration::default()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(T::default()),
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     };
     let mut text = String::new();
     file.read_to_string(&mut text)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let configuration: Configuration =
-        toml::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))?;
+    toml::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))
+}
+
+pub fn library_compile_rules(root: &Path, library: &Path) -> Result<Vec<CompileRule>, String> {
+    #[derive(Default, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LibraryConfiguration {
+        #[serde(default)]
+        compile: Vec<CompileRule>,
+    }
+
+    let mut configuration: LibraryConfiguration = read_file(&root.join(library).join(FILE))?;
+    for rule in &mut configuration.compile {
+        rule.scope = library.to_path_buf();
+    }
+    Ok(configuration.compile)
+}
+
+pub fn read(root: &Path) -> Result<Configuration, String> {
+    let path = root.join(FILE);
+    let configuration: Configuration = read_file(&path)?;
     if let Some(version) = &configuration.version
         && (version.split('.').count() > 4
             || !version.split('.').all(|part| {

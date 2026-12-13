@@ -153,6 +153,30 @@ pub fn compile_flags(lang: Lang) -> impl Iterator<Item = &'static String> {
         .chain(&flags[if lang == Lang::C { 1 } else { 2 }])
 }
 
+/// Directories supplied by the common `CPPFLAGS` preprocessor flags.
+pub fn preprocessor_include_dirs() -> Vec<std::path::PathBuf> {
+    let Ok(flags) = FLAGS.as_ref() else {
+        return Vec::new();
+    };
+    let mut args = flags[0].iter().peekable();
+    let mut directories = Vec::new();
+    while let Some(flag) = args.next() {
+        if let Some(path) = flag.strip_prefix("-I") {
+            let path = if path.is_empty() {
+                args.next_if(|next| !next.starts_with('-'))
+                    .map(String::as_str)
+            } else {
+                Some(path)
+            };
+            directories.extend(
+                path.filter(|path| !path.is_empty())
+                    .map(std::path::PathBuf::from),
+            );
+        }
+    }
+    directories
+}
+
 pub fn link_flags() -> &'static [String] {
     &FLAGS.as_ref().expect("validated toolchain flags")[3]
 }
