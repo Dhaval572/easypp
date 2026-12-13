@@ -4,7 +4,7 @@ use super::{BuildPlan, Step, archive_path, object_path, path_str, run_step, up_t
 use easypp_core::{parallel, process, ui};
 use std::sync::Mutex;
 
-pub(super) fn build(plan: &BuildPlan<'_>) -> Result<(), String> {
+pub(super) fn build(plan: &BuildPlan<'_>, libraries: &[&str]) -> Result<(), String> {
     let opts = plan.opts;
     let ar = if process::in_path("llvm-ar") {
         "llvm-ar"
@@ -13,12 +13,10 @@ pub(super) fn build(plan: &BuildPlan<'_>) -> Result<(), String> {
     };
     // An archive only reads its own objects, even when the library depends
     // on other libraries. Dependency order matters when consumers link.
-    let jobs: Vec<_> = plan
-        .project
-        .lib_order
+    let jobs: Vec<_> = libraries
         .iter()
-        .filter_map(|name| {
-            let library = &plan.libs[name.as_str()];
+        .filter_map(|&name| {
+            let library = &plan.libs[name];
             if !library.produces_library(opts) {
                 return None;
             }

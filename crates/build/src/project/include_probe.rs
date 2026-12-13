@@ -41,11 +41,14 @@ impl<'a> IncludeProbe<'a> {
 
     pub(super) fn headers<'s>(
         &self,
-        scans: impl Iterator<Item = (Option<&'s str>, &'s Scan)>,
+        scans: impl Iterator<Item = (Option<&'s str>, &'s Scan, &'s [String])>,
     ) -> Vec<HashSet<PathBuf>> {
         let scans: Vec<_> = scans.collect();
         let mut headers = vec![HashSet::new(); scans.len()];
-        if scans.iter().all(|(_, scan)| scan.macro_sources.is_empty()) {
+        if scans
+            .iter()
+            .all(|(_, scan, _)| scan.macro_sources.is_empty())
+        {
             return headers;
         }
         let mut cache = self.cache.as_ref().map(|cache| {
@@ -55,7 +58,7 @@ impl<'a> IncludeProbe<'a> {
         });
         let mut inputs = HashMap::new();
         let mut jobs = Vec::new();
-        for (index, (library, scan)) in scans.into_iter().enumerate() {
+        for (index, (library, scan, extra_flags)) in scans.into_iter().enumerate() {
             if scan.macro_sources.is_empty() {
                 continue;
             }
@@ -77,6 +80,7 @@ impl<'a> IncludeProbe<'a> {
                 &dependencies,
                 library,
             ));
+            flags.extend_from_slice(extra_flags);
             for src in scan
                 .macro_sources
                 .iter()
@@ -146,6 +150,17 @@ impl<'a> IncludeProbe<'a> {
             }
         }
         headers
+    }
+
+    pub(super) fn codegen_include(&self, key: &str) -> String {
+        format!("-I{}", builder::gen_dir(self.opts, key).display())
+    }
+
+    pub(super) fn library_includes(&self, library: &super::Library) -> Vec<String> {
+        library.codegen.public_include_flags(&builder::gen_dir(
+            self.opts,
+            &builder::lib_key(&library.name),
+        ))
     }
 
     pub(super) fn save(&self) {

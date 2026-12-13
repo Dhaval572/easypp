@@ -261,11 +261,15 @@ impl Resolver {
     pub(super) fn expand_macros<'a>(
         &self,
         probe: &IncludeProbe<'_>,
-        components: impl Iterator<Item = (Option<&'a str>, &'a mut Scan)>,
+        components: impl Iterator<Item = (Option<&'a str>, &'a mut Scan, Vec<String>)>,
     ) {
         let components: Vec<_> = components.collect();
-        let headers = probe.headers(components.iter().map(|(library, scan)| (*library, &**scan)));
-        for ((own_lib, scan), paths) in components.into_iter().zip(headers) {
+        let headers = probe.headers(
+            components
+                .iter()
+                .map(|(library, scan, flags)| (*library, &**scan, flags.as_slice())),
+        );
+        for ((own_lib, scan, _), paths) in components.into_iter().zip(headers) {
             for path in paths {
                 if let Some(lib) = self.owner(&path)
                     && Some(lib) != own_lib

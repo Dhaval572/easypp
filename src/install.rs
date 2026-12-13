@@ -94,7 +94,7 @@ pub fn run(
     overwrite: bool,
 ) -> Result<(), String> {
     let programs: Vec<_> = project.bins.iter().collect();
-    crate::build_project(project, opts, &programs)?;
+    crate::build_project(project, opts, &programs, builder::Libraries::All)?;
 
     let root = canonical_project(&project.root)?;
     let mut files = BTreeMap::new();

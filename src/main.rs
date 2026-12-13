@@ -523,8 +523,13 @@ fn has_userspace() -> bool {
         .any(|dir| Path::new(dir).is_dir())
 }
 
-fn build_project(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(), String> {
-    builder::build(project, opts, targets)?;
+fn build_project(
+    project: &Project,
+    opts: &Options,
+    targets: &[&Target],
+    libraries: builder::Libraries,
+) -> Result<(), String> {
+    builder::build(project, opts, targets, libraries)?;
     #[cfg(target_os = "linux")]
     hpc::record(&project.root)?;
     Ok(())
@@ -538,11 +543,16 @@ fn build_with_report(
     write_report: bool,
     expected: Option<serde_json::Value>,
 ) -> Result<(), String> {
+    let libraries = if matches!(kind, TargetKind::Tests { .. }) {
+        builder::Libraries::Required
+    } else {
+        builder::Libraries::All
+    };
     if let Some(expected) = expected {
         report::check(expected, project, opts, targets, kind)?;
-        return builder::build(project, opts, targets);
+        return builder::build(project, opts, targets, libraries);
     }
-    build_project(project, opts, targets)?;
+    build_project(project, opts, targets, libraries)?;
     if write_report {
         report::write(project, opts, targets, kind)?;
     }
@@ -606,7 +616,7 @@ fn debug_bin(
     invoked_from: &Path,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), true)?;
-    build_project(project, opts, &[target])?;
+    build_project(project, opts, &[target], builder::Libraries::Required)?;
     opts.release_project();
     let exe = project.root.join(builder::exe_path(opts, target));
 
@@ -668,7 +678,7 @@ fn run_bin(
     invoked_from: &Path,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), false)?;
-    build_project(project, opts, &[target])?;
+    build_project(project, opts, &[target], builder::Libraries::Required)?;
     opts.release_project();
     let exe = builder::exe_path(opts, target);
     let qml = target.system.iter().any(|dep| {

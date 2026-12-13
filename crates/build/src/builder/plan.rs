@@ -40,7 +40,7 @@ impl Component {
     }
 }
 
-fn gen_dir(opts: &Options, key: &str) -> PathBuf {
+pub(crate) fn gen_dir(opts: &Options, key: &str) -> PathBuf {
     opts.dir().join("gen").join(key)
 }
 
@@ -48,16 +48,20 @@ pub(super) fn moc_predefines_path(opts: &Options) -> PathBuf {
     gen_dir(opts, "easypp").join("moc_predefs.h")
 }
 
-fn lib_key(name: &str) -> String {
+pub(crate) fn lib_key(name: &str) -> String {
     format!("libs/{name}")
 }
 
 pub(super) fn target_key(target: &Target) -> String {
-    let sub = match target.kind {
+    executable_key(target.kind, &target.name)
+}
+
+pub(crate) fn executable_key(kind: Kind, name: &str) -> String {
+    let sub = match kind {
         Kind::Bin => "bin",
         Kind::Test => "tests",
     };
-    format!("{sub}/{}", target.name)
+    format!("{sub}/{name}")
 }
 
 pub fn qml_typeinfo_path(opts: &Options, target: &Target) -> PathBuf {

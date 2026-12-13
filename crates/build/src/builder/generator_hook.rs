@@ -16,7 +16,10 @@ use easypp_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::BufReader;
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 pub const SCRIPT: &str = "easypp/generate.py";
 
@@ -148,9 +151,57 @@ impl TaskPlan {
 struct HookPlan {
     python: PathBuf,
     tasks: BTreeMap<String, TaskPlan>,
+    inputs: Vec<PathBuf>,
 }
 
-fn read_plan(root: &Path, opts: &Options) -> Result<Option<HookPlan>, String> {
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Declaration {
+    Jobs(Vec<Task>),
+    Tracked(TrackedPlan),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TrackedPlan {
+    plan_inputs: Vec<PathBuf>,
+    jobs: Vec<Task>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CachedPlan<P> {
+    fingerprint: u64,
+    plan: P,
+}
+
+fn plan_fingerprint(
+    root: &Path,
+    python: &Path,
+    inputs: &[PathBuf],
+    started: Option<SystemTime>,
+) -> Option<u64> {
+    let mut key = DefaultHasher::new();
+    process::program_identity(python).hash(&mut key);
+    let mut environment: Vec<_> = std::env::vars_os().collect();
+    environment.sort_unstable();
+    environment.hash(&mut key);
+    for path in std::iter::once(Path::new(SCRIPT)).chain(inputs.iter().map(PathBuf::as_path)) {
+        path.hash(&mut key);
+        match root.join(path).metadata() {
+            Ok(metadata) => {
+                let modified = metadata.modified().ok()?;
+                if started.is_some_and(|start| modified > start) {
+                    return None;
+                }
+                (modified, metadata.len(), metadata.is_dir()).hash(&mut key);
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(key.finish())
+}
+
+fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<HookPlan>, String> {
     if !exists(root)? {
         return Ok(None);
     }
@@ -165,6 +216,28 @@ fn read_plan(root: &Path, opts: &Options) -> Result<Option<HookPlan>, String> {
             }
         })
         .ok_or_else(|| format!("{SCRIPT} needs Python 3 on PATH"))?;
+    let cache = root.join(opts.dir()).join("generator-plan-v1.json");
+    if opts.cache
+        && let Ok(file) = generated::open_regular(&cache)
+        && let Ok(cached) =
+            serde_json::from_reader::<_, CachedPlan<TrackedPlan>>(BufReader::new(file))
+        && cached
+            .plan
+            .plan_inputs
+            .iter()
+            .all(|path| relative(path).is_ok())
+        && plan_fingerprint(root, &python, &cached.plan.plan_inputs, None)
+            == Some(cached.fingerprint)
+        && let Ok(tasks) = plan_tasks(root, opts, cached.plan.jobs)
+    {
+        return Ok(Some(HookPlan {
+            python,
+            tasks,
+            inputs: cached.plan.plan_inputs,
+        }));
+    }
+
+    let started = SystemTime::now();
     let mut command = opts.build_command(&python);
     command.current_dir(root).args(["-B", SCRIPT, "plan"]);
     let output = process::output_with_progress(&mut command, |elapsed| {
@@ -183,18 +256,48 @@ fn read_plan(root: &Path, opts: &Options) -> Result<Option<HookPlan>, String> {
     if !output.status.success() {
         return Err(format!("{SCRIPT} plan failed ({})", output.status));
     }
-    let tasks: Vec<Task> = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("{SCRIPT} plan must print a JSON array of jobs: {error}"))?;
-
-    let tasks = plan_tasks(root, opts, tasks)?;
-    Ok(Some(HookPlan { python, tasks }))
+    let declaration = serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!("{SCRIPT} plan must print a JSON job array or a tracked plan: {error}")
+    })?;
+    let (jobs, inputs, stored) = match declaration {
+        Declaration::Jobs(jobs) => (jobs, Vec::new(), None),
+        Declaration::Tracked(mut plan) => {
+            plan.plan_inputs = plan
+                .plan_inputs
+                .iter()
+                .map(|path| relative(path))
+                .collect::<Result<_, _>>()?;
+            let stored = (opts.cache && save_cache)
+                .then(|| plan_fingerprint(root, &python, &plan.plan_inputs, Some(started)))
+                .flatten()
+                .and_then(|fingerprint| {
+                    serde_json::to_string(&CachedPlan {
+                        fingerprint,
+                        plan: &plan,
+                    })
+                    .ok()
+                });
+            (plan.jobs, plan.plan_inputs, stored)
+        }
+    };
+    let tasks = plan_tasks(root, opts, jobs)?;
+    if let Some(stored) = stored {
+        let _ = generated::write_if_changed(&cache, &stored);
+    }
+    Ok(Some(HookPlan {
+        python,
+        tasks,
+        inputs,
+    }))
 }
 
 /// Read declared files without running generation jobs.
 pub(crate) fn declared_files(root: &Path, opts: &Options) -> Result<Generated, String> {
     Ok(
-        read_plan(root, opts)?.map_or_else(Generated::default, |plan| {
-            Generated::from_plans(plan.tasks.values())
+        read_plan(root, opts, false)?.map_or_else(Generated::default, |plan| {
+            let mut generated = Generated::from_plans(plan.tasks.values());
+            generated.inputs.extend(plan.inputs);
+            generated
         }),
     )
 }
@@ -208,7 +311,8 @@ pub(crate) fn generate(
     let Some(HookPlan {
         python,
         tasks: mut plans,
-    }) = read_plan(root, opts)?
+        inputs,
+    }) = read_plan(root, opts, true)?
     else {
         let generated = Generated::default();
         observe(&generated);
@@ -225,7 +329,8 @@ pub(crate) fn generate(
                 }))
     });
 
-    let generated = Generated::from_plans(plans.values());
+    let mut generated = Generated::from_plans(plans.values());
+    generated.inputs.extend(inputs);
     observe(&generated);
     let names: BTreeMap<_, _> = plans
         .keys()

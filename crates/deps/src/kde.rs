@@ -1,8 +1,8 @@
 //! KDE's installed library metadata. Read literal imported-target properties;
 //! never execute a project's CMake files or invoke CMake to build it.
 use crate::codegen::{Context, Plan, Role, Step, Tool};
-use crate::system::{Package, library_artifact_name};
-use std::collections::{BTreeMap, HashSet};
+use crate::system::{Flags, Package, library_artifact_name};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -107,6 +107,7 @@ pub fn packages(lib_dirs: &[PathBuf], packages: &mut Vec<Package>) -> Vec<PathBu
             }
         }
     }
+    let mut pkg_flags = HashMap::new();
     for (name, target) in &targets {
         if !is_native(name) || target.includes.is_empty() {
             continue;
@@ -117,6 +118,7 @@ pub fn packages(lib_dirs: &[PathBuf], packages: &mut Vec<Package>) -> Vec<PathBu
             name,
             &targets,
             packages,
+            &mut pkg_flags,
             &mut HashSet::new(),
             &mut cflags,
             &mut libs,
@@ -144,6 +146,7 @@ fn collect(
     name: &str,
     targets: &BTreeMap<String, Target>,
     packages: &[Package],
+    pkg_flags: &mut HashMap<String, Flags>,
     seen: &mut HashSet<String>,
     cflags: &mut Vec<String>,
     libs: &mut Vec<String>,
@@ -172,7 +175,7 @@ fn collect(
             }
         }
         for dep in &t.links {
-            if !collect(dep, targets, packages, seen, cflags, libs) {
+            if !collect(dep, targets, packages, pkg_flags, seen, cflags, libs) {
                 return false;
             }
         }
@@ -192,16 +195,22 @@ fn collect(
         }
         return false;
     };
-    let run = |flag: &str| {
-        crate::system::pkg_config_command()
-            .args([flag, &p.name])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| crate::system::split_flags(&String::from_utf8_lossy(&o.stdout)))
-    };
-    cflags.extend(run("--cflags").unwrap_or_else(|| p.cflags.clone()));
-    libs.extend(run("--libs").unwrap_or_else(|| p.libs.clone()));
+    let (compile, link) = pkg_flags.entry(p.name.clone()).or_insert_with(|| {
+        let run = |flag: &str, fallback: &[String]| {
+            crate::system::pkg_config_command()
+                .args([flag, &p.name])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map_or_else(
+                    || fallback.to_vec(),
+                    |o| crate::system::split_flags(&String::from_utf8_lossy(&o.stdout)),
+                )
+        };
+        (run("--cflags", &p.cflags), run("--libs", &p.libs))
+    });
+    cflags.extend(compile.iter().cloned());
+    libs.extend(link.iter().cloned());
     true
 }
 
@@ -333,6 +342,7 @@ mod tests {
             "KF6::Test",
             &targets,
             &[],
+            &mut HashMap::new(),
             &mut HashSet::new(),
             &mut vec![],
             &mut vec![]
@@ -342,6 +352,7 @@ mod tests {
             "KF6::Test",
             &targets,
             &[],
+            &mut HashMap::new(),
             &mut HashSet::new(),
             &mut vec![],
             &mut vec![]

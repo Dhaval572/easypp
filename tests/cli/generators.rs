@@ -7,6 +7,46 @@ use std::{
 };
 
 #[test]
+fn tracked_generator_plan_is_reused_and_notices_new_inputs() {
+    if !have("python3") {
+        return;
+    }
+    let project = Project::temporary("cached-generator-plan");
+    project
+        .write("src/bin/main.cpp", "int main() {}\n")
+        .write("data/first.txt", "first")
+        .write(
+            "easypp/generate.py",
+            r#"import json
+from pathlib import Path
+import sys
+
+if sys.argv[1] == "plan":
+    print("planning fixture", file=sys.stderr)
+    jobs = [{"name": source.stem, "component": "src/bin/main.cpp",
+             "inputs": [str(source)], "outputs": [source.name]}
+            for source in sorted(Path("data").glob("*.txt"))]
+    print(json.dumps({"jobs": jobs, "plan_inputs": ["data"]}))
+else:
+    source = sys.argv[2] + ".txt"
+    (Path(sys.argv[3]) / source).write_bytes((Path("data") / source).read_bytes())
+"#,
+        );
+    let build = || project.ok(&["build", "--release"]);
+    assert!(build().contains("planning fixture"));
+    assert!(!build().contains("planning fixture"));
+    assert!(
+        project
+            .ok(&["build", "--release", "--no-cache"])
+            .contains("planning fixture")
+    );
+    project.write("data/second.txt", "second");
+    assert!(build().contains("planning fixture"));
+    assert!(project.exists("build/release/gen/project/src/bin/main.cpp/second.txt"));
+    assert!(!build().contains("planning fixture"));
+}
+
+#[test]
 fn generated_library_headers_use_the_public_include_namespace() {
     if !have("python3") {
         return;
@@ -151,6 +191,29 @@ else:
     assert!(changed.contains("Generating rcc"), "{changed}");
     assert!(!changed.contains("easypp/generate.py"), "{changed}");
     assert!(changed.lines().any(|line| line == "second"), "{changed}");
+}
+
+#[test]
+fn macro_probe_caches_dependencies_on_generated_qt_headers() {
+    if !Command::new("pkg-config")
+        .args(["--exists", "Qt6Core"])
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+    let project = Project::temporary("cached-macro-moc");
+    project
+        .write("src/bin/demo/value.h", "inline int value() { return 42; }\n")
+        .write(
+            "src/bin/demo/main.cpp",
+            "#include <QObject>\n#define HEADER \"value.h\"\n#include HEADER\nclass Demo : public QObject {\n    Q_OBJECT\n};\nint main() { return value() != 42; }\n#include \"main.moc\"\n",
+        );
+    for _ in 0..2 {
+        project.ok(&["run", "--release", "demo"]);
+    }
+    let cache = fs::read_to_string(project.dir.join("build/release/macro-includes.json")).unwrap();
+    assert!(cache.contains("main.moc"), "{cache}");
 }
 
 #[test]

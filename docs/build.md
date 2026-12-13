@@ -87,6 +87,14 @@ Use `generated_inputs` to depend on outputs from another job in the same
 component. Give jobs unique names and each output a single producer. Keep
 `plan` side-effect-free and print any diagnostics to standard error.
 
+To reuse a plan between builds, return a JSON object with `jobs` (the same
+array) and `plan_inputs` (project-relative paths). List every file read to
+decide which jobs and outputs exist, plus every directory searched for new
+entries. A directory tracks changes to its direct entries. List nested
+directories and any files whose contents affect the plan separately. Easypp
+also checks the script, Python executable, and environment. Job `inputs`
+still decide when to run each job. `--no-cache` always asks for a fresh plan.
+
 The script runs from the project root. On `generate`, it writes the job's
 declared files to the absolute `OUTPUT_DIR` under the current build profile.
 The `EASYPP` argument is the absolute path to the running Easypp executable.
@@ -376,6 +384,11 @@ Build both ways to produce both variants. The flag also works with
 `easypp clean --linkage shared` to remove just the shared build for the
 selected target. Plain `easypp clean` removes the entire `build/` tree.
 CUDA projects currently use static linkage.
+
+With static linkage, `run`, `debug`, and `test` compile the libraries required
+by their selected programs. Use `build --libs` to build every library. Shared
+builds keep available libraries up to date for programs that load plugins at
+runtime.
 
 ## Conan packages
 

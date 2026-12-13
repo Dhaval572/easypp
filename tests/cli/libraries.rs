@@ -1,6 +1,41 @@
 use super::support::*;
 
 #[test]
+fn targeted_static_commands_build_only_reachable_libraries() {
+    let project = Project::temporary("targeted-libraries");
+    project
+        .write(
+            "src/bin/demo.cpp",
+            "#include <used/api.h>\nint main() { return result() != 42; }\n",
+        )
+        .write("src/libs/used/api.h", "int result();\n")
+        .write(
+            "src/libs/used/api.cpp",
+            "#include <leaf/value.h>\nint result() { return value(); }\n",
+        )
+        .write("src/libs/leaf/value.h", "int value();\n")
+        .write("src/libs/leaf/value.cpp", "int value() { return 42; }\n")
+        .write(
+            "src/libs/unrelated/other.cpp",
+            "int other() { return 100; }\n",
+        );
+    let output = project.ok(&["run", "--release", "demo"]);
+    assert!(
+        output.contains("Compiling src/libs/leaf/value.cpp"),
+        "{output}"
+    );
+    assert!(!output.contains("Compiling src/libs/unrelated"), "{output}");
+
+    let all = project.ok(&["build", "--release", "--libs"]);
+    assert!(
+        all.contains("Compiling src/libs/unrelated/other.cpp"),
+        "{all}"
+    );
+    project.ok(&["run", "--release", "demo"]);
+    assert!(project.exists("build/release/lib/libunrelated.a"));
+}
+
+#[test]
 fn shared_library_export_definition_is_private_and_available_during_discovery() {
     let p = Project::temporary("shared-export-symbol");
     p.write("src/libs/4codec-core/codec.h", "int codec_value(void);\n")

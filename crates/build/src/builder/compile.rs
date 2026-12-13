@@ -135,6 +135,7 @@ fn source_job(
     src: &Path,
     cflags: &[String],
     compiler: Option<&Path>,
+    freshness: Option<&mut super::Freshness>,
 ) -> Option<Job> {
     let obj = object_path(opts, src);
     let cmd = compile_command(project, opts, src, &obj, cflags);
@@ -156,7 +157,11 @@ fn source_job(
                     .headers(src)
                     .map(|header| header_unit(project, opts, src, cflags, header).0),
             );
-            up_to_date(&obj, &cmd, &inputs)
+            if let Some(freshness) = freshness {
+                freshness.up_to_date(&obj, &cmd, &inputs)
+            } else {
+                up_to_date(&obj, &cmd, &inputs)
+            }
         });
     (!fresh).then(|| Job {
         verb: "Compiling",
@@ -176,8 +181,11 @@ pub(super) fn compile_units<'a>(
     units: impl Iterator<Item = (&'a Path, &'a [String])>,
 ) -> Result<(), String> {
     if project.modules.is_empty() {
+        let mut freshness = super::Freshness::default();
         let jobs = units
-            .filter_map(|(src, flags)| source_job(project, opts, src, flags, None))
+            .filter_map(|(src, flags)| {
+                source_job(project, opts, src, flags, None, Some(&mut freshness))
+            })
             .collect();
         return run_jobs(jobs, opts, Some(project));
     }
@@ -231,7 +239,9 @@ pub(super) fn compile_units<'a>(
         // Check timestamps after the producers have finished. Any BMI they
         // rebuilt is now visible to the importer's freshness check.
         let job = match task {
-            Task::Compile(src, flags) => source_job(project, opts, src, flags, Some(&compiler)),
+            Task::Compile(src, flags) => {
+                source_job(project, opts, src, flags, Some(&compiler), None)
+            }
             Task::Precompile(job) => Some(job),
         };
         job.is_none_or(|job| runner.run(job))

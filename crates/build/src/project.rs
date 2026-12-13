@@ -475,9 +475,13 @@ fn discover(
         .collect();
     resolver.expand_macros(
         &includes,
-        scans
-            .iter_mut()
-            .map(|(name, _, scan)| (Some(name.as_str()), scan)),
+        scans.iter_mut().map(|(name, _, scan)| {
+            let flags = (!scan.macro_sources.is_empty())
+                .then(|| includes.codegen_include(&crate::builder::lib_key(name)))
+                .into_iter()
+                .collect();
+            (Some(name.as_str()), scan, flags)
+        }),
     );
     for (name, files, mut scan) in scans {
         let codegen = codegen::Inputs::discover(
@@ -769,7 +773,25 @@ fn discover_targets(
     }
     ctx.resolver.expand_macros(
         ctx.includes,
-        scans.iter_mut().map(|(_, _, scan)| (None, scan)),
+        scans.iter_mut().map(|(kind, layout, scan)| {
+            let mut flags = Vec::new();
+            if !scan.macro_sources.is_empty() {
+                let libraries = link_order(&scan.libs, ctx.libs, ctx.lib_order);
+                let dependencies = libraries
+                    .iter()
+                    .flat_map(|name| ctx.libs[name].system.iter().cloned())
+                    .collect();
+                flags = ctx.system.compile_flags(&dependencies);
+                flags.push(
+                    ctx.includes
+                        .codegen_include(&crate::builder::executable_key(*kind, &layout.name)),
+                );
+                for name in libraries {
+                    flags.extend(ctx.includes.library_includes(&ctx.libs[&name]));
+                }
+            }
+            (None, scan, flags)
+        }),
     );
 
     let mut bins = Vec::new();

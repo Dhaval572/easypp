@@ -17,6 +17,7 @@ pub use self::compile::{CPP_STD, WARNINGS};
 use self::compile::{compile_units, header_unit};
 pub use self::plan::{BuildPlan, COMPILE_DB, qml_typeinfo_path};
 use self::plan::{Component, moc_predefines_path, run_codegen, target_key};
+pub(crate) use self::plan::{executable_key, gen_dir, lib_key};
 
 use crate::hints;
 use crate::project::{Project, Target};
@@ -24,8 +25,8 @@ use easypp_core::{
     generated, layout::ExecutableSelection, options::Options, process, source::Lang, toolchain, ui,
 };
 use easypp_deps::system::SysDep;
-use std::collections::{BTreeSet, HashSet};
-use std::ffi::OsStr;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
@@ -110,9 +111,26 @@ pub fn exe_path(opts: &Options, target: &Target) -> PathBuf {
     path
 }
 
-/// Builds every library plus the given executables.
-pub fn build(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(), String> {
-    build_targets(project, opts, targets, None)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Libraries {
+    All,
+    Required,
+}
+
+pub fn build(
+    project: &Project,
+    opts: &Options,
+    targets: &[&Target],
+    libraries: Libraries,
+) -> Result<(), String> {
+    // Shared libraries can also be loaded at runtime.
+    build_targets(
+        project,
+        opts,
+        targets,
+        None,
+        libraries == Libraries::Required && !opts.shared,
+    )
 }
 
 pub fn build_guest_program(
@@ -124,7 +142,7 @@ pub fn build_guest_program(
     if opts.shared {
         return Err("kernel-test --program requires --linkage static".into());
     }
-    build_targets(project, opts, &[target], Some(output))
+    build_targets(project, opts, &[target], Some(output), true)
 }
 
 fn build_targets(
@@ -132,12 +150,25 @@ fn build_targets(
     opts: &Options,
     targets: &[&Target],
     guest_exe: Option<&Path>,
+    only_dependencies: bool,
 ) -> Result<(), String> {
+    let dependencies = only_dependencies.then(|| {
+        targets
+            .iter()
+            .flat_map(|target| target.libs.iter().map(String::as_str))
+            .collect::<HashSet<_>>()
+    });
+    let libraries: Vec<_> = project
+        .lib_order
+        .iter()
+        .map(String::as_str)
+        .filter(|name| dependencies.as_ref().is_none_or(|deps| deps.contains(name)))
+        .collect();
     if let Some(cuda) = &project.cuda
         && crate::cuda::contains_sources(
-            project
-                .libs
-                .values()
+            libraries
+                .iter()
+                .map(|&name| &project.libs[name])
                 .flat_map(|lib| &lib.sources)
                 .chain(targets.iter().flat_map(|target| &target.sources)),
         )
@@ -147,18 +178,18 @@ fn build_targets(
     let start = Instant::now();
     let plan = BuildPlan::new(project, opts);
     let libs = &plan.libs;
+    let selected_libs = libraries.iter().map(|&name| &libs[name]);
     let programs: Vec<_> = targets.iter().map(|t| (*t, plan.program(t))).collect();
     // 1. Code generation.
-    let plans: Vec<&Component> = libs
-        .values()
+    let plans: Vec<&Component> = selected_libs
+        .clone()
         .chain(programs.iter().map(|(_, c)| *c))
         .collect();
     run_codegen(project, &plans, opts)?;
     plan.write_compile_commands()?;
 
     // 2. Compile (in parallel) everything that is out of date.
-    let units = libs
-        .values()
+    let units = selected_libs
         .chain(programs.iter().map(|(_, c)| *c))
         .flat_map(|c| {
             c.sources
@@ -191,13 +222,13 @@ fn build_targets(
 
     // 3. Produce the project libraries.
     if opts.shared {
-        for name in &project.lib_order {
-            if libs[name.as_str()].produces_library(opts) {
+        for &name in &libraries {
+            if libs[name].produces_library(opts) {
                 link_shared_library(project, opts, &plan, name)?;
             }
         }
     } else {
-        archive::build(&plan)?;
+        archive::build(&plan, &libraries)?;
     }
 
     // 4. Link executables against the libraries they (transitively) include,
@@ -868,6 +899,10 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 }
 
 fn command_stamp(cmd: &[impl AsRef<OsStr>]) -> String {
+    stamp_with_program(cmd, &process::program_identity(cmd[0].as_ref()))
+}
+
+fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
     // Keep existing stamps for plain UTF-8 commands, and escape any native
     // arguments that cannot be represented unambiguously one per line.
     let text: Option<Vec<_>> = cmd
@@ -880,20 +915,68 @@ fn command_stamp(cmd: &[impl AsRef<OsStr>]) -> String {
     );
     format!(
         "{}\n{}\n{}",
-        process::program_identity(cmd[0].as_ref()),
+        program,
         toolchain::environment_identity(),
         arguments
     )
 }
 
 pub fn up_to_date(output: &Path, cmd: &[impl AsRef<OsStr>], inputs: &[PathBuf]) -> bool {
+    check_freshness(output, inputs, || command_stamp(cmd), mtime)
+}
+
+fn check_freshness(
+    output: &Path,
+    inputs: &[PathBuf],
+    command: impl FnOnce() -> String,
+    mut modified: impl FnMut(&Path) -> Option<SystemTime>,
+) -> bool {
     let Some(built) = mtime(output) else {
         return false;
     };
-    if fs::read_to_string(stamp_path(output)).ok().as_deref() != Some(command_stamp(cmd).as_str()) {
+    if fs::read_to_string(stamp_path(output)).ok().as_deref() != Some(command().as_str()) {
         return false;
     }
-    inputs.iter().all(|i| mtime(i).is_some_and(|m| m <= built))
+    inputs
+        .iter()
+        .all(|i| modified(i).is_some_and(|m| m <= built))
+}
+
+/// Reuse input observations while planning ordinary compilation. Code
+/// generation has completed and compiler jobs have not started yet.
+#[derive(Default)]
+struct Freshness {
+    programs: HashMap<OsString, String>,
+    inputs: HashMap<PathBuf, Option<SystemTime>>,
+}
+
+impl Freshness {
+    fn up_to_date(&mut self, output: &Path, cmd: &[String], inputs: &[PathBuf]) -> bool {
+        let Self {
+            programs,
+            inputs: observed,
+        } = self;
+        check_freshness(
+            output,
+            inputs,
+            || {
+                let program = OsStr::new(&cmd[0]);
+                let identity = programs
+                    .entry(program.to_owned())
+                    .or_insert_with(|| process::program_identity(program));
+                stamp_with_program(cmd, identity)
+            },
+            |path| {
+                if let Some(time) = observed.get(path) {
+                    *time
+                } else {
+                    let time = mtime(path);
+                    observed.insert(path.to_path_buf(), time);
+                    time
+                }
+            },
+        )
+    }
 }
 
 pub fn generated_share(opts: &Options) -> PathBuf {
