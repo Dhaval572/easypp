@@ -168,7 +168,8 @@ fn pins_an_exact_header_provider_across_cached_builds() {
             &format!("{directory}/choice.c"),
             &format!("int library_provider(void) {{ return {version}; }}\n"),
         );
-        let library = Command::new(easypp_core::toolchain::host(easypp_core::source::Lang::C))
+        let library = easypp_core::toolchain::host(easypp_core::source::Lang::C)
+            .command()
             .current_dir(project.dir.join(&directory))
             .args(["-shared", "-fPIC", "choice.c", "-o", "libchoicefixture.so"])
             .output()

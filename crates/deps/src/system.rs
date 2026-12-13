@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 
 static HEADER_PROVIDERS: LazyLock<Result<BTreeMap<String, String>, String>> = LazyLock::new(|| {
@@ -338,7 +338,8 @@ impl System {
                 .and_then(Result::ok);
             let captured = capture.is_some();
             let compiler = toolchain::host(lang);
-            let status = Command::new(compiler)
+            let status = compiler
+                .command()
                 .arg(standard)
                 .args(toolchain::compile_flags(lang))
                 .args(&compile)

@@ -74,7 +74,8 @@ fn stages_a_runnable_package_without_installing_into_home() {
         "#include <answer/answer.hpp>\nint main() { return answer() + offset != 43; }\n",
     );
     let client = consumer.dir.join("client");
-    let output = Command::new(easypp_core::toolchain::host(easypp_core::source::Lang::Cpp))
+    let output = easypp_core::toolchain::host(easypp_core::source::Lang::Cpp)
+        .command()
         .current_dir(&consumer.dir)
         .arg("client.cpp")
         .arg("-I")
@@ -91,7 +92,7 @@ fn stages_a_runnable_package_without_installing_into_home() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", text(&output));
-    check_library_consumers(&prefix, "p", &["answer"]);
+    check_library_consumers(&prefix, "p", &["answer"], None);
 }
 
 #[test]
@@ -99,6 +100,7 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
     let mut project = Project::temporary("project-package");
     project.dir.set_file_name("imagekit");
     project
+        .write("easypp.conf", "version = \"0.1.7\"\n")
         .write(
             "src/libs/answer/answer.hpp",
             "#include <detail/offset.hpp>\nint answer();\n",
@@ -132,10 +134,15 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
             .join(format!("relocated native {linkage} prefix"));
         fs::rename(&native_prefix, &relocated).unwrap();
         assert!(relocated.join(format!("lib/libbase.{ext}")).is_file());
-        check_library_consumers(&relocated, "imagekit", &["answer", "base"]);
+        check_library_consumers(&relocated, "imagekit", &["answer", "base"], Some("0.1.7"));
 
         if have("cmake") && have("ninja") {
             project.ok(&["export-cmake", "--force", "--linkage", linkage]);
+            assert!(
+                fs::read_to_string(project.dir.join("CMakeLists.txt"))
+                    .unwrap()
+                    .contains("project(imagekit VERSION 0.1.7 ")
+            );
             let cmake_prefix = project.dir.join("initial cmake prefix");
             let prefix_arg = format!("-DCMAKE_INSTALL_PREFIX={}", cmake_prefix.display());
             let build = format!("cmake-build-{linkage}");
@@ -161,7 +168,7 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
                 .join(format!("relocated cmake {linkage} prefix"));
             fs::rename(&cmake_prefix, &relocated).unwrap();
             assert!(relocated.join(format!("lib/libbase.{ext}")).is_file());
-            check_library_consumers(&relocated, "imagekit", &["answer", "base"]);
+            check_library_consumers(&relocated, "imagekit", &["answer", "base"], Some("0.1.7"));
         }
     }
 }
@@ -181,8 +188,18 @@ fn run_cmake(dir: &Path, args: &[&str]) {
     );
 }
 
-fn check_library_consumers(prefix: &Path, package: &str, libraries: &[&str]) {
-    assert!(prefix.join("lib/pkgconfig/answer.pc").is_file());
+fn check_library_consumers(
+    prefix: &Path,
+    package: &str,
+    libraries: &[&str],
+    version: Option<&str>,
+) {
+    let pc = fs::read_to_string(prefix.join("lib/pkgconfig/answer.pc")).unwrap();
+    assert!(
+        pc.lines()
+            .any(|line| line == format!("Version: {}", version.unwrap_or("0"))),
+        "{pc}"
+    );
     assert!(
         prefix
             .join(format!("lib/cmake/{package}/{package}Config.cmake"))
@@ -222,13 +239,18 @@ fn check_library_consumers(prefix: &Path, package: &str, libraries: &[&str]) {
             .map(|name| format!("{package}::{name}"))
             .collect::<Vec<_>>()
             .join(" ");
+        let version_args = version.map_or_else(String::new, |version| format!("{version} EXACT "));
+        let check_version = version.map_or_else(String::new, |_| format!(
+            "find_package({package} 99.0 EXACT CONFIG QUIET)\nif({package}_FOUND)\n  message(FATAL_ERROR \"accepted an incompatible version\")\nendif()"
+        ));
         consumer.write(
             "CMakeLists.txt",
             &format!(
                 r#"
 cmake_minimum_required(VERSION 3.25)
 project(consumer LANGUAGES CXX)
-find_package({package} CONFIG REQUIRED)
+{check_version}
+find_package({package} {version_args}CONFIG REQUIRED)
 add_executable(cmake_client main.cpp)
 target_link_libraries(cmake_client PRIVATE {targets})
 "#

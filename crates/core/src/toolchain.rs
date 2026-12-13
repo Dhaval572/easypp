@@ -1,8 +1,13 @@
 use crate::{options::Options, process, source::Lang};
+use std::fmt;
+use std::process::Command;
 use std::sync::LazyLock;
 
-static C: LazyLock<String> = LazyLock::new(|| select("CC", "clang", "gcc"));
-static CPP: LazyLock<String> = LazyLock::new(|| select("CXX", "clang++", "g++"));
+static C: LazyLock<Result<Compiler, String>> = LazyLock::new(|| select("CC", "clang", "gcc"));
+static CPP: LazyLock<Result<Compiler, String>> = LazyLock::new(|| select("CXX", "clang++", "g++"));
+static CLANG: LazyLock<Compiler> = LazyLock::new(|| Compiler::new("clang"));
+static CLANG_CPP: LazyLock<Compiler> = LazyLock::new(|| Compiler::new("clang++"));
+static NVCC: LazyLock<Compiler> = LazyLock::new(|| Compiler::new("nvcc"));
 static FLAGS: LazyLock<Result<[Vec<String>; 4], String>> = LazyLock::new(|| {
     let read = |key| match std::env::var(key) {
         Ok(value) => shlex::split(&value).ok_or_else(|| format!("invalid quoting in {key}")),
@@ -17,40 +22,127 @@ static FLAGS: LazyLock<Result<[Vec<String>; 4], String>> = LazyLock::new(|| {
     ])
 });
 
-fn select(variable: &str, clang: &str, gcc: &str) -> String {
-    std::env::var(variable)
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| {
-            if process::in_path(clang) || !process::in_path(gcc) {
+pub struct Compiler {
+    program: String,
+    args: Vec<String>,
+}
+
+impl Compiler {
+    fn new(program: &str) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+        }
+    }
+
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
+    pub fn argv(&self) -> Vec<String> {
+        std::iter::once(self.program.clone())
+            .chain(self.args.iter().cloned())
+            .collect()
+    }
+
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command.args(&self.args);
+        command
+    }
+
+    pub fn identity(&self) -> String {
+        let program = process::program_identity(&self.program);
+        if self.args.is_empty() {
+            program
+        } else {
+            format!("{program} {:?}", self.args)
+        }
+    }
+
+    pub fn environment_value(&self) -> String {
+        if self.args.is_empty() {
+            self.program.clone()
+        } else {
+            shlex::try_join(
+                std::iter::once(self.program.as_str()).chain(self.args.iter().map(String::as_str)),
+            )
+            .expect("compiler arguments cannot contain NUL bytes")
+        }
+    }
+}
+
+impl fmt::Display for Compiler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.environment_value())
+    }
+}
+
+fn select(variable: &str, clang: &str, gcc: &str) -> Result<Compiler, String> {
+    let value = match std::env::var(variable) {
+        Ok(value) if !value.is_empty() => value,
+        Ok(_) | Err(std::env::VarError::NotPresent) => {
+            let program = if process::in_path(clang) || !process::in_path(gcc) {
                 clang
             } else {
                 gcc
-            }
-            .into()
-        })
+            };
+            return Ok(Compiler::new(program));
+        }
+        Err(error) => return Err(format!("cannot read {variable}: {error}")),
+    };
+    // Keep an existing executable path intact, including spaces in its name.
+    if std::path::Path::new(&value).is_file() || process::in_path(&value) {
+        return Ok(Compiler::new(&value));
+    }
+    let mut command = shlex::split(&value)
+        .ok_or_else(|| format!("invalid quoting in {variable}"))?
+        .into_iter();
+    let program = command
+        .next()
+        .filter(|word| !word.is_empty() && word != "$@")
+        .ok_or_else(|| format!("{variable} needs a compiler executable"))?;
+    let mut args: Vec<_> = command.collect();
+    if args.last().is_some_and(|arg| arg == "$@") {
+        args.pop();
+    }
+    if args.iter().any(|arg| arg == "$@") {
+        return Err(format!("$@ is only supported at the end of {variable}"));
+    }
+    Ok(Compiler { program, args })
 }
 
-pub fn host(lang: Lang) -> &'static str {
+pub fn host(lang: Lang) -> &'static Compiler {
     match lang {
-        Lang::C => &C,
-        Lang::Cpp => &CPP,
-        Lang::Cuda => "nvcc",
+        Lang::C => C.as_ref().unwrap_or(&CLANG),
+        Lang::Cpp => CPP.as_ref().unwrap_or(&CLANG_CPP),
+        Lang::Cuda => &NVCC,
     }
 }
 
-pub fn driver(opts: &Options, lang: Lang) -> &'static str {
-    if opts.cross.is_some() {
-        return match lang {
-            Lang::C => "clang",
-            Lang::Cpp => "clang++",
-            Lang::Cuda => "nvcc",
-        };
+pub fn cross_driver(lang: Lang) -> &'static Compiler {
+    match lang {
+        Lang::C => &CLANG,
+        Lang::Cpp => &CLANG_CPP,
+        Lang::Cuda => &NVCC,
     }
-    host(lang)
+}
+
+pub fn driver(opts: &Options, lang: Lang) -> &'static Compiler {
+    if opts.cross.is_some() {
+        cross_driver(lang)
+    } else {
+        host(lang)
+    }
 }
 
 pub fn validate_flags() -> Result<(), String> {
+    C.as_ref().map_err(Clone::clone)?;
+    CPP.as_ref().map_err(Clone::clone)?;
     FLAGS.as_ref().map(|_| ()).map_err(Clone::clone)
 }
 
@@ -67,8 +159,9 @@ pub fn link_flags() -> &'static [String] {
 
 pub fn clang_cpp() -> bool {
     static CLANG: LazyLock<bool> = LazyLock::new(|| {
-        host(Lang::Cpp) == "clang++"
-            || std::process::Command::new(host(Lang::Cpp))
+        (host(Lang::Cpp).program() == "clang++" && host(Lang::Cpp).args().is_empty())
+            || host(Lang::Cpp)
+                .command()
                 .arg("--version")
                 .output()
                 .is_ok_and(|output| {
@@ -83,6 +176,7 @@ pub fn clang_cpp() -> bool {
 }
 
 pub const HEADER_PROVIDERS: &str = "EASYPP_HEADER_PROVIDERS";
+pub const ENV_FILE_ID: &str = "EASYPP_ENV_FILE_ID";
 
 pub const ENVIRONMENT_VARIABLES: &[&str] = &[
     HEADER_PROVIDERS,
@@ -111,6 +205,9 @@ pub fn environment_identity() -> &'static str {
         let mut parts = Vec::new();
         for variable in ENVIRONMENT_VARIABLES {
             parts.push(format!("{variable}={:?}", std::env::var_os(variable)));
+        }
+        if let Some(identity) = std::env::var_os(ENV_FILE_ID) {
+            parts.push(format!("{ENV_FILE_ID}={identity:?}"));
         }
         parts.join("\n")
     });

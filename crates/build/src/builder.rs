@@ -285,8 +285,7 @@ fn build_targets(
             .chain(used.iter().flat_map(|l| l.sources.iter()));
         let any_cuda = target.system.contains(&SysDep::CudaRuntime);
         let any_cpp = any_cuda || sources.any(|s| Lang::of(s) == Some(Lang::Cpp));
-        let mut cmd =
-            vec![toolchain::driver(opts, if any_cpp { Lang::Cpp } else { Lang::C }).to_string()];
+        let mut cmd = toolchain::driver(opts, if any_cpp { Lang::Cpp } else { Lang::C }).argv();
         if let Some(target) = &opts.cross {
             cmd.extend(target.link_flags());
         }
@@ -409,7 +408,8 @@ fn link_shared_library(
     }
 
     let output = library_path(opts, name);
-    let mut cmd = vec![toolchain::driver(opts, lang).into(), "-shared".into()];
+    let mut cmd = toolchain::driver(opts, lang).argv();
+    cmd.push("-shared".into());
     if let Some(target) = &opts.cross {
         cmd.extend(target.link_flags());
     }

@@ -116,9 +116,12 @@ impl Snapshot {
             include_dirs = existing(FALLBACK_INCLUDE_DIRS.iter().map(PathBuf::from));
         }
 
-        let resource_dir =
-            capture(Command::new(toolchain::host(Lang::C)).arg("-print-resource-dir"))
-                .and_then(|out| fs::canonicalize(out.trim()).ok());
+        let resource_dir = capture(
+            toolchain::host(Lang::C)
+                .command()
+                .arg("-print-resource-dir"),
+        )
+        .and_then(|out| fs::canonicalize(out.trim()).ok());
         let builtin_dirs = include_dirs
             .iter()
             .filter(|d| {
@@ -156,7 +159,7 @@ impl Snapshot {
     pub(super) fn detect_cross(target: &cross::Target) -> Self {
         let flags = target.flags();
         let include_dirs = compiler_include_dirs(Some(&flags));
-        let mut lib_dirs = compiler_lib_dirs("clang", &flags);
+        let mut lib_dirs = compiler_lib_dirs(toolchain::cross_driver(Lang::C), &flags);
         lib_dirs.retain(|dir| dir.starts_with(&target.sysroot));
         let pc_dirs = target.pkg_config_dirs();
         let mut snapshot = Self {
@@ -230,15 +233,13 @@ impl Snapshot {
             format!("easypp {} rules {RULES_VERSION}", env!("CARGO_PKG_VERSION")),
             format!("PKG_CONFIG_PATH={:?}", pkg_config_paths()),
         ];
-        for program in [
-            "clang",
-            "clang++",
-            toolchain::host(Lang::C),
-            toolchain::host(Lang::Cpp),
-            "pkg-config",
-        ] {
+        for program in ["clang", "clang++", "pkg-config"] {
             parts.push(process::program_identity(program));
         }
+        parts.extend([
+            toolchain::host(Lang::C).identity(),
+            toolchain::host(Lang::Cpp).identity(),
+        ]);
         parts.push(toolchain::environment_identity().to_owned());
         let dirs = self
             .include_dirs
@@ -404,7 +405,7 @@ fn compiler_include_dirs(cross_flags: Option<&[String]>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for (lang, name) in [(Lang::Cpp, "c++"), (Lang::C, "c")] {
         let (driver, flags) = if let Some(flags) = cross_flags {
-            ("clang", flags.to_vec())
+            (toolchain::cross_driver(Lang::C), flags.to_vec())
         } else {
             (
                 toolchain::host(lang),
@@ -420,8 +421,9 @@ fn compiler_include_dirs(cross_flags: Option<&[String]>) -> Vec<PathBuf> {
     dirs
 }
 
-fn include_dirs_for(driver: &str, lang: &str, flags: &[String]) -> Vec<PathBuf> {
-    let Ok(out) = Command::new(driver)
+fn include_dirs_for(driver: &toolchain::Compiler, lang: &str, flags: &[String]) -> Vec<PathBuf> {
+    let Ok(out) = driver
+        .command()
         .args(flags)
         .args(["-E", "-x", lang, "-", "-v"])
         .stdin(Stdio::null())
@@ -440,8 +442,8 @@ fn include_dirs_for(driver: &str, lang: &str, flags: &[String]) -> Vec<PathBuf> 
     existing(dirs)
 }
 
-fn compiler_lib_dirs(driver: &str, flags: &[String]) -> Vec<PathBuf> {
-    let Some(output) = capture(Command::new(driver).args(flags).arg("-print-search-dirs")) else {
+fn compiler_lib_dirs(driver: &toolchain::Compiler, flags: &[String]) -> Vec<PathBuf> {
+    let Some(output) = capture(driver.command().args(flags).arg("-print-search-dirs")) else {
         return Vec::new();
     };
     output
@@ -470,9 +472,10 @@ fn host_cache_path() -> Option<PathBuf> {
     // Keep Conan overlays and explicit compiler options, including relative
     // response files and search flags, in the checkout's existing cache.
     if crate::conan::package_dir().is_some_and(Path::is_dir)
-        || [Lang::C, Lang::Cpp]
-            .into_iter()
-            .any(|lang| toolchain::compile_flags(lang).next().is_some())
+        || [Lang::C, Lang::Cpp].into_iter().any(|lang| {
+            !toolchain::host(lang).args().is_empty()
+                || toolchain::compile_flags(lang).next().is_some()
+        })
         || !toolchain::link_flags().is_empty()
     {
         return None;
@@ -518,8 +521,8 @@ fn host_cache_path() -> Option<PathBuf> {
                 })
         })?;
     let mut key = DefaultHasher::new();
-    toolchain::host(Lang::C).hash(&mut key);
-    toolchain::host(Lang::Cpp).hash(&mut key);
+    toolchain::host(Lang::C).identity().hash(&mut key);
+    toolchain::host(Lang::Cpp).identity().hash(&mut key);
     toolchain::environment_identity().hash(&mut key);
     Some(
         root.join("easypp/toolchains")

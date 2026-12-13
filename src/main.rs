@@ -3,7 +3,9 @@ mod doctor;
 mod export;
 #[cfg(target_os = "linux")]
 mod install;
+mod invocation_env;
 mod package;
+mod project_config;
 mod report;
 mod scaffold;
 mod testrun;
@@ -48,11 +50,16 @@ fn run() -> Result<ExitCode, String> {
     {
         return Err("easypp does not run through sudo. Run it directly as your normal user or inside your build sandbox.".into());
     }
+    let mut args = std::env::args_os();
+    let executable = args.next().expect("the program has an argv[0]");
+    let mut args = args.peekable();
+    let reapplied = args.next_if_eq(invocation_env::REEXEC_ARGUMENT).is_some();
     let Cli {
         command,
         build,
+        env,
         watch,
-    } = Cli::parse();
+    } = Cli::parse_from(std::iter::once(executable).chain(args));
     if watch && command.is_some() {
         return Err(
             "--watch is an alias for the watch command and cannot be combined with another command"
@@ -67,6 +74,9 @@ fn run() -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
     };
+    if !reapplied {
+        invocation_env::apply(env.as_deref())?;
+    }
     let mut results = match &action {
         Actions::Test(args) => args
             .results
@@ -196,6 +206,7 @@ fn run_action(
         });
     }
     let root = layout::find_root(&invoked_from)?;
+    let configuration = project_config::read(&root)?;
     let selected_build = matches!(
         action,
         Actions::Build { libs: true, .. }
@@ -476,7 +487,13 @@ fn run_action(
         Actions::Run(args) => run_bin(&project, &mut opts, &args, &invoked_from),
         #[cfg(target_os = "linux")]
         Actions::Install { overwrite, .. } => {
-            install::run(&project, &opts, destination.as_ref().unwrap(), overwrite)?;
+            install::run(
+                &project,
+                &opts,
+                destination.as_ref().unwrap(),
+                overwrite,
+                configuration.version.as_deref(),
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Actions::Debug(args) => debug_bin(&project, &mut opts, &args, &invoked_from),
@@ -487,7 +504,12 @@ fn run_action(
                     project::GENERATOR_SCRIPT
                 ));
             }
-            let count = export::write(&project, force, opts.shared)?;
+            let count = export::write(
+                &project,
+                force,
+                opts.shared,
+                configuration.version.as_deref(),
+            )?;
             ui::status(
                 "Wrote",
                 &format!(

@@ -1,6 +1,7 @@
 //! Select a compiler launcher from PATH for compilation jobs.
 
 use crate::process::{executable_in_path, find_in_path};
+use crate::toolchain::ENV_FILE_ID;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const SCCACHE_CACHE_BUSTER: &str = "SCCACHE_C_CUSTOM_CACHE_BUSTER";
+const CCACHE_NAMESPACE: &str = "CCACHE_NAMESPACE";
 
 pub(crate) struct CompilerCaches {
     ccache: Option<Launcher>,
@@ -69,15 +71,29 @@ impl Launcher {
     }
 
     pub fn configure(&self, command: &mut Command, args: &[impl AsRef<OsStr>]) -> io::Result<()> {
-        if self.name == "sccache" && uses_modules(args) {
+        let modules = self.name == "sccache" && uses_modules(args);
+        let environment = std::env::var_os(ENV_FILE_ID);
+        if !modules && environment.is_none() {
+            return Ok(());
+        }
+        let key = if self.name == "sccache" {
+            SCCACHE_CACHE_BUSTER
+        } else {
+            CCACHE_NAMESPACE
+        };
+        let inherited = std::env::var_os(key);
+        let mut scope = if modules {
             // A Clang BMI can contain absolute references to other BMIs.
             // Keep those cache hits within the checkout that produced them.
-            let project = std::env::current_dir()?;
-            command.env(
-                SCCACHE_CACHE_BUSTER,
-                module_cache_key(&project, std::env::var_os(SCCACHE_CACHE_BUSTER)),
-            );
+            module_cache_key(&std::env::current_dir()?, inherited)
+        } else {
+            inherited.unwrap_or_default()
+        };
+        if let Some(environment) = environment {
+            scope.push(":easypp-environment:");
+            scope.push(environment);
         }
+        command.env(key, scope);
         Ok(())
     }
 

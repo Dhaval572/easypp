@@ -214,6 +214,29 @@ locale directory to `bindtextdomain`.
   `easypp new` writes these settings as `.clang-format` and `.clang-tidy`, so
   the editor agrees with the commands; a project's own files always win.
 
+### Environment files
+
+Easypp reads `.env` from the project root, even when invoked from a
+subdirectory. Use `--env FILE` to apply another file. Paths passed to
+`--env` are relative to the directory you invoke easypp from. Values in
+the explicit file take precedence over `.env`, which in turn takes
+precedence over the inherited shell environment.
+
+The files contain one `NAME=value` assignment per line. They support
+single and double quotes, comments starting with `#`, and an optional
+`export` prefix. Easypp reads the values literally without variable
+expansion or shell commands.
+
+```dotenv
+CC="zig cc"
+CXX="zig c++ $@"
+```
+
+`CC` and `CXX` accept an executable followed by fixed arguments. Easypp
+appends its compiler and linker arguments, so a trailing `$@` is optional.
+To select the settings from a separate file for one build, run
+`easypp build --env zig.env --release`.
+
 ### Tests and diagnostics
 
 - **Tests**: each program in `src/tests` is a test that passes when it exits
@@ -468,8 +491,19 @@ For a custom prefix, add its `lib/pkgconfig` directory to `PKG_CONFIG_PATH`
 or pass the prefix to CMake as `-DCMAKE_PREFIX_PATH=/path/to/prefix`.
 The generated metadata uses paths relative to its install location, so it
 works in a `DESTDIR` staging tree and after moving the installed prefix.
-Easypp has no project version field. Its generated pkg-config files use
-`Version: 0`, and the CMake configs support unversioned package lookup.
+
+To publish a version, put an optional TOML file named `easypp.conf` in
+the project root:
+
+```toml
+version = "1.2.3"
+```
+
+The version can have one to four numeric components. Both install paths
+write it to pkg-config and to the CMake package version file. For example,
+`find_package(imagekit 1.2.3 EXACT CONFIG REQUIRED)` selects that version.
+Without a version, pkg-config uses `Version: 0` and CMake discovery is
+unversioned. The source layout still determines the build targets.
 
 If a destination file already exists, the install stops before publishing
 anything. Use `easypp install --override` to replace existing files in

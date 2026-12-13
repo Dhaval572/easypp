@@ -97,6 +97,7 @@ pub fn run(
     opts: &Options,
     destination: &Destination,
     overwrite: bool,
+    version: Option<&str>,
 ) -> Result<(), String> {
     let programs: Vec<_> = project.bins.iter().collect();
     crate::build_project(project, opts, &programs, builder::Libraries::All)?;
@@ -117,7 +118,7 @@ pub fn run(
     }
     let packages = package::libraries(project);
     library_headers(project, &packages, &mut files)?;
-    let metadata = library_metadata(project, opts, &packages, &mut files)?;
+    let metadata = library_metadata(project, opts, &packages, &mut files, version)?;
     let data = Path::new("data");
     if fs::symlink_metadata(data).is_ok_and(|metadata| !metadata.is_dir()) {
         return Err("data/ must be a directory".into());
@@ -286,6 +287,7 @@ fn library_metadata(
     opts: &Options,
     packages: &BTreeSet<&str>,
     files: &mut BTreeMap<PathBuf, PathBuf>,
+    version: Option<&str>,
 ) -> Result<BTreeMap<PathBuf, String>, String> {
     let mut metadata = BTreeMap::new();
     let Some(first) = packages.first() else {
@@ -332,6 +334,7 @@ fn library_metadata(
             lib,
             system.as_ref(),
             "prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\nincludedir=${prefix}/include",
+            version,
             artifact.is_some(),
             sanitizer,
         );
@@ -347,12 +350,14 @@ fn library_metadata(
         ));
     }
     let _ = writeln!(config, "unset(_easypp_prefix)");
-    metadata.insert(
-        Path::new("lib/cmake")
-            .join(&namespace)
-            .join(format!("{namespace}Config.cmake")),
-        config,
-    );
+    let cmake_dir = Path::new("lib/cmake").join(&namespace);
+    metadata.insert(cmake_dir.join(format!("{namespace}Config.cmake")), config);
+    if let Some(version) = version {
+        metadata.insert(
+            cmake_dir.join(format!("{namespace}ConfigVersion.cmake")),
+            package::cmake_version_file(version),
+        );
+    }
     Ok(metadata)
 }
 

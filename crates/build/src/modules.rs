@@ -575,7 +575,8 @@ fn apply_scan_rules(
 
 fn standard_manifest() -> Result<PathBuf, String> {
     let query = |arg: &str| -> Option<PathBuf> {
-        let output = Command::new(toolchain::host(Lang::Cpp))
+        let output = toolchain::host(Lang::Cpp)
+            .command()
             .arg(arg)
             .output()
             .ok()?;
@@ -593,7 +594,8 @@ fn standard_manifest() -> Result<PathBuf, String> {
     }
     // Older drivers can locate the manifest as a library file but do not
     // expose it through the dedicated driver query.
-    let macros = Command::new(toolchain::host(Lang::Cpp))
+    let macros = toolchain::host(Lang::Cpp)
+        .command()
         .args(["-dM", "-E", "-x", "c++", "-include", "version", "-"])
         .stdin(std::process::Stdio::null())
         .output()

@@ -3,7 +3,7 @@ name = "easypp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A zero-configuration build tool for small C and C++ projects"
+description = "A build tool for small C and C++ projects organized by folder"
 
 [workspace]
 members = ["crates/*"]
@@ -37,6 +37,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 
 tempfile = "3"
+toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }

@@ -23,8 +23,16 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
 
     let cc = toolchain::driver(opts, Lang::C);
     let cxx = toolchain::driver(opts, Lang::Cpp);
-    let cxx_ready = tool(cxx, "Load a C++ compiler module or set CXX.");
-    let mut ok = tool(cc, "Load a C compiler module or set CC.") && cxx_ready;
+    let cxx_ready = check_tool(
+        cxx.command(),
+        &cxx.to_string(),
+        "Load a C++ compiler module or set CXX.",
+    );
+    let mut ok = check_tool(
+        cc.command(),
+        &cc.to_string(),
+        "Load a C compiler module or set CC.",
+    ) && cxx_ready;
     if !opts.shared {
         if let Some(ar) = ["llvm-ar", "ar"]
             .into_iter()
@@ -246,7 +254,11 @@ fn explain_header(
 }
 
 fn tool(name: &str, hint: &str) -> bool {
-    match Command::new(name).arg("--version").output() {
+    check_tool(Command::new(name), name, hint)
+}
+
+fn check_tool(mut command: Command, name: &str, hint: &str) -> bool {
+    match command.arg("--version").output() {
         Ok(out) if out.status.success() => {
             let version = String::from_utf8_lossy(&out.stdout);
             let detail = version.lines().next().unwrap_or("").trim();
@@ -270,10 +282,17 @@ fn tool(name: &str, hint: &str) -> bool {
     }
 }
 
-fn probe(compiler: &str, label: &str, flags: &[String], source: &str, hint: &str) -> bool {
+fn probe(
+    compiler: &toolchain::Compiler,
+    label: &str,
+    flags: &[String],
+    source: &str,
+    hint: &str,
+) -> bool {
     let result = (|| -> std::io::Result<_> {
         let dir = tempfile::tempdir()?;
-        let mut child = Command::new(compiler)
+        let mut child = compiler
+            .command()
             .args(flags)
             .args(["-x", "c++", "-", "-o"])
             .arg(

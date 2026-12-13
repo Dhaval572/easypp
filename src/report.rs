@@ -228,6 +228,7 @@ fn snapshot(
     let modules = std::env::var("LOADEDMODULES").unwrap_or_default();
     let environment: BTreeMap<_, _> = toolchain::ENVIRONMENT_VARIABLES
         .iter()
+        .chain(std::iter::once(&toolchain::ENV_FILE_ID))
         .filter_map(|&name| {
             std::env::var_os(name).map(|value| (name, value.to_string_lossy().into_owned()))
         })
@@ -242,9 +243,9 @@ fn snapshot(
         "target": opts.cross.as_ref().map_or_else(|| format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS), |_| cross::TRIPLE.to_owned()),
         "sysroot": opts.cross.as_ref().map(|target| target.sysroot.to_string_lossy()),
         "compilers": {
-            "c": compiler(Path::new(toolchain::driver(opts, Lang::C))),
-            "cpp": compiler(Path::new(toolchain::driver(opts, Lang::Cpp))),
-            "cuda": project.cuda.as_ref().map(|cuda| compiler(&cuda.nvcc)),
+            "c": compiler(toolchain::driver(opts, Lang::C).command()),
+            "cpp": compiler(toolchain::driver(opts, Lang::Cpp).command()),
+            "cuda": project.cuda.as_ref().map(|cuda| compiler(Command::new(&cuda.nvcc))),
         },
         "cuda_architecture": project.cuda.as_ref().and_then(|cuda| cuda.architecture()),
         "toolchain_flags": opts.cross.is_none().then(|| json!({
@@ -303,17 +304,26 @@ fn hash_test_file(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn compiler(program: &Path) -> Value {
+fn compiler(mut command: Command) -> Value {
+    let program = Path::new(command.get_program());
     let path = if program.components().count() > 1 {
         fs::canonicalize(program).ok()
     } else {
         program.to_str().and_then(process::find_in_path)
     };
-    json!({
+    let mut details = json!({
         "driver": program.to_string_lossy(),
         "path": path.as_ref().map(|path| path.to_string_lossy()),
-        "version": output(Command::new(program).arg("--version")),
-    })
+    });
+    let args: Vec<_> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy())
+        .collect();
+    if !args.is_empty() {
+        details["arguments"] = json!(args);
+    }
+    details["version"] = json!(output(command.arg("--version")));
+    details
 }
 
 fn dependency(dependency: &SysDep, opts: &Options) -> Value {

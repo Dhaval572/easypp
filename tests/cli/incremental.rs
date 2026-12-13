@@ -159,6 +159,64 @@ fn host_builds_follow_compilers_and_flags_from_the_environment() {
 }
 
 #[test]
+fn loads_environment_profiles_and_compiler_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("env-profile");
+    let wrapper = p.dir.join("tools/zig wrapper");
+    p.write(
+        "tools/zig wrapper",
+        "#!/bin/sh\ncase \"$1\" in\n  cc) driver=clang ;;\n  c++) driver=clang++ ;;\n  *) exit 99 ;;\nesac\nshift\nexec \"$driver\" \"$@\"\n",
+    )
+    .write("src/bin/probe/value.c", "int value(void) { return 42; }\n")
+    .write(
+        "src/bin/probe/main.cpp",
+        "#include <cstdio>\n#include <cstdlib>\nextern \"C\" int value();\nint main() { std::printf(\"%d %d %s %s %s\\n\", value(), PROFILE, std::getenv(\"EASYPP_TEST_ENV\"), std::getenv(\"EASYPP_BASE_ENV\"), std::getenv(\"EASYPP_SHELL_ENV\")); }\n",
+    )
+    .write(
+        ".env",
+        &format!(
+            "CC='\"{}\" cc $@'\nCXX='\"{}\" c++ $@'\nCXXFLAGS=-DPROFILE=1\nEASYPP_TEST_ENV=default\nEASYPP_BASE_ENV=\"base # literal\" # comment\n",
+            wrapper.display(),
+            wrapper.display()
+        ),
+    )
+    .write(
+        "src/bin/profile.env",
+        "export CXXFLAGS=\"-DPROFILE=2\"\nEASYPP_TEST_ENV='selected value'\n",
+    );
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let run = |args: &[&str]| {
+        let output = Command::new(easypp())
+            .args(args)
+            .current_dir(p.dir.join("src/bin"))
+            .env_remove("CC")
+            .env_remove("CXX")
+            .env_remove("CXXFLAGS")
+            .env_remove("EASYPP_BASE_ENV")
+            .env("EASYPP_TEST_ENV", "inherited")
+            .env("EASYPP_SHELL_ENV", "shell-only")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        text(&output)
+    };
+    let default = run(&["run", "--release", "--verbose"]);
+    assert!(
+        default.contains("42 1 default base # literal shell-only"),
+        "{default}"
+    );
+    assert!(default.contains("zig wrapper c++ -std=c++23"), "{default}");
+    let selected = run(&["run", "--release", "--env", "profile.env"]);
+    assert!(
+        selected.contains("42 2 selected value base # literal shell-only"),
+        "{selected}"
+    );
+    assert!(selected.contains("Compiling"), "{selected}");
+}
+
+#[test]
 fn uses_compiler_caches_automatically_from_path() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 

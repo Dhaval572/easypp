@@ -4,8 +4,7 @@ use super::jobs::{Job, JobRunner, run_jobs};
 use super::{SANITIZE, bmi_path, depfile_path, object_path, path_str, up_to_date};
 use crate::project::Project;
 use easypp_core::{
-    depfile, generated, layout::LIBS_DIR, options::Options, parallel, process, source::Lang,
-    toolchain,
+    depfile, generated, layout::LIBS_DIR, options::Options, parallel, source::Lang, toolchain,
 };
 use easypp_deps::grammar;
 use std::collections::{HashMap, HashSet};
@@ -74,7 +73,7 @@ pub(super) fn header_unit(
 /// files and flags did not change or the replacement's timestamp is older.
 fn module_compiler_stamp(opts: &Options) -> Result<PathBuf, String> {
     let path = opts.dir().join("module-compiler");
-    let identity = process::program_identity(toolchain::host(Lang::Cpp));
+    let identity = toolchain::host(Lang::Cpp).identity();
     generated::write_if_changed(&path, &identity)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(path)
@@ -362,7 +361,8 @@ fn source_class_flags(
         (Lang::Cpp, true) => "-std=gnu++23",
         (Lang::Cuda, _) => "-std=c++20",
     };
-    let mut cmd: Vec<String> = vec![toolchain::driver(opts, lang).into(), std.into()];
+    let mut cmd = toolchain::driver(opts, lang).argv();
+    cmd.push(std.into());
     if let Some(target) = &opts.cross {
         cmd.extend(target.flags());
     }

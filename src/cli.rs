@@ -16,6 +16,9 @@ pub struct Cli {
     pub command: Option<Actions>,
     #[command(flatten)]
     pub build: BuildArgs,
+    /// Load additional environment assignments from a file.
+    #[arg(long, global = true, value_name = "FILE")]
+    pub env: Option<PathBuf>,
     #[arg(long, hide = true)]
     pub watch: bool,
 }

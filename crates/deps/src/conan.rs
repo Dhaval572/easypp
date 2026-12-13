@@ -2,6 +2,7 @@
 use easypp_core::{
     generated, layout::BUILD_DIR, options::Options, process, source::Lang, toolchain, ui,
 };
+use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
@@ -73,8 +74,8 @@ fn install_context(directory: &Path) -> Vec<u8> {
         .collect();
     serde_json::json!({
         "home": home.as_ref().map(|path| path.as_os_str().as_encoded_bytes().to_vec()),
-        "cc": process::program_identity(toolchain::host(Lang::C)),
-        "cxx": process::program_identity(toolchain::host(Lang::Cpp)),
+        "cc": toolchain::host(Lang::C).identity(),
+        "cxx": toolchain::host(Lang::Cpp).identity(),
         "host_profile": profile("CONAN_DEFAULT_PROFILE"),
         "build_profile": profile("CONAN_DEFAULT_BUILD_PROFILE"),
         "metadata": files,
@@ -343,8 +344,8 @@ fn fallback_profile(
         opts.build_command(conan)
             .args(["profile", "detect", "--name"])
             .arg(&profile)
-            .env("CC", toolchain::host(Lang::C))
-            .env("CXX", toolchain::host(Lang::Cpp)),
+            .env("CC", toolchain::host(Lang::C).environment_value())
+            .env("CXX", toolchain::host(Lang::Cpp).environment_value()),
         "profile detection for the selected compilers",
     )
     .map_err(|e| format!("cannot detect the Conan profile: {e}"))?;
@@ -406,25 +407,33 @@ fn install_into(
         command.arg("--lockfile=");
     }
     if let Some(profile) = fallback_profile(&conan, staging, opts)? {
+        let compilers: BTreeMap<_, _> = [("c", Lang::C), ("cpp", Lang::Cpp)]
+            .into_iter()
+            .filter_map(|(key, lang)| {
+                let compiler = toolchain::host(lang);
+                compiler
+                    .args()
+                    .is_empty()
+                    .then_some((key, compiler.program()))
+            })
+            .collect();
         command
             .arg("--profile:host")
             .arg(&profile)
             .arg("--profile:build")
             .arg(&profile)
-            .args([
-                "-s:h",
-                "compiler.cppstd=23",
+            .args(["-s:h", "compiler.cppstd=23"])
+            .env("CC", toolchain::host(Lang::C).environment_value())
+            .env("CXX", toolchain::host(Lang::Cpp).environment_value());
+        if !compilers.is_empty() {
+            command.args([
                 "-c:a",
                 &format!(
                     "tools.build:compiler_executables={}",
-                    serde_json::json!({
-                        "c": toolchain::host(Lang::C),
-                        "cpp": toolchain::host(Lang::Cpp),
-                    })
+                    serde_json::json!(compilers)
                 ),
-            ])
-            .env("CC", toolchain::host(Lang::C))
-            .env("CXX", toolchain::host(Lang::Cpp));
+            ]);
+        }
     }
     if !section_lines(&recipe, "generators").any(|line| line.trim() == "PkgConfigDeps") {
         command.args(["-g", "PkgConfigDeps"]);

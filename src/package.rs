@@ -13,6 +13,18 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const SANITIZER_LINK_FLAG: &str = "-fsanitize=address,undefined";
 
+pub(crate) fn cmake_version_file(version: &str) -> String {
+    format!(
+        "set(PACKAGE_VERSION \"{version}\")\n\
+         set(PACKAGE_VERSION_COMPATIBLE FALSE)\n\
+         set(PACKAGE_VERSION_EXACT FALSE)\n\
+         if(NOT DEFINED PACKAGE_FIND_VERSION_RANGE AND PACKAGE_FIND_VERSION VERSION_EQUAL PACKAGE_VERSION)\n  \
+         set(PACKAGE_VERSION_COMPATIBLE TRUE)\n  \
+         set(PACKAGE_VERSION_EXACT TRUE)\n\
+         endif()\n"
+    )
+}
+
 pub(crate) fn project_name(project: &Project) -> String {
     project.root.file_name().map_or_else(
         || "project".into(),
@@ -216,11 +228,14 @@ pub(crate) fn pkg_config(
     lib: &Library,
     system: Option<&System>,
     dirs: &str,
+    version: Option<&str>,
     compiled: bool,
     sanitizer: &str,
 ) -> String {
     let name = &lib.name;
-    let mut out = format!("{dirs}\nName: {name}\nDescription: {name} library\nVersion: 0\n");
+    let version = version.unwrap_or("0");
+    let mut out =
+        format!("{dirs}\nName: {name}\nDescription: {name} library\nVersion: {version}\n");
     let mut requires = lib.deps.clone();
     let mut libs = Vec::new();
     let subdir = include_subdir(lib);

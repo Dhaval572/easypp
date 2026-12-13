@@ -10,6 +10,10 @@ easypp run
 easypp test
 ```
 
+An optional `easypp.conf` can set the project version for installed
+libraries. Easypp also reads a project `.env` and accepts alternate
+environment settings with `--env FILE`.
+
 [Release downloads and support](docs/releasing.md) ·
 [Install easypp from source](docs/development.md#building-easypp) ·
 [Build your first project](docs/getting-started.md#your-first-assignment) ·

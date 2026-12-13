@@ -10,6 +10,9 @@ function(easypp_install_cmake_package name)
     INSTALL_DESTINATION "${package_dir}"
   )
   install(FILES "${output_dir}/${name}Config.cmake" DESTINATION "${package_dir}")
+  if(NOT "${PROJECT_VERSION}" STREQUAL "")
+    install(FILES "${PROJECT_SOURCE_DIR}/cmake/${name}ConfigVersion.cmake" DESTINATION "${package_dir}")
+  endif()
 endfunction()
 
 function(easypp_install_pkg_config name)

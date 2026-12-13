@@ -7,6 +7,7 @@ use std::process::Command;
 fn run(root: &Path, args: &[&str], success: bool) -> (String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_easypp"))
         .current_dir(root)
+        .env_remove("EASYPP_NATIVE_GREETING")
         .args(args)
         .output()
         .unwrap();
@@ -27,8 +28,13 @@ fn creates_builds_runs_tests_and_cleans_a_native_project() {
     run(workspace.path(), &["new", "native project"], true);
     let root = workspace.path().join("native project");
     fs::write(
+        root.join(".env"),
+        "EASYPP_NATIVE_GREETING=\"Hello from C\"\n",
+    )
+    .unwrap();
+    fs::write(
         root.join("src/bin/native_c.c"),
-        "#include <stdio.h>\nint main(void) { puts(\"Hello from C\"); return 0; }\n",
+        "#include <stdio.h>\n#include <stdlib.h>\nint main(void) { const char *greeting = getenv(\"EASYPP_NATIVE_GREETING\"); if (!greeting) return 1; puts(greeting); return 0; }\n",
     )
     .unwrap();
 
