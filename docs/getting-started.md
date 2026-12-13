@@ -114,7 +114,7 @@ easypp test               # build and run src/tests: in parallel, 60 s limit eac
 easypp debug [name]       # build and start a program or test under lldb
 easypp fmt [--check]      # format with clang-format (--check: report only)
 easypp lint                # check for common bugs with clang-tidy
-easypp export-cmake       # write a CMakeLists.txt that builds the same way
+easypp export-cmake       # write CMake build files for the same project
 easypp build --release    # -O2 -DNDEBUG instead of -O0 -g
 easypp info               # what was discovered, and what links to what
 easypp doctor             # check the toolchain and project dependencies

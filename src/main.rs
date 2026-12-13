@@ -486,8 +486,14 @@ fn run_action(
                     project::GENERATOR_SCRIPT
                 ));
             }
-            export::write(&project, force, opts.shared)?;
-            ui::status("Wrote", "CMakeLists.txt");
+            let count = export::write(&project, force, opts.shared)?;
+            ui::status(
+                "Wrote",
+                &format!(
+                    "{count} CMake build {}",
+                    if count == 1 { "file" } else { "files" }
+                ),
+            );
             eprintln!(
                 "\n    cmake -S . -B build-cmake -G Ninja && cmake --build build-cmake && ctest --test-dir build-cmake\n"
             );

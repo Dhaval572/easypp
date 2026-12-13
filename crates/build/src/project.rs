@@ -98,6 +98,8 @@ pub enum Kind {
 pub struct Target {
     pub name: String,
     pub kind: Kind,
+    /// Source directory relative to the project root.
+    pub dir: PathBuf,
     pub sources: Vec<PathBuf>,
     /// Every internal library needed (transitively), in static-link order:
     /// a library always comes before the libraries it depends on.
@@ -862,9 +864,15 @@ fn discover_targets(
             Kind::Bin => &mut bins,
             Kind::Test => &mut tests,
         };
+        let dir = if entry.is_dir() {
+            entry
+        } else {
+            entry.parent().unwrap().to_path_buf()
+        };
         targets.push(Target {
             name,
             kind,
+            dir,
             sources,
             libs,
             system,

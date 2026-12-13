@@ -195,9 +195,9 @@ pub enum Actions {
     },
     /// Check the project's code with clang-tidy.
     Lint,
-    /// Generate a CMakeLists.txt for the discovered project.
+    /// Generate CMake build files for the discovered project.
     ExportCmake {
-        /// Replace an existing CMakeLists.txt.
+        /// Replace existing files at the generated CMake paths.
         #[arg(long)]
         force: bool,
     },

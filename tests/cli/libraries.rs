@@ -83,7 +83,7 @@ int main(void) { printf("%d\n", client_value()); }
         assert!(out.lines().any(|line| line == expected), "{out}");
     }
     p.ok(&["export-cmake", "--linkage", "shared"]);
-    let cmake = fs::read_to_string(p.dir.join("CMakeLists.txt")).unwrap();
+    let cmake = fs::read_to_string(p.dir.join("src/libs/4codec-core/CMakeLists.txt")).unwrap();
     assert!(
         cmake.contains(
             "set_property(TARGET 4codec-core_lib PROPERTY DEFINE_SYMBOL _4codec_core_EXPORTS)"

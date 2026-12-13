@@ -198,11 +198,13 @@ locale directory to `bindtextdomain`.
 - **Compilers**: `.c` files use the C17 profile. C++ files use C++23, and executables containing C++ link
   through the C++ driver. easypp honors `CC` and `CXX`, prefers Clang by default,
   and falls back to GCC. The warning flags are `-Wall -Wextra -pedantic -Werror`.
-- **Moving on to CMake**: `easypp export-cmake` writes a CMakeLists.txt in
-  which every folder is the target it was: libraries with their links and
-  include paths, programs, CTest tests with the same timeout, pkg-config
-  packages, OpenMP, Qt 6 (AUTOMOC/AUTOUIC/AUTORCC), the same warnings and the
-  debug sanitizers. All the examples build and pass their tests with it.
+- **Moving on to CMake**. `easypp export-cmake` writes a root `CMakeLists.txt`
+  for project settings and dependency discovery, and defines each target in
+  the `CMakeLists.txt` in its source folder. Single-file programs and tests
+  are defined together in `src/bin` and `src/tests`, respectively. The export
+  preserves link and include paths, warning flags, and CTest settings, and
+  puts shared sanitizer logic in `cmake/EasyppSanitizers.cmake` when needed.
+  Use `--force` to replace existing files at the generated paths.
 - **Formatting and linting**: `easypp fmt` formats the project's own code
   (WebKit-like: four spaces, braces on every body, 120 columns) and
   `easypp lint` runs clang-tidy with checks that find real bugs (use after move,
