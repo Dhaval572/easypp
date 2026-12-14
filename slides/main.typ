@@ -204,7 +204,7 @@
     Records the versions a fresh checkout should restore.
   ])
   #v(0.7em)
-  #source[examples/conan-json; verified selected headers and libraries with compiler depfiles and linker tracing.]
+  #source[default/conan/conan-json; verified selected headers and libraries with compiler depfiles and linker tracing.]
 ]
 
 #slide[An import changes the compilation order][
@@ -223,7 +223,7 @@
   - Providers compile first and emit a compiled interface with their object.
   - Imports also determine which static libraries the executable links.
   - Interface edits and Clang changes invalidate cached module builds.
-  #source[examples/modules. Arrows show build order. Import relationships run in the opposite direction.]
+  #source[default/cpp/modules. Arrows show build order. Import relationships run in the opposite direction.]
 ]
 
 #slide[Three ways to import in C++][
@@ -239,7 +239,7 @@
   #v(0.25em)
   #text(16pt, fill: muted)[CMake export covers named modules, including `std` with CMake 4.5 and Ninja.
   Header units build directly with easypp.]
-  #source[examples/modules, examples/header-units, examples/std-module. Demonstrations, separate from Blockfall timings.]
+  #source[default/cpp/modules, default/cpp/header-units, default/cpp/std-module. Demonstrations, separate from Blockfall timings.]
 ]
 
 #slide[A framework can bring its own source language][
@@ -263,7 +263,7 @@
     ```
   ])
   #note[#text(18pt)[Qt generates the registration. The same type information lets lint catch a misspelled property before launch.]]
-  #source[examples/qt-qml-module; native build, CMake export and QML lint verified.]
+  #source[desktop/qt/qt-qml-module; native build, CMake export and QML lint verified.]
 ]
 
 #slide[What feedback does a student get by default?][
@@ -388,7 +388,7 @@
   #text(25pt)[KMines already knew how to build itself. Could the source tree and installed libraries supply enough information to build and launch it?]
   #v(0.75em)
   #note[The first attempt exposed two gaps in easypp: KDE's installed dependency metadata and generated settings classes.]
-  #source[Pinned KMines revision in examples/kmines/UPSTREAM.]
+  #source[Pinned KMines revision in desktop/kf6/kmines/UPSTREAM.]
 ]
 
 #slide[The missing knowledge moved into the tool][
@@ -443,7 +443,7 @@
   #v(0.7em)
   The build has to follow those assets from their manifest to the executable. Editing a form must reach the next launch.
   #v(0.75em)
-  #source[examples/vte; clean build, desktop launch and CMake export verified.]
+  #source[desktop/gtk/vte; clean build, desktop launch and CMake export verified.]
 ]
 
 #slide[One board. Three kinds of work.][
@@ -456,7 +456,7 @@
   #note[On the RTX A500, the GPU and CPU boards matched cell for cell over 24 generations.]
   #v(0.45em)
   #text(17pt, fill: muted)[The CPU and GPU started from the same board and compared the result after each step.]
-  #source[examples/life-cuda; headless comparison and GTK launch verified.]
+  #source[hpc/cuda/life; headless comparison and GTK launch verified.]
 ]
 
 #slide[What runs before `main()`?][
@@ -470,7 +470,7 @@
   )
   #v(0.7em)
   #note[A firmware project can put its own reset sequence in the board's `startup/` directory.]
-  #source[examples/qemu-cpp, examples/kernel-dice and examples/firmware-ticker.]
+  #source[systems/qemu/qemu-cpp, systems/linux/kernel-dice and embedded/arm/firmware-ticker.]
 ]
 
 #slide[Who gives MPI its ranks?][
@@ -484,7 +484,7 @@
   #v(0.7em)
   - The allocation supplies the task count and the OpenMP default.
   - The cluster's Lmod stack supplies compilers and libraries. `hpc.conf` records modules to load again.
-  #source[examples/hpc-fractal/README.md. The launcher operates within an existing Slurm allocation.]
+  #source[hpc/cuda/hpc-fractal/README.md. The launcher operates within an existing Slurm allocation.]
 ]
 
 #slide[Two ranks make one picture][
@@ -497,7 +497,7 @@
   #note[#text(17pt)[*Iris:* Two ranks and four threads shared a V100. Reusing an edited
   launcher produced a byte-identical image.\
   *Aion:* After the crate split, the MPI/OpenMP fixture ran with the same rank and thread counts.]]
-  #source[examples/hpc-fractal and tests/fixtures/mpi-openmp. Iris GPU run preceded the crate split.]
+  #source[hpc/cuda/hpc-fractal and tests/fixtures/mpi-openmp. Iris GPU run preceded the crate split.]
 ]
 
 #slide[Where does inference stop helping?][
@@ -545,7 +545,7 @@
   #text(22pt)[easypp · Folders, Not Build Files]
   #v(0.4em)
   #text(17pt)[Paper in `paper/main.typ`\
-  Code map in `CODEMAP.md` · Examples in `examples/`\
+  Code map in `CODEMAP.md` · Examples in `easypp-examples`\
   Measurements in `paper/eval/`]
   #v(0.6em)
   #text(20pt)[Questions]
@@ -586,9 +586,10 @@
   ```sh
   cargo build --release
   paper/eval/run.sh "$PWD/target/release/easypp"
-  cd examples/kmines
-  ../../target/release/easypp build
-  ../../target/release/easypp run
+  easypp_bin="$PWD/target/release/easypp"
+  cd ../easypp-examples/desktop/kf6/kmines
+  "$easypp_bin" build
+  "$easypp_bin" run
   ```
   #v(0.35em)
   #text(17pt)[KConfig regression test (requires KDE development tools):]
@@ -603,7 +604,7 @@
   #set text(size: 18pt)
   - *Paper:* “Folders, Not Build Files: A Zero-Configuration C++ Build Tool for Teaching”, `paper/main.typ`.
   - *Controlled evaluation:* scripts, build descriptions and measured output in `paper/eval/`.
-  - *KMines case study:* pinned revision in `examples/kmines/UPSTREAM`; source changes in `README.easypp.md`.
+  - *KMines case study:* pinned revision in `desktop/kf6/kmines/UPSTREAM`; source changes in `README.easypp.md`.
   - *Related tools:* Cargo conventions, CMake, Meson, Make, Bazel, xmake and build2; references in `paper/refs.yml`.
   - *Teaching motivation:* cognitive-load theory motivates the design; this work does not measure learning gains.
 ]

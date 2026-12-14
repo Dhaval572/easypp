@@ -56,7 +56,7 @@ fn module_scanner_cache_tracks_compiler_reported_headers() {
 fn named_modules_link_and_rebuild_importers() {
     let p = Project::new("cpp-modules");
     p.remove("src");
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/modules/src");
+    let example = example_path("default/cpp/modules/src");
     assert!(
         Command::new("cp")
             .arg("-R")
@@ -98,7 +98,7 @@ fn named_modules_link_and_rebuild_importers() {
 fn header_units_rebuild_and_share_with_named_modules() {
     let p = Project::new("header-units");
     p.remove("src");
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/header-units/src");
+    let example = example_path("default/cpp/header-units/src");
     assert!(
         Command::new("cp")
             .arg("-R")
@@ -139,7 +139,7 @@ fn header_units_rebuild_and_share_with_named_modules() {
 fn standard_library_modules_build_on_demand() {
     let p = Project::new("std-module");
     p.remove("src");
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/std-module/src");
+    let example = example_path("default/cpp/std-module/src");
     assert!(
         Command::new("cp")
             .arg("-R")

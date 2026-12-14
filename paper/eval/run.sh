@@ -6,7 +6,11 @@ set -uo pipefail
 EVAL="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$EVAL/../.." && pwd)"
 EASYPP="${1:-$REPO/target/release/easypp}"
-GAME="$REPO/examples/blockfall"
+GAME="${EASYPP_EXAMPLES_DIR:-"$REPO/../easypp-examples"}/desktop/sdl/blockfall"
+if [ ! -d "$GAME/src" ]; then
+  printf 'Cannot find the Blockfall catalog project at %s\n' "$GAME" >&2
+  exit 1
+fi
 WORK="$(mktemp -d /tmp/easypp-eval.XXXXXX)"
 RUNS=3
 export CC=clang CXX=clang++

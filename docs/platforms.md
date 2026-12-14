@@ -30,7 +30,7 @@ vector table in `.isr_vector` or `.vectors`. If you also need a different
 memory layout, put `link.ld` in the same folder. Custom startup is responsible
 for initializing any RAM and C++ constructors its application uses.
 
-See [the firmware ticker example](../examples/firmware-ticker/README.md) for
+See [the firmware ticker example](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/arm/firmware-ticker/README.md) for
 direct UART register access and a timer interrupt.
 
 ## Linux kernel modules
@@ -71,17 +71,18 @@ modules, unloads them in reverse order, and shuts the guest down. Use
 The command prints the location of the guest console log.
 Pass `--program NAME` to build a statically linked `src/bin` program and run
 it in the guest after loading the modules. Its exit status contributes to the
-test result. See the [kernel dice example](../examples/kernel-dice/README.md)
+test result. See the [kernel dice example](https://github.com/tcanabrava/easypp-examples/tree/main/systems/linux/kernel-dice/README.md)
 for a project with a kernel module, a C++ library, and a client.
 
 ## ARM64 Linux in QEMU
 
 Install Clang, an ARM64 Linux GCC toolchain and sysroot, and QEMU user-mode
 tools. On Arch Linux the additional packages are `aarch64-linux-gnu-gcc`
-and `qemu-user`. Try the standard-library-only [C++ example](../examples/qemu-cpp):
+and `qemu-user`. Try the standard-library-only [C++ example](https://github.com/tcanabrava/easypp-examples/tree/main/systems/qemu/qemu-cpp):
 
 ```sh
-cd examples/qemu-cpp
+easypp --new systems/qemu/qemu-cpp
+cd qemu-cpp
 easypp doctor --target aarch64-linux-gnu
 easypp build --target aarch64-linux-gnu
 easypp run --target aarch64-linux-gnu

@@ -38,7 +38,7 @@
     preserves relative paths and includes `.js`, `.mjs`, and `qmldir` files.
     Libraries use `qrc:/libs/<library>/` as their resource prefix. Use a
     `.qrc` for additional assets or custom aliases. CMake exports use the
-    same resource URLs. See [the Qt QML example](../examples/qt-qml).
+    same resource URLs. See [the Qt QML example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/qt/qt-qml).
     For automatic C++ type registration, put a `module Your.Uri` declaration
     in the executable's or library's `qml/qmldir` and annotate C++ types in headers with
     `QML_ELEMENT` or `QML_NAMED_ELEMENT`. Easypp reads the version from
@@ -52,7 +52,7 @@
     Programs can link an installed CMake library target to load its module.
     On Linux, the exported pkg-config metadata also retains module registration.
     For executable modules, `easypp lint` runs `qmllint`.
-    See the [named module example](../examples/qt-qml-module).
+    See the [named module example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/qt/qt-qml-module).
     If a QML app fails to start because Qt reports a missing import,
     `easypp run` names the module and explains how to make it available.
   - **Shaders** in a component's `shaders/` directory compile with Qt Shader
@@ -83,10 +83,10 @@
   regeneration. Generated files stay under `build/<profile>/gen/`.
 - **Runtime data**: put shared assets under `data/<application>/`.
   `easypp run` and `easypp debug` prepend the project's `data/` to `XDG_DATA_DIRS`.
-  The [KMines example](../examples/kmines/) uses these conventions.
+  The [KMines example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/kf6/kmines/) uses these conventions.
 - **GLib resources**: a `.gresource.xml` manifest runs `glib-compile-resources`.
   Changes to listed files regenerate the C source, which links directly into
-  executables so registration runs at startup. The [VTE example](../examples/vte/) contains the
+  executables so registration runs at startup. The [VTE example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/gtk/vte/) contains the
   upstream GTK 4 demo.
 - **GDBus**: name a D-Bus introspection file `weather.gdbus.xml` and put it in
   the program or library that owns the interface. Include `weather.gdbus.h`

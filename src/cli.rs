@@ -14,6 +14,12 @@ use std::path::PathBuf;
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Actions>,
+    /// List projects in the example catalog.
+    #[arg(long, conflicts_with = "new_template")]
+    pub search: bool,
+    /// Create a project from the example catalog.
+    #[arg(long = "new", num_args = 0..=1, default_missing_value = crate::template_catalog::DEFAULT_PROJECT, value_name = "TYPE/LIBRARY/PROJECT")]
+    pub new_template: Option<String>,
     #[command(flatten)]
     pub build: BuildArgs,
     /// Load additional environment assignments from a file.

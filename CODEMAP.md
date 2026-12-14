@@ -60,7 +60,7 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
 
 | Area | Entry points |
 | --- | --- |
-| CLI options, project creation, and diagnostics | [Clap arguments](src/cli.rs) · [Scaffolding](src/scaffold.rs) · [Doctor](src/doctor.rs) |
+| CLI options, project creation, and diagnostics | [Clap arguments](src/cli.rs) · [Project templates](project-templates/default/) · [Template installation](src/project_templates.rs) · [Doctor](src/doctor.rs) |
 | Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Source classification](crates/core/src/source.rs) · [Project include discovery](crates/build/src/project/includes.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
 | Header-to-library resolution and Conan | [`System::resolve` and dependency flags](crates/deps/src/system.rs) · [Compiler and pkg-config discovery](crates/deps/src/system/discovery.rs) · [Conan install and metadata](crates/deps/src/conan.rs) |
 | Code generators (Qt, QML, KConfig, D-Bus, Wayland, translations, GResource, Flex/Bison, gettext) | [Steps, stages and output roles](crates/deps/src/codegen.rs) · [Per-component inputs, needs and plan](crates/deps/src/codegen/inputs.rs) · [Tool lookup and install hints](crates/deps/src/codegen/tools.rs) · [Running generators](crates/build/src/builder/plan.rs) · [Qt](crates/deps/src/qt.rs) · [KDE](crates/deps/src/kde.rs) |
@@ -78,15 +78,15 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
   [workspace manifest](Cargo.toml).
 - The CLI integration suite runs the built `easypp` binary in temporary
   projects. `examples_build_and_pass_their_tests` copies each project under
-  `examples/`, builds it from scratch, and runs its tests. The
+  the [example catalog](https://github.com/tcanabrava/easypp-examples), builds it from scratch, and runs its tests. The
   [CLI integration suite](tests/cli/) groups tests by feature and keeps
   temporary project helpers in [support.rs](tests/cli/support.rs).
   To run one group, use a filter such as `cargo test --test cli doctor::`.
 - The [CI workflow](.github/workflows/ci.yml) lists the toolchain and example
   dependencies and runs the workspace suite with `--include-ignored`.
 
-Representative projects include [Conan JSON](examples/conan-json),
-[Qt QML modules](examples/qt-qml-module), [KMines](examples/kmines),
-[C++ header units](examples/header-units), [ARM64 userspace](examples/qemu-cpp),
-[firmware](examples/firmware-ticker), [kernel dice](examples/kernel-dice),
-and [HPC Mandelbrot](examples/hpc-fractal).
+Representative projects include [Conan JSON](https://github.com/tcanabrava/easypp-examples/tree/main/default/conan/conan-json),
+[Qt QML modules](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/qt/qt-qml-module), [KMines](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/kf6/kmines),
+[C++ header units](https://github.com/tcanabrava/easypp-examples/tree/main/default/cpp/header-units), [ARM64 userspace](https://github.com/tcanabrava/easypp-examples/tree/main/systems/qemu/qemu-cpp),
+[firmware](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/arm/firmware-ticker), [kernel dice](https://github.com/tcanabrava/easypp-examples/tree/main/systems/linux/kernel-dice),
+and [HPC Mandelbrot](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/hpc-fractal).

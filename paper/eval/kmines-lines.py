@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Count pinned upstream KMines build files. Pass a Git repository containing the commit.
 
-Reproduce without modifying examples/kmines:
+Reproduce without modifying the catalog's desktop/kf6/kmines project:
   git init /tmp/kmines-count
   git -C /tmp/kmines-count fetch --depth 1 https://invent.kde.org/games/kmines.git dbb447ca171469a55a5efbadbcbb480331dc7a38
   python3 paper/eval/kmines-lines.py /tmp/kmines-count

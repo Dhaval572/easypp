@@ -32,7 +32,7 @@ The [CUDA smoke project](../tests/fixtures/cuda) builds without a GPU. Its
 a working NVIDIA driver. The CUDA smoke test runs with `cargo test` when
 `nvcc` is on `PATH`, and checks CMake export when CMake and Ninja are installed.
 
-The [CUDA, GTK 4, and OpenMP Game of Life](../examples/life-cuda) combines a GPU
+The [CUDA, GTK 4, and OpenMP Game of Life](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/life) combines a GPU
 simulation with a desktop interface and a headless CPU comparison.
 
 ## HPC module environments
@@ -57,10 +57,10 @@ use an Iris GPU allocation for CUDA kernel execution.
 
 The HPC examples cover communication and dependency setup.
 
-- [Estimating pi](../examples/hpc-pi) combines independent partial sums with an MPI reduction.
-- [Heat diffusion](../examples/hpc-stencil) exchanges boundary values between neighboring MPI ranks at every step.
-- [Distributed Mandelbrot](../examples/hpc-fractal) combines MPI, OpenMP, and CUDA to render and gather an image.
-- [Spectral heat diffusion](../examples/hpc-spectral) combines MPI, FFTW, HDF5, and xxHash and exercises Lmod and EasyBuild.
+- [Estimating pi](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/mpi/hpc-pi) combines independent partial sums with an MPI reduction.
+- [Heat diffusion](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/mpi/hpc-stencil) exchanges boundary values between neighboring MPI ranks at every step.
+- [Distributed Mandelbrot](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/hpc-fractal) combines MPI, OpenMP, and CUDA to render and gather an image.
+- [Spectral heat diffusion](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/mpi/hpc-spectral) combines MPI, FFTW, HDF5, and xxHash and exercises Lmod and EasyBuild.
 
 In a Slurm allocation, `easypp run` builds the selected
 executable once on a compute task, then launches it in a separate step.

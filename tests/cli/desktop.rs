@@ -826,7 +826,7 @@ int main() {
 #[test]
 #[ignore = "requires Qt 6 base development tools"]
 fn qt_designer_form_with_multiline_root_builds() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qt-tasks");
+    let example = example_path("desktop/qt/qt-tasks");
     let p = Project::copy_example(&example);
     let form = "src/libs/window/mainwindow.ui";
     let text = fs::read_to_string(p.dir.join(form)).unwrap();
@@ -840,7 +840,7 @@ fn qt_designer_form_with_multiline_root_builds() {
 fn qt_qml_resources_build_and_regenerate() {
     let p = Project::new("qt-qml");
     p.remove("src");
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qt-qml/src");
+    let example = example_path("desktop/qt/qt-qml/src");
     assert!(
         Command::new("cp")
             .arg("-R")
@@ -1238,7 +1238,7 @@ void main() { color = tint(); }
 fn qt_qml_named_module_registers_and_lints_cpp_types() {
     let p = Project::new("qt-qml-module");
     p.remove("src");
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qt-qml-module/src");
+    let example = example_path("desktop/qt/qt-qml-module/src");
     assert!(
         Command::new("cp")
             .arg("-R")

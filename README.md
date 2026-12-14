@@ -10,6 +10,10 @@ easypp run
 easypp test
 ```
 
+Browse the example catalog with `easypp --search`. Use `easypp --new` to
+create `hello` from the catalog, or pass a path such as
+`easypp --new desktop/qt/qt-tasks` to create a specific project.
+
 An optional `easypp.conf` can set the project version for installed
 libraries. Easypp also reads a project `.env` and accepts alternate
 environment settings with `--env FILE`.
@@ -17,7 +21,7 @@ environment settings with `--env FILE`.
 [Release downloads and support](docs/releasing.md) ·
 [Install easypp from source](docs/development.md#building-easypp) ·
 [Build your first project](docs/getting-started.md#your-first-assignment) ·
-[Browse the examples](examples/)
+[Browse the examples](https://github.com/tcanabrava/easypp-examples)
 
 macOS with Apple Clang and Windows with MSYS2 UCRT64 GCC have experimental
 support for the basic C and C++ workflow. See the
@@ -30,7 +34,7 @@ it needs. It can use system libraries through pkg-config, build vendored
 sources, and install dependencies pinned in a Conan manifest. For Qt and KDE
 projects, it also runs the code generators those projects need.
 
-See the [Conan example](examples/conan-json/) for a small project using zlib,
+See the [Conan example](https://github.com/tcanabrava/easypp-examples/tree/main/default/conan/conan-json/) for a small project using zlib,
 nlohmann/json, and GoogleTest together.
 
 ## On a cluster
@@ -40,8 +44,8 @@ unique compatible recipe, provision a missing package through EasyBuild.
 Inside a Slurm allocation, `easypp run` builds once on a compute task and
 launches MPI programs across the allocated ranks.
 
-The [spectral heat diffusion example](examples/hpc-spectral/) uses MPI, FFTW,
-HDF5, and xxHash. The [distributed Mandelbrot example](examples/hpc-fractal/)
+The [spectral heat diffusion example](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/mpi/hpc-spectral/) uses MPI, FFTW,
+HDF5, and xxHash. The [distributed Mandelbrot example](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/hpc-fractal/)
 combines MPI, OpenMP, and CUDA.
 
 ## Documentation
@@ -59,4 +63,4 @@ Easypp and its original examples are available under the [MIT License](LICENSE).
 The kernel dice module also offers GPL-2.0-only as an alternative.
 
 The imported examples retain their upstream licenses. See the notices for
-[KMines](examples/kmines/LICENSES) and [VTE](examples/vte/COPYING.README).
+[KMines](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/kf6/kmines/LICENSES) and [VTE](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/gtk/vte/COPYING.README).

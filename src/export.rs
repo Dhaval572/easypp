@@ -344,7 +344,7 @@ fn cmake(
     let packages = package::libraries(project);
 
     // Library target names: a library may share its name with a program
-    // (examples/life has both), which CMake does not allow.
+    // (the Game of Life example has both), which CMake does not allow.
     let program_names: BTreeSet<&str> = targets.iter().map(|t| t.name.as_str()).collect();
     let lib_target: BTreeMap<&str, String> = project
         .libs

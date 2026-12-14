@@ -73,8 +73,8 @@ The `e5d9e90` build passed on both ULHPC clusters on December 11, 2026.
 
 | Cluster | Workflow | Result |
 | --- | --- | --- |
-| Iris | [CUDA Mandelbrot](../examples/hpc-fractal/) on a Tesla V100 | Discovered CUDA 12.6 and selected `sm_70`. Two MPI ranks and four OpenMP threads rendered a 321×241 image. A fresh allocation reused the build and produced a byte-identical image. Slurm jobs `6517869` and `6517878`. |
-| Aion | [Spectral heat diffusion](../examples/hpc-spectral/) on two MPI ranks | Discovered FFTW and HDF5 through Lmod and provisioned xxHash through EasyBuild. The pinned-recipe run and a later `--no-provision` replay both reproduced checksum `e065887e2736a630`. Slurm jobs `16684775`, `16684797`, and `16684854`. |
+| Iris | [CUDA Mandelbrot](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/hpc-fractal/) on a Tesla V100 | Discovered CUDA 12.6 and selected `sm_70`. Two MPI ranks and four OpenMP threads rendered a 321×241 image. A fresh allocation reused the build and produced a byte-identical image. Slurm jobs `6517869` and `6517878`. |
+| Aion | [Spectral heat diffusion](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/mpi/hpc-spectral/) on two MPI ranks | Discovered FFTW and HDF5 through Lmod and provisioned xxHash through EasyBuild. The pinned-recipe run and a later `--no-provision` replay both reproduced checksum `e065887e2736a630`. Slurm jobs `16684775`, `16684797`, and `16684854`. |
 
 On Aion, the first job took 10 minutes 10 seconds. Easypp reported elapsed time
 for the EasyBuild recipe search, plan, and install. The replay took 27 seconds

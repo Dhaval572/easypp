@@ -2,11 +2,21 @@ use super::support::*;
 
 #[test]
 fn examples_build_and_pass_their_tests() {
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    let mut examples: Vec<_> = fs::read_dir(examples)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.join("src").is_dir())
+    fn directories(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+        fs::read_dir(dir)
+            .unwrap_or_else(|error| {
+                panic!("cannot read example catalog {}: {error}", dir.display())
+            })
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.is_dir() && !path.file_name().unwrap().to_string_lossy().starts_with('.')
+            })
+    }
+
+    let mut examples: Vec<_> = directories(&example_path(""))
+        .flat_map(|kind| directories(&kind))
+        .flat_map(|library| directories(&library))
+        .filter(|path| path.join("src").is_dir() && path != &example_path("default/cli/hello"))
         .collect();
     examples.sort();
     assert!(!examples.is_empty());
@@ -41,7 +51,9 @@ fn examples_build_and_pass_their_tests() {
                 args.push("--release");
             }
         }
-        if matches!(name.as_ref(), "blockfall" | "life" | "asio-kv" | "qt-tasks") {
+        if matches!(name.as_ref(), "blockfall" | "life" | "asio-kv" | "qt-tasks")
+            && example != example_path("hpc/cuda/life")
+        {
             if have("clang-format") {
                 commands.push(vec!["fmt", "--check"]);
             }

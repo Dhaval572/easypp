@@ -5,8 +5,9 @@ mod export;
 mod install;
 mod invocation_env;
 mod package;
+mod project_templates;
 mod report;
-mod scaffold;
+mod template_catalog;
 mod testrun;
 mod tools;
 mod watch;
@@ -55,10 +56,27 @@ fn run() -> Result<ExitCode, String> {
     let reapplied = args.next_if_eq(invocation_env::REEXEC_ARGUMENT).is_some();
     let Cli {
         command,
+        search,
+        new_template,
         build,
         env,
         watch,
     } = Cli::parse_from(std::iter::once(executable).chain(args));
+    if search || new_template.is_some() {
+        if command.is_some() || watch {
+            return Err("--search and --new are standalone commands".into());
+        }
+        if let Some(template) = new_template {
+            let name = template_catalog::create(&template)?;
+            ui::status("Created", &format!("project '{name}'"));
+            eprintln!("\n    cd {name} && easypp run\n");
+        } else {
+            for name in template_catalog::search()? {
+                println!("{name}");
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     if watch && command.is_some() {
         return Err(
             "--watch is an alias for the watch command and cannot be combined with another command"
@@ -180,14 +198,14 @@ fn run_action(
     };
     match &action {
         Actions::New { name } => {
-            scaffold::new_project(Path::new(name))?;
+            project_templates::new_project(Path::new(name))?;
             ui::status("Created", &format!("project '{name}'"));
             eprintln!("\n    cd {name} && easypp run\n");
             return Ok(ExitCode::SUCCESS);
         }
         Actions::Init => {
             let _lock = layout::lock(Path::new("."))?;
-            scaffold::init(Path::new("."))?;
+            project_templates::init(Path::new("."))?;
             ui::status("Created", "project layout in the current folder");
             return Ok(ExitCode::SUCCESS);
         }

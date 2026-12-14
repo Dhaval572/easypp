@@ -691,7 +691,7 @@ It exposed two needs shared by GTK applications: generating resources and
 selecting the GTK 4 library when both generations provide the same header.
 The adaptation builds the demo with the installed widget library and retains
 its original UI resources. The example records its source changes and
-toolchain requirements in `examples/vte/README.md`.
+toolchain requirements in `desktop/gtk/vte/README.md` in the example catalog.
 
 == Cluster checks <sec-hpc-checks>
 
@@ -832,8 +832,9 @@ already know. Testing that teaching sequence with students is the next step.
 
 #v(1em)
 *Availability.* The implementation is MIT-licensed. Find it in `src/` and
-`crates/`, with a navigation guide in `CODEMAP.md`. Tests, examples and
-evaluation artifacts are in `tests/`, `examples/` and `paper/eval/`. The
-presentation is in `slides/main.typ`.
+`crates/`, with a navigation guide in `CODEMAP.md`. Tests and evaluation
+artifacts are in `tests/` and `paper/eval/`. The examples are in the
+#link("https://github.com/tcanabrava/easypp-examples")[example catalog].
+The presentation is in `slides/main.typ`.
 
 #bibliography("refs.yml", style: "ieee")

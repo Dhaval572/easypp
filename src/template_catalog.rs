@@ -1,0 +1,337 @@
+//! Fetches and renders projects from the administrator's example catalog.
+
+use crate::project_templates;
+use easypp_core::{generated, layout};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use tera::Tera;
+
+pub const DEFAULT_PROJECT: &str = "default/cli/hello";
+const DEFAULT_MIRROR: &str = "https://github.com/tcanabrava/easypp-examples.git";
+const SETTINGS: &str = "/usr/etc/easypp.conf";
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    #[serde(default)]
+    templates: Templates,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Templates {
+    mirror: Option<String>,
+}
+
+fn mirror(path: &Path) -> Result<String, String> {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(DEFAULT_MIRROR.into()),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    let settings: Settings =
+        toml::from_str(&source).map_err(|error| format!("invalid {}: {error}", path.display()))?;
+    match settings.templates.mirror {
+        Some(mirror) if mirror.trim().is_empty() => Err(format!(
+            "{}: templates.mirror must not be empty",
+            path.display()
+        )),
+        Some(mirror) => Ok(mirror),
+        None => Ok(DEFAULT_MIRROR.into()),
+    }
+}
+
+fn checkout(mirror: &str) -> Result<tempfile::TempDir, String> {
+    let dir = tempfile::tempdir().map_err(|e| format!("cannot prepare catalog checkout: {e}"))?;
+    let output = Command::new("git")
+        .args([
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            "--no-tags",
+            "--no-local",
+            "--",
+            mirror,
+        ])
+        .arg(dir.path())
+        .output()
+        .map_err(|e| format!("cannot run Git to fetch the example catalog: {e}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "cannot fetch the example catalog ({})\n{}",
+            output.status,
+            detail.trim()
+        ));
+    }
+    Ok(dir)
+}
+
+fn valid_segment(segment: &str) -> bool {
+    segment
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn project_id(id: &str) -> Result<[&str; 3], String> {
+    let parts: Vec<_> = id.split('/').collect();
+    match parts.as_slice() {
+        &[kind, library, project] if parts.iter().all(|part| valid_segment(part)) => {
+            Ok([kind, library, project])
+        }
+        _ => Err("expected a template path such as desktop/qt/hello".into()),
+    }
+}
+
+fn real_directory(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+}
+
+fn catalog_directories(root: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    layout::sorted_entries(root).into_iter().filter(|path| {
+        real_directory(path)
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(valid_segment)
+    })
+}
+
+pub fn search() -> Result<Vec<String>, String> {
+    let checkout = checkout(&mirror(Path::new(SETTINGS))?)?;
+    Ok(projects(checkout.path()))
+}
+
+fn projects(root: &Path) -> Vec<String> {
+    catalog_directories(root)
+        .flat_map(|kind| catalog_directories(&kind))
+        .flat_map(|library| catalog_directories(&library))
+        .filter(|project| real_directory(&project.join("src")))
+        .map(|project| {
+            project
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect()
+}
+
+pub fn create(id: &str) -> Result<String, String> {
+    let parts = project_id(id)?;
+    let name = parts[2];
+    let destination = Path::new(name);
+    if destination.symlink_metadata().is_ok() {
+        return Err(format!("'{name}' already exists"));
+    }
+    let checkout = checkout(&mirror(Path::new(SETTINGS))?)?;
+    create_from(checkout.path(), &parts, destination)?;
+    Ok(name.into())
+}
+
+fn create_from(root: &Path, parts: &[&str; 3], destination: &Path) -> Result<(), String> {
+    let mut project = root.to_path_buf();
+    for part in parts {
+        project.push(part);
+        if !real_directory(&project) {
+            return Err(format!("template '{}' was not found", parts.join("/")));
+        }
+    }
+    if !real_directory(&project.join("src")) {
+        return Err(format!(
+            "template '{}' has no src directory",
+            parts.join("/")
+        ));
+    }
+    let mut files = BTreeMap::new();
+    collect(&project, Path::new(""), &mut files)?;
+    let sources = files
+        .values()
+        .filter_map(|file| file.template.as_ref().map(|name| (name, &file.content)))
+        .map(|(name, content)| {
+            std::str::from_utf8(content)
+                .map(|source| (name, source))
+                .map_err(|e| format!("template {name} must be UTF-8: {e}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut engine = Tera::default();
+    engine
+        .add_raw_templates(sources)
+        .map_err(|e| format!("cannot load project templates: {e:#}"))?;
+
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(parts[2]);
+    let context = project_templates::context(name);
+    for file in files.values_mut() {
+        if let Some(template) = &file.template {
+            file.content = engine
+                .render(template, &context)
+                .map_err(|e| format!("cannot render {template}: {e:#}"))?
+                .into_bytes();
+        }
+    }
+
+    generated::create_directory(destination)
+        .map_err(|e| format!("cannot create {}: {e}", destination.display()))?;
+    for (relative, file) in files {
+        let path = destination.join(relative);
+        generated::ensure_directory(path.parent().unwrap_or(destination))
+            .and_then(|()| generated::publish_bytes(&path, &file.content, false))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        #[cfg(unix)]
+        if file.executable {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("cannot set permissions on {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+struct CatalogFile {
+    content: Vec<u8>,
+    template: Option<String>,
+    #[cfg(unix)]
+    executable: bool,
+}
+
+fn collect(
+    root: &Path,
+    relative: &Path,
+    files: &mut BTreeMap<PathBuf, CatalogFile>,
+) -> Result<(), String> {
+    let folder = root.join(relative);
+    for entry in
+        fs::read_dir(&folder).map_err(|e| format!("cannot read {}: {e}", folder.display()))?
+    {
+        let entry = entry.map_err(|e| format!("cannot read {}: {e}", folder.display()))?;
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let relative = relative.join(entry.file_name());
+        if kind.is_dir() {
+            collect(root, &relative, files)?;
+            continue;
+        }
+        if !kind.is_file() {
+            return Err(format!("unsupported template entry {}", path.display()));
+        }
+        let name = entry.file_name();
+        let rendered = name.to_str().and_then(|name| name.strip_suffix(".tera"));
+        let target = match rendered {
+            Some("") | Some(".") | Some("..") => {
+                return Err(format!("invalid template filename {}", path.display()));
+            }
+            Some(name) => relative.with_file_name(name),
+            None => relative.clone(),
+        };
+        let template = if rendered.is_some() {
+            let name = relative
+                .to_str()
+                .ok_or_else(|| format!("invalid template path {}", relative.display()))?;
+            Some(name.replace(std::path::MAIN_SEPARATOR, "/"))
+        } else {
+            None
+        };
+        let file = CatalogFile {
+            template,
+            content: fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+            #[cfg(unix)]
+            executable: {
+                use std::os::unix::fs::PermissionsExt;
+                entry
+                    .metadata()
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?
+                    .permissions()
+                    .mode()
+                    & 0o111
+                    != 0
+            },
+        };
+        if files.insert(target.clone(), file).is_some() {
+            return Err(format!(
+                "multiple template files produce {}",
+                target.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn catalog_options_select_the_default_or_explicit_project() {
+        let default = crate::cli::Cli::try_parse_from(["easypp", "--new"]).unwrap();
+        assert_eq!(default.new_template.as_deref(), Some(DEFAULT_PROJECT));
+        let named = crate::cli::Cli::try_parse_from(["easypp", "--new", "hpc/cuda/life"]).unwrap();
+        assert_eq!(named.new_template.as_deref(), Some("hpc/cuda/life"));
+        assert!(crate::cli::Cli::try_parse_from(["easypp", "--search", "--new"]).is_err());
+        assert!(project_id("desktop/../hello").is_err());
+        assert!(project_id("desktop/qt/hello/extra").is_err());
+    }
+
+    #[test]
+    fn catalog_renders_templates_and_preserves_binary_and_literal_files() {
+        let workspace = tempfile::tempdir().unwrap();
+        let catalog = workspace.path().join("catalog");
+        let project = catalog.join(DEFAULT_PROJECT);
+        fs::create_dir_all(project.join("src/bin")).unwrap();
+        fs::write(
+            project.join("src/bin/main.cpp"),
+            "int main() { return 0; }\n",
+        )
+        .unwrap();
+        fs::write(project.join(".gitignore"), "/build/\n").unwrap();
+        fs::write(project.join("README.md.tera"), "# {{ project_name }}\n").unwrap();
+        fs::write(project.join("literal.md"), "{{ leave as written }}\n").unwrap();
+        fs::write(project.join("asset.bin"), [0xff, 0x00, 0x80]).unwrap();
+        let config = workspace.path().join("easypp.conf");
+        assert_eq!(mirror(&config).unwrap(), DEFAULT_MIRROR);
+        fs::write(
+            &config,
+            "[templates]\nmirror = \"https://example.test/catalog.git\"\n",
+        )
+        .unwrap();
+        assert_eq!(mirror(&config).unwrap(), "https://example.test/catalog.git");
+        assert_eq!(projects(&catalog), [DEFAULT_PROJECT]);
+
+        let destination = workspace.path().join("greeting");
+        create_from(
+            &catalog,
+            &project_id(DEFAULT_PROJECT).unwrap(),
+            &destination,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(destination.join("README.md")).unwrap(),
+            "# greeting\n"
+        );
+        assert_eq!(
+            fs::read_to_string(destination.join("literal.md")).unwrap(),
+            "{{ leave as written }}\n"
+        );
+        assert_eq!(
+            fs::read(destination.join("asset.bin")).unwrap(),
+            [0xff, 0x00, 0x80]
+        );
+        assert!(destination.join(".gitignore").is_file());
+        assert!(!destination.join("README.md.tera").exists());
+    }
+}

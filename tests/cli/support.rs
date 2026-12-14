@@ -7,6 +7,13 @@ pub(super) struct Project {
     pub(super) dir: PathBuf,
 }
 
+pub(super) fn example_path(path: &str) -> PathBuf {
+    std::env::var_os("EASYPP_EXAMPLES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../easypp-examples"))
+        .join(path)
+}
+
 impl Project {
     pub(super) fn temporary(test: &str) -> Project {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);

@@ -35,9 +35,12 @@ build engine, and where to make changes.
 Use `cargo test -p easypp-build` to test the build engine on its own.
 Run `cargo test` from the repository root after installing the dependencies
 listed in the [CI workflow](../.github/workflows/ci.yml). The test suite
-copies every project under `examples/` into a temporary directory, builds it
+copies every project from the example catalog into a temporary directory, builds it
 from scratch, and runs its tests. The Conan example installs the dependencies
 recorded in its manifest, so a fresh Conan cache may need network access.
+Check out the [example catalog](https://github.com/tcanabrava/easypp-examples)
+at `../easypp-examples`, or point the tests at another checkout using
+`EASYPP_EXAMPLES_DIR`.
 Use `cargo test -- --include-ignored` to also run the focused integration
 tests that require additional tools.
 

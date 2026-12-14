@@ -87,7 +87,7 @@ fn qemu_cpp_example_runs_and_passes_its_test_on_arm64() {
     if !have_arm64_qemu() {
         return;
     }
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qemu-cpp");
+    let example = example_path("systems/qemu/qemu-cpp");
     let project = Project::copy_example(&example);
     assert!(
         project
@@ -128,7 +128,7 @@ fn arm64_package_runs_from_the_staged_files() {
     if !have_arm64_qemu() {
         return;
     }
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qemu-cpp");
+    let example = example_path("systems/qemu/qemu-cpp");
     let project = Project::copy_example(&example);
     let install = || {
         let mut command = Command::new(easypp());
@@ -326,7 +326,7 @@ fn firmware_runs_cpp_constructors_and_allows_custom_startup() {
     {
         return;
     }
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/firmware-ticker");
+    let example = example_path("embedded/arm/firmware-ticker");
     let project = Project::copy_example(&example);
     let run_qemu = || {
         let out = Command::new("timeout")

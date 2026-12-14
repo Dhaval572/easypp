@@ -52,6 +52,8 @@ jobs:
       matrix:
         image: ['ubuntu:24.04', 'archlinux:latest']
     container: ${{ matrix.image }}
+    env:
+      EASYPP_EXAMPLES_DIR: ${{ github.workspace }}/catalog
     steps:
       - name: Install C and C++ tools on Ubuntu
         if: matrix.image == 'ubuntu:24.04'
@@ -68,6 +70,12 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: tcanabrava/easypp-examples
+          path: catalog
           persist-credentials: false
 
       - uses: actions/download-artifact@v7

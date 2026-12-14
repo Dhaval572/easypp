@@ -43,7 +43,7 @@ scanner in the same folder can include `"parser.tab.h"`. Give each generator
 input of the same kind a distinct basename within the folder.
 
 Flex scanners can use `%option noyywrap` or provide their own `yywrap`.
-The [calculator example](../examples/flex-bison/) shows both generators
+The [calculator example](https://github.com/tcanabrava/easypp-examples/tree/main/default/flex-bison/flex-bison/) shows both generators
 working together in a library, with an executable and a test. It also works
 with `easypp export-cmake`.
 
@@ -192,7 +192,7 @@ generated locale directory to `bindtextdomain`.
   `import name;` discovers the provider and links its library. Clang builds
   compiled module interfaces before their importers. Each importer can start
   once its own interfaces and header units are ready. Interface changes
-  invalidate dependent objects. See the [modules example](../examples/modules/README.md).
+  invalidate dependent objects. See the [modules example](https://github.com/tcanabrava/easypp-examples/tree/main/default/cpp/modules/README.md).
   When source declarations identify a named-module project, easypp also uses
   `clang-scan-deps` if installed to discover imports in included headers and
   select imports from the active preprocessor branches. It falls back to
@@ -202,12 +202,12 @@ generated locale directory to `bindtextdomain`.
 - **Standard library modules**: `import std;` and `import std.compat;` use the
   module sources supplied by Clang's selected C++ standard library. Easypp
   discovers them from its installed JSON manifest and compiles only the
-  modules a build needs. See the [standard modules example](../examples/std-module/README.md).
+  modules a build needs. See the [standard modules example](https://github.com/tcanabrava/easypp-examples/tree/main/default/cpp/std-module/README.md).
   CMake export for these imports requires CMake 4.5 or newer and Ninja.
 - **C++ header units**: `import "header.hpp";` and `import <array>;` compile the
   header as a Clang PCM. The same discovery rules used for includes determine
   library dependencies. Changes to the imported header or its textual includes
-  rebuild the unit. See the [header units example](../examples/header-units/README.md).
+  rebuild the unit. See the [header units example](https://github.com/tcanabrava/easypp-examples/tree/main/default/cpp/header-units/README.md).
   Imports must be written directly in C++ source files. CMake export cannot
   export projects that use header units.
 
@@ -277,6 +277,27 @@ generated locale directory to `bindtextdomain`.
   unchecked conversions, exceptions escaping, ...) without style nagging.
   `easypp new` writes these settings as `.clang-format` and `.clang-tidy`, so
   the editor agrees with the commands; a project's own files always win.
+
+### Project catalog
+
+`easypp --search` lists projects from the
+[example catalog](https://github.com/tcanabrava/easypp-examples). Project
+identifiers have three parts, such as `desktop/qt/qt-tasks`. Run
+`easypp --new desktop/qt/qt-tasks` to create `./qt-tasks` from the catalog,
+or run `easypp --new` to create `./hello` from `default/cli/hello`.
+`easypp new my-project` uses the embedded starter.
+
+Administrators can select a Git mirror in `/usr/etc/easypp.conf`.
+
+```toml
+[templates]
+mirror = "https://github.com/tcanabrava/easypp-examples.git"
+```
+
+The catalog can contain regular files, including binary assets. A filename
+ending in `.tera` is rendered as UTF-8 with Tera and written without that
+suffix. The template context supplies `project_name`, `clang_format`, and
+`clang_tidy`.
 
 ### Source selection and compiler flags
 
@@ -549,7 +570,7 @@ Debug installation from the same manifest. The manifest pins direct
 requirements. Commit a Conan lockfile as well to pin the resolved recipe graph.
 Configure exported CMake builds for the profile used to run `easypp export-cmake`.
 
-See [the compressed JSON example](../examples/conan-json/README.md) for zlib,
+See [the compressed JSON example](https://github.com/tcanabrava/easypp-examples/tree/main/default/conan/conan-json/README.md) for zlib,
 nlohmann/json, and GoogleTest in one project.
 
 ## Installing a project

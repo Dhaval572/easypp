@@ -32,9 +32,12 @@ easypp-hpc.workspace = true
 easypp-platforms.workspace = true
 clap = { version = "4.6", features = ["derive"] }
 ctrlc = { version = "3.5", features = ["termination"] }
+include_dir = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.10"
+tera = { version = "1.20", default-features = false }
+toml = "1"
 
 tempfile = "3"
 

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+catalog=${EASYPP_EXAMPLES_DIR:-"$repo/../easypp-examples"}
 workspace=$(mktemp -d)
 trap 'rm -rf -- "$workspace"' EXIT
 
@@ -70,7 +71,7 @@ case "${1-}" in
         ;;
     staging)
         mkdir "$workspace/producer"
-        cp -R "$repo/examples/qemu-cpp/src" "$workspace/producer/"
+        cp -R "$catalog/systems/qemu/qemu-cpp/src" "$workspace/producer/"
         cp "$workspace/producer/src/bin/checksum.cpp" "$workspace/client.cpp"
         cd "$workspace/producer"
         for linkage in static shared; do
@@ -99,7 +100,7 @@ case "${1-}" in
         done
         ;;
     conan)
-        cp -R "$repo/examples/conan-json" "$workspace/conan-json"
+        cp -R "$catalog/default/conan/conan-json" "$workspace/conan-json"
         cd "$workspace/conan-json"
         output=$(easypp run --release)
         printf '%s\n' "$output"

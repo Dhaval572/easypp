@@ -8,6 +8,8 @@ jobs:
   beginner:
     runs-on: ubuntu-latest
     container: archlinux:latest
+    env:
+      EASYPP_EXAMPLES_DIR: ${{ github.workspace }}/catalog
     steps:
       - name: Install the basic C++ and Rust toolchains
         run: pacman -Syu --noconfirm --needed git rust gcc clang compiler-rt
@@ -28,6 +30,11 @@ jobs:
       - name: Install the Conan bootstrap and package build tools
         run: pacman -S --noconfirm --needed pkgconf cmake make ninja python-pipx
 
+      - uses: actions/checkout@v4
+        with:
+          repository: tcanabrava/easypp-examples
+          path: catalog
+
       - name: Run and test the Conan example with a fresh package cache
         run: CONAN_HOME="$RUNNER_TEMP/easypp-conan" bash .github/scripts/installed-smoke.sh conan
 
@@ -36,6 +43,8 @@ jobs:
     # Arch Linux: current clang, Qt 6, GTK 4 and Boost, with the same package
     # names easypp was developed against.
     container: archlinux:latest
+    env:
+      EASYPP_EXAMPLES_DIR: ${{ github.workspace }}/catalog
     steps:
       - name: Install toolchain and example dependencies
         run: |
@@ -50,6 +59,11 @@ jobs:
           echo /opt/cuda/bin >> "$GITHUB_PATH"
 
       - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: tcanabrava/easypp-examples
+          path: catalog
 
       - name: Formatting
         run: cargo fmt --all --check

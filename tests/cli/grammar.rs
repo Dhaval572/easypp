@@ -5,7 +5,7 @@ fn flex_and_bison_build_and_regenerate_an_expression_parser() {
     if !have("flex") || !have("bison") {
         return;
     }
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/flex-bison");
+    let example = example_path("default/flex-bison/flex-bison");
     let p = Project::copy_example(&example);
     let output = p.ok(&["run", "--release"]);
     assert!(output.contains("flex src/libs/calc/scanner.l"), "{output}");
