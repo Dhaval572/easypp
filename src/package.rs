@@ -6,7 +6,7 @@ use easypp_deps::{
     kde,
     system::{SysDep, System},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,13 +60,50 @@ pub(crate) fn include_subdir(lib: &Library) -> String {
     }
 }
 
-pub(crate) fn headers(project: &Project, lib: &Library) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    fn walk(
-        dir: &Path,
-        base: &Path,
-        dest: &Path,
-        out: &mut Vec<(PathBuf, PathBuf)>,
-    ) -> Result<(), String> {
+pub(crate) fn header_dir(lib: &Library) -> PathBuf {
+    if lib.third_party {
+        include_subdir(lib).into()
+    } else {
+        PathBuf::from(&lib.name)
+    }
+}
+
+/// Native installation uses filesystem paths, CMake uses quoted expressions.
+/// Both must install the same headers and reject the same name collisions.
+pub(crate) fn headers<T>(
+    project: &Project,
+    lib: &Library,
+    file: impl Fn(PathBuf) -> Result<T, String>,
+    bindings: impl Iterator<Item = (PathBuf, T)>,
+) -> Result<BTreeMap<PathBuf, T>, String> {
+    let dir = header_dir(lib);
+    let mut headers = BTreeMap::new();
+    let mut add = |path: PathBuf, source| {
+        let dest = dir.join(path);
+        if headers.insert(dest.clone(), source).is_some() {
+            return Err(format!(
+                "multiple headers would install to include/{}",
+                dest.display()
+            ));
+        }
+        Ok(())
+    };
+    for (relative, source) in source_headers(project, lib)? {
+        add(relative, file(source)?)?;
+    }
+    for (relative, source) in bindings {
+        add(relative, source)?;
+    }
+    for (relative, source) in project.generated_files(&lib.dir) {
+        if is_header(source) {
+            add(relative.to_owned(), file(source.to_owned())?)?;
+        }
+    }
+    Ok(headers)
+}
+
+fn source_headers(project: &Project, lib: &Library) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
         let error = |e| format!("cannot read {}: {e}", dir.display());
         for entry in fs::read_dir(dir).map_err(error)? {
             let entry = entry.map_err(error)?;
@@ -76,9 +113,9 @@ pub(crate) fn headers(project: &Project, lib: &Library) -> Result<Vec<(PathBuf, 
             let path = entry.path();
             let kind = entry.file_type().map_err(error)?;
             if kind.is_dir() {
-                walk(&path, base, dest, out)?;
+                walk(&path, base, out)?;
             } else if kind.is_file() && is_header(&path) {
-                out.push((dest.join(path.strip_prefix(base).unwrap()), path));
+                out.push((path.strip_prefix(base).unwrap().to_owned(), path));
             }
         }
         Ok(())
@@ -99,17 +136,11 @@ pub(crate) fn headers(project: &Project, lib: &Library) -> Result<Vec<(PathBuf, 
     {
         base.push("include");
     }
-    let dest = if lib.third_party {
-        include_subdir(lib)
-    } else {
-        lib.name.clone()
-    };
-    walk(&base, &base, Path::new(&dest), &mut out)?;
-    out.sort();
+    walk(&base, &base, &mut out)?;
     Ok(out)
 }
 
-pub(crate) fn is_header(path: &Path) -> bool {
+fn is_header(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {

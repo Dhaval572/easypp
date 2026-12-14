@@ -80,6 +80,17 @@ int main() {
         cmake(&consumer, &["--build", build]);
         run_binary(&consumer.dir.join(build).join("consumer"));
     }
+
+    p.write("src/libs/weather/shared/reading.pb.h", "// handwritten\n");
+    let conflict = "multiple headers would install to include/weather/shared/reading.pb.h";
+    let prefix = p.dir.join("collision-prefix");
+    for args in [
+        &["export-cmake", "--force"][..],
+        &["install", "--release", "--prefix", prefix.to_str().unwrap()],
+    ] {
+        let diagnostic = p.fails(args);
+        assert!(diagnostic.contains(conflict), "{diagnostic}");
+    }
 }
 
 #[test]

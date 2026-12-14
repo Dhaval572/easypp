@@ -840,16 +840,22 @@ fn install_library(
         .sources
         .iter()
         .any(|source| project.modules.provides(source));
-    let headers = package::headers(project, lib)?;
+    let bindings = lib.codegen.install_headers().map(|(output, header)| {
+        let dir = binding_directory(output, target);
+        let source = format!("\"{dir}/{}\"", quoted_body(&header.to_string_lossy()));
+        (header, source)
+    });
+    let headers = package::headers(
+        project,
+        lib,
+        |source| {
+            let path = source.strip_prefix(&project.root).unwrap_or(&source);
+            check_path(path)?;
+            Ok(source_path(project, &lib.dir, path))
+        },
+        bindings,
+    )?;
     let include = package::include_subdir(lib);
-    let generated_headers: Vec<_> = project
-        .generated_files(&lib.dir)
-        .filter(|(_, file)| package::is_header(file))
-        .collect();
-    let mut destinations: BTreeSet<_> = headers
-        .iter()
-        .map(|(destination, _)| destination.clone())
-        .collect();
     let _ = writeln!(w);
     let _ = writeln!(w, "add_library(${{PROJECT_NAME}}::{name} ALIAS {public})");
     if let Some(interface) = targets.qml_interfaces.get(name.as_str()) {
@@ -863,10 +869,7 @@ fn install_library(
             "set_property(TARGET {target} PROPERTY EXPORT_NAME {name})"
         );
     }
-    if !headers.is_empty()
-        || !generated_headers.is_empty()
-        || lib.codegen.install_headers().next().is_some()
-    {
+    if !headers.is_empty() {
         let include = if include.is_empty() {
             "${CMAKE_INSTALL_INCLUDEDIR}".into()
         } else {
@@ -878,52 +881,17 @@ fn install_library(
         );
     }
     for (destination, source) in headers {
-        let source = source.strip_prefix(&project.root).unwrap();
-        let destination = destination.parent().unwrap();
-        check_path(source)?;
-        check_path(destination)?;
+        check_path(&destination)?;
+        let dir = quoted_body(&destination.parent().unwrap().to_string_lossy());
         let _ = writeln!(
             w,
-            "install(FILES {} DESTINATION \"${{CMAKE_INSTALL_INCLUDEDIR}}/{}\")",
-            source_path(project, &lib.dir, source),
-            quoted_body(&destination.to_string_lossy())
+            "install(FILES {source} DESTINATION \"${{CMAKE_INSTALL_INCLUDEDIR}}/{dir}\")"
         );
     }
-    let binding_dest = if lib.third_party {
-        include
-    } else {
-        name.clone()
-    };
     if !lib.third_party && !lib.codegen.protobuf.is_empty() {
         let _ = writeln!(
             w,
-            "target_include_directories({target} INTERFACE \"$<INSTALL_INTERFACE:${{CMAKE_INSTALL_INCLUDEDIR}}/{binding_dest}>\")"
-        );
-    }
-    for (output, header) in lib.codegen.install_headers() {
-        destinations.insert(Path::new(&binding_dest).join(&header));
-        let dir = binding_directory(output, target);
-        let destination = Path::new(&binding_dest).join(header.parent().unwrap());
-        let _ = writeln!(
-            w,
-            "install(FILES \"{dir}/{}\" DESTINATION \"${{CMAKE_INSTALL_INCLUDEDIR}}/{}\")",
-            quoted_body(&header.to_string_lossy()),
-            quoted_body(&destination.to_string_lossy()),
-        );
-    }
-    for (relative, source) in generated_headers {
-        let destination = Path::new(&binding_dest).join(relative);
-        if !destinations.insert(destination.clone()) {
-            return Err(format!(
-                "multiple headers would install to {}",
-                destination.display()
-            ));
-        }
-        let _ = writeln!(
-            w,
-            "install(FILES \"{}\" DESTINATION \"${{CMAKE_INSTALL_INCLUDEDIR}}/{}\")",
-            build_source_body(project, source),
-            quoted_body(&destination.parent().unwrap().to_string_lossy()),
+            "target_include_directories({target} INTERFACE \"$<INSTALL_INTERFACE:${{CMAKE_INSTALL_INCLUDEDIR}}/{name}>\")"
         );
     }
     if has_modules {

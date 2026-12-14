@@ -264,34 +264,9 @@ fn library_headers(
 ) -> Result<(), String> {
     for &name in packages {
         let library = &project.libs[name];
-        for (relative, path) in package::headers(project, library)? {
+        let bindings = builder::generated_binding_headers(opts, library);
+        for (relative, path) in package::headers(project, library, Ok, bindings)? {
             files.insert(Path::new("include").join(relative), path);
-        }
-        let include = Path::new("include").join(if library.third_party {
-            package::include_subdir(library)
-        } else {
-            name.into()
-        });
-        for (relative, header) in builder::generated_binding_headers(opts, library) {
-            let destination = include.join(relative);
-            if files.insert(destination.clone(), header).is_some() {
-                return Err(format!(
-                    "multiple headers would install to {}",
-                    destination.display()
-                ));
-            }
-        }
-        for (relative, path) in project.generated_files(&library.dir) {
-            if package::is_header(path) {
-                let destination = Path::new("include").join(name).join(relative);
-                if files.contains_key(&destination) {
-                    return Err(format!(
-                        "multiple headers would install to {}",
-                        destination.display()
-                    ));
-                }
-                files.insert(destination, path.to_path_buf());
-            }
         }
     }
     Ok(())
@@ -332,11 +307,7 @@ fn library_metadata(
         let artifact = files
             .contains_key(&Path::new("lib").join(artifact))
             .then_some(artifact);
-        let include = Path::new("include").join(if lib.third_party {
-            package::include_subdir(lib)
-        } else {
-            name.into()
-        });
+        let include = Path::new("include").join(package::header_dir(lib));
         let has_headers = files.keys().any(|path| path.starts_with(&include));
         let modules = install_modules(project, lib, &include, files)?;
         let sanitizer = if artifact.is_some() && opts.sanitizers() {
