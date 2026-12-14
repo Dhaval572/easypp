@@ -2,11 +2,10 @@
 
 use super::{Unit, parse};
 use easypp_core::{generated, options::Options};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::Hash;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -32,10 +31,6 @@ impl Stamp {
     }
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    serde_json::from_reader(BufReader::new(generated::open_regular(path).ok()?)).ok()
-}
-
 fn write(path: &Path, value: &impl Serialize) {
     if let Ok(contents) = serde_json::to_string(value) {
         let _ = generated::write_if_changed(path, &contents);
@@ -57,7 +52,10 @@ pub(super) struct Lexical {
 impl Lexical {
     pub(super) fn load(opts: &Options, enabled: bool) -> Self {
         let path = enabled.then(|| opts.cache_dir().join("module-declarations-v1.json"));
-        let sources = path.as_deref().and_then(read).unwrap_or_default();
+        let sources = path
+            .as_deref()
+            .and_then(crate::cache::read_json)
+            .unwrap_or_default();
         Self {
             path,
             sources,
@@ -109,7 +107,7 @@ struct Scanned {
 }
 
 pub(super) fn load_scan(path: &Path, command: u64) -> Option<Vec<Rule>> {
-    let cached: Scanned = read(path)?;
+    let cached: Scanned = crate::cache::read_json(path)?;
     if cached.command == command
         && cached
             .inputs

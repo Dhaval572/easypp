@@ -29,6 +29,12 @@ use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 use turso::{Connection, Database};
 
+/// Missing or malformed auxiliary cache files are cache misses.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let file = easypp_core::generated::open_regular(path).ok()?;
+    serde_json::from_reader(std::io::BufReader::new(file)).ok()
+}
+
 /// Bump when the tables or the saved source-scan results change.
 const SCHEMA_VERSION: &str = "11"; // Store discovery records as JSON.
 

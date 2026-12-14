@@ -344,9 +344,7 @@ impl<'a> BuildPlan<'a> {
         // Older versions wrote it under build/, where a stale copy can confuse editors.
         let _ = generated::remove_file(&Path::new(BUILD_DIR).join(COMPILE_DB));
         if opts.cache
-            && let Ok(file) = generated::open_regular(&stamp)
-            && let Ok(previous) =
-                serde_json::from_reader::<_, DatabaseStamp>(std::io::BufReader::new(file))
+            && let Some(previous) = crate::cache::read_json::<DatabaseStamp>(&stamp)
             && previous.current(key, &project.root)
         {
             return Ok(None);

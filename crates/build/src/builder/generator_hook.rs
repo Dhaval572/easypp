@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::BufReader;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -220,9 +219,7 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
         .ok_or_else(|| format!("{SCRIPT} needs Python 3 on PATH"))?;
     let cache = root.join(opts.dir()).join("generator-plan-v1.json");
     if opts.cache
-        && let Ok(file) = generated::open_regular(&cache)
-        && let Ok(cached) =
-            serde_json::from_reader::<_, CachedPlan<TrackedPlan>>(BufReader::new(file))
+        && let Some(cached) = crate::cache::read_json::<CachedPlan<TrackedPlan>>(&cache)
         && cached
             .plan
             .plan_inputs

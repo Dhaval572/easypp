@@ -6,7 +6,7 @@ use easypp_core::{generated, options::Options, parallel, ui};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -164,12 +164,7 @@ pub(super) fn auxiliary_manifest(output: &Path) -> PathBuf {
 }
 
 pub(super) fn auxiliary_outputs(output: &Path) -> Option<Vec<PathBuf>> {
-    let mut contents = String::new();
-    generated::open_regular(&auxiliary_manifest(output))
-        .ok()?
-        .read_to_string(&mut contents)
-        .ok()?;
-    let names: Vec<String> = serde_json::from_str(&contents).ok()?;
+    let names: Vec<String> = crate::cache::read_json(&auxiliary_manifest(output))?;
     names
         .iter()
         .map(|name| {

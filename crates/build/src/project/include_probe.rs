@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -234,10 +233,7 @@ struct ProbeCache {
 impl ProbeCache {
     fn load(opts: &Options, system: &System) -> Self {
         let file = opts.dir().join("macro-includes.json");
-        let entries = generated::open_regular(&file)
-            .ok()
-            .and_then(|file| serde_json::from_reader(BufReader::new(file)).ok())
-            .unwrap_or_default();
+        let entries = crate::cache::read_json(&file).unwrap_or_default();
 
         let mut context = DefaultHasher::new();
         // Changes to the search path or to its project directory entries can
