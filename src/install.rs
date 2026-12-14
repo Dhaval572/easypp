@@ -120,9 +120,6 @@ pub fn run(
     library_headers(project, opts, &packages, &mut files)?;
     let metadata = library_metadata(project, opts, &packages, &mut files, version)?;
     let data = Path::new("data");
-    if fs::symlink_metadata(data).is_ok_and(|metadata| !metadata.is_dir()) {
-        return Err("data/ must be a directory".into());
-    }
     let mut add_data = |source: PathBuf, destination: PathBuf| {
         if let Some(other) = files.insert(destination.clone(), source.clone()) {
             return Err(format!(
@@ -134,16 +131,21 @@ pub fn run(
         }
         Ok(())
     };
-    walk(data, true, &mut |path, kind| {
-        if !kind.is_file() {
-            return Err(format!(
-                "cannot install {}: expected a regular file",
-                path.display()
-            ));
-        }
-        let relative = path.strip_prefix("data").unwrap();
-        add_data(path.to_path_buf(), data_destination(relative))
-    })?;
+    match data.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot inspect data: {e}")),
+        Ok(meta) if !meta.is_dir() => return Err("data/ must be a directory".into()),
+        Ok(_) => package::walk(data, true, &mut |path, kind| {
+            if !kind.is_file() {
+                return Err(format!(
+                    "cannot install {}: expected a regular file",
+                    path.display()
+                ));
+            }
+            let dest = data_destination(path.strip_prefix(data).unwrap());
+            add_data(path, dest)
+        })?,
+    }
     let generated = builder::generated_share(opts);
     for catalog in &project.gettext {
         let destination = Path::new("share").join(catalog.destination());
@@ -513,36 +515,6 @@ fn data_destination(path: &Path) -> PathBuf {
         }
     }
     share.join(path)
-}
-
-fn walk(
-    dir: &Path,
-    include_hidden: bool,
-    visit: &mut impl FnMut(&Path, fs::FileType) -> Result<(), String>,
-) -> Result<(), String> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir == Path::new("data") => {
-            return Ok(());
-        }
-        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
-    };
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-        if !include_hidden && entry.file_name().as_encoded_bytes().starts_with(b".") {
-            continue;
-        }
-        let path = entry.path();
-        let kind = entry
-            .file_type()
-            .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
-        if kind.is_dir() {
-            walk(&path, include_hidden, visit)?;
-        } else {
-            visit(&path, kind)?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

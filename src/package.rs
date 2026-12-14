@@ -103,23 +103,6 @@ pub(crate) fn headers<T>(
 }
 
 fn source_headers(project: &Project, lib: &Library) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    fn walk(dir: &Path, base: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
-        let error = |e| format!("cannot read {}: {e}", dir.display());
-        for entry in fs::read_dir(dir).map_err(error)? {
-            let entry = entry.map_err(error)?;
-            if entry.file_name().as_encoded_bytes().starts_with(b".") {
-                continue;
-            }
-            let path = entry.path();
-            let kind = entry.file_type().map_err(error)?;
-            if kind.is_dir() {
-                walk(&path, base, out)?;
-            } else if kind.is_file() && is_header(&path) {
-                out.push((path.strip_prefix(base).unwrap().to_owned(), path));
-            }
-        }
-        Ok(())
-    }
     let mut out = Vec::new();
     let mut base = project.root.join(&lib.dir);
     let resolved = base
@@ -136,8 +119,38 @@ fn source_headers(project: &Project, lib: &Library) -> Result<Vec<(PathBuf, Path
     {
         base.push("include");
     }
-    walk(&base, &base, &mut out)?;
+    walk(&base, false, &mut |path, kind| {
+        if kind.is_file() && is_header(&path) {
+            out.push((path.strip_prefix(&base).unwrap().to_owned(), path));
+        }
+        Ok(())
+    })?;
     Ok(out)
+}
+
+/// Package trees must report unreadable entries and never follow symlinks.
+pub(crate) fn walk(
+    dir: &Path,
+    include_hidden: bool,
+    visit: &mut impl FnMut(PathBuf, fs::FileType) -> Result<(), String>,
+) -> Result<(), String> {
+    let error = |e| format!("cannot read {}: {e}", dir.display());
+    for entry in fs::read_dir(dir).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        if !include_hidden && entry.file_name().as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
+        if kind.is_dir() {
+            walk(&path, include_hidden, visit)?;
+        } else {
+            visit(path, kind)?;
+        }
+    }
+    Ok(())
 }
 
 fn is_header(path: &Path) -> bool {
