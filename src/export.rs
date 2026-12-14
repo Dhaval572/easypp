@@ -388,40 +388,20 @@ fn cmake(
         shared,
     };
 
-    let all_deps: BTreeSet<_> = project.system_dependencies().collect();
-    let mut qt: BTreeSet<String> = all_deps
-        .iter()
-        .filter_map(|d| match d {
-            SysDep::Pkg(n) => n
-                .strip_prefix("Qt6::")
-                .or_else(|| n.strip_prefix("Qt6"))
-                .map(str::to_owned),
-            _ => None,
-        })
-        .collect();
-    if all_deps
-        .iter()
-        .any(|d| matches!(d, SysDep::Pkg(n) if kde::is_native(n)))
-    {
-        qt.insert("Core".into());
+    let mut deps = package::CMakePackages::collect(project.system_dependencies());
+    if deps.needs_qt_core {
+        deps.qt.insert("Core");
     }
     if project
         .codegen_inputs()
         .any(codegen::Inputs::uses_translations)
     {
-        qt.insert("LinguistTools".into());
+        deps.qt.insert("LinguistTools");
     }
     let shaders = project.codegen_inputs().any(codegen::Inputs::uses_shaders);
     if shaders {
-        qt.insert("ShaderTools".into());
+        deps.qt.insert("ShaderTools");
     }
-    let pkgs: Vec<&String> = all_deps
-        .iter()
-        .filter_map(|d| match d {
-            SysDep::Pkg(n) if !n.starts_with("Qt6") && !kde::is_native(n) => Some(n),
-            _ => None,
-        })
-        .collect();
     let mut out = GENERATED.to_string();
     let w = &mut out;
     let standard_modules = project.modules.standard_sources().next().is_some();
@@ -468,9 +448,6 @@ fn cmake(
             "set(CMAKE_CUDA_STANDARD {})\nset(CMAKE_CUDA_STANDARD_REQUIRED ON)\nset(CMAKE_CUDA_SEPARABLE_COMPILATION ON)",
             cuda::STANDARD
         );
-    }
-    if project.cuda.is_some() {
-        let _ = writeln!(w, "find_package(CUDAToolkit REQUIRED)\n");
     }
     if standard_modules {
         let _ = writeln!(
@@ -521,8 +498,12 @@ endif()
     } else {
         let _ = writeln!(w, "set(EASYPP_WARNINGS {})\n", builder::WARNINGS.join(" "));
     }
-    if !pkgs.is_empty() {
-        if pkgs.iter().any(|name| dependency::provider(name).is_some()) {
+    if !deps.pc.is_empty() {
+        if deps
+            .pc
+            .iter()
+            .any(|name| dependency::provider(name).is_some())
+        {
             let mut paths = Vec::new();
             for dir in dependency::metadata_dirs()
                 .iter()
@@ -547,23 +528,14 @@ endif()
             }
         }
         let _ = writeln!(w, "find_package(PkgConfig REQUIRED)");
-        for pkg in &pkgs {
-            let _ = writeln!(
-                w,
-                "pkg_check_modules({} REQUIRED IMPORTED_TARGET {pkg})",
-                pkg_var(pkg)
-            );
-        }
+        deps.write_pc(w);
         let _ = writeln!(w);
     }
-    if all_deps.contains(&SysDep::OpenMp) {
-        let _ = writeln!(w, "find_package(OpenMP REQUIRED)\n");
-    }
-    if !qt.is_empty() {
+    if !deps.qt.is_empty() {
         let _ = writeln!(
             w,
             "find_package(Qt6 REQUIRED COMPONENTS {})",
-            list(qt.iter().cloned())
+            deps.qt_components()
         );
         let _ = writeln!(
             w,
@@ -571,23 +543,11 @@ endif()
         );
     }
 
-    let native: BTreeSet<String> = all_deps
-        .iter()
-        .filter_map(|d| match d {
-            SysDep::Pkg(n) if kde::is_native(n) && !n.starts_with("KDSoap::") => {
-                kde::package_name(n)
-            }
-            _ => None,
-        })
-        .collect();
-    for package in native {
+    for package in deps.native {
         check_name(&package)?;
         let _ = writeln!(w, "find_package({package} REQUIRED)");
     }
-    if all_deps
-        .iter()
-        .any(|d| matches!(d, SysDep::Pkg(n) if n.starts_with("KDSoap::")))
-    {
+    if deps.kdsoap {
         let _ = writeln!(w, "find_package({} REQUIRED)", soap::KD_CMAKE_PACKAGE);
     }
 

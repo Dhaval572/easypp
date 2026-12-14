@@ -150,62 +150,89 @@ pub(crate) fn cmake_dep(dep: &SysDep) -> String {
     }
 }
 
+/// Classify dependencies once for both the build tree and installed package.
+#[derive(Default)]
+pub(crate) struct CMakePackages<'a> {
+    pub qt: BTreeSet<&'a str>,
+    pub pc: BTreeSet<&'a str>,
+    pub native: BTreeSet<String>,
+    pub kdsoap: bool,
+    pub needs_qt_core: bool,
+}
+
+impl<'a> CMakePackages<'a> {
+    pub fn collect(deps: impl Iterator<Item = &'a SysDep>) -> Self {
+        let mut packages = Self::default();
+        for dep in deps.collect::<BTreeSet<_>>() {
+            match dep {
+                SysDep::Pkg(name) if kde::is_native(name) => {
+                    packages.needs_qt_core = true;
+                    if name.starts_with("KDSoap::") {
+                        packages.kdsoap = true;
+                    } else {
+                        packages.native.extend(kde::package_name(name));
+                    }
+                }
+                SysDep::Pkg(name) => {
+                    if let Some(component) = qt_component(name) {
+                        packages.qt.insert(component);
+                    } else {
+                        packages.pc.insert(name);
+                    }
+                }
+                SysDep::OpenMp => {
+                    packages.native.insert("OpenMP".into());
+                }
+                SysDep::CudaRuntime => {
+                    packages.native.insert("CUDAToolkit".into());
+                }
+                SysDep::Lib { .. } => {}
+            }
+        }
+        packages
+    }
+
+    pub fn write_pc(&self, w: &mut String) {
+        for name in &self.pc {
+            let var = pkg_var(name);
+            let _ = writeln!(
+                w,
+                "pkg_check_modules({var} REQUIRED IMPORTED_TARGET {name})"
+            );
+        }
+    }
+
+    pub fn qt_components(&self) -> String {
+        self.qt.iter().copied().collect::<Vec<_>>().join(" ")
+    }
+}
+
 pub(crate) fn cmake_dependencies<'a>(
     w: &mut String,
     libraries: impl IntoIterator<Item = &'a Library>,
 ) {
     let _ = writeln!(w, "include(CMakeFindDependencyMacro)");
-    let mut packages = BTreeSet::new();
-    let mut qt = BTreeSet::new();
-    let mut pc = BTreeSet::new();
-    let mut kdsoap = false;
-    let deps: BTreeSet<_> = libraries.into_iter().flat_map(|lib| &lib.system).collect();
-    for dep in deps {
-        match dep {
-            SysDep::Pkg(name) if name.starts_with("KDSoap::") => kdsoap = true,
-            SysDep::Pkg(name) if kde::is_native(name) => packages.extend(kde::package_name(name)),
-            SysDep::Pkg(name) => {
-                if let Some(component) = qt_component(name) {
-                    qt.insert(component);
-                } else {
-                    pc.insert(name);
-                }
-            }
-            SysDep::OpenMp => {
-                packages.insert("OpenMP".into());
-            }
-            SysDep::CudaRuntime => {
-                packages.insert("CUDAToolkit".into());
-            }
-            SysDep::Lib { .. } => {}
-        }
-    }
-    if !qt.is_empty() {
+    let deps = CMakePackages::collect(libraries.into_iter().flat_map(|lib| &lib.system));
+    if !deps.qt.is_empty() {
         let _ = writeln!(
             w,
             "find_dependency(Qt6 COMPONENTS {})",
-            qt.into_iter().collect::<Vec<_>>().join(" ")
+            deps.qt_components()
         );
     }
-    for package in packages {
+    for package in &deps.native {
         let _ = writeln!(w, "find_dependency({package})");
     }
-    if kdsoap {
+    if deps.kdsoap {
         let _ = writeln!(
             w,
             "find_dependency({})",
             easypp_deps::soap::KD_CMAKE_PACKAGE
         );
     }
-    if !pc.is_empty() {
+    if !deps.pc.is_empty() {
         let _ = writeln!(w, "find_dependency(PkgConfig)");
-        for name in pc {
-            let _ = writeln!(
-                w,
-                "pkg_check_modules({} REQUIRED IMPORTED_TARGET {name})",
-                pkg_var(name)
-            );
-        }
+        deps.write_pc(w);
     }
 }
 
