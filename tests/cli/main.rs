@@ -31,3 +31,4 @@ mod soap;
 mod support;
 mod test_runner;
 mod writers;
+mod zig;

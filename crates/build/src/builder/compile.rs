@@ -1,7 +1,7 @@
 //! Compiler commands and incremental compilation of sources, modules, and header units.
 
 use super::jobs::{Job, JobRunner, run_jobs};
-use super::{SANITIZE, bmi_path, depfile_path, object_path, path_str, up_to_date};
+use super::{bmi_path, depfile_path, object_path, path_str, sanitize_flags, up_to_date};
 use crate::project::Project;
 use easypp_core::{
     depfile, generated, layout::LIBS_DIR, options::Options, parallel, source::Lang, toolchain,
@@ -407,7 +407,7 @@ fn source_class_flags(
             "--relocatable-device-code=true".into(),
         ]);
     } else if opts.sanitizers() {
-        cmd.extend(SANITIZE.map(String::from));
+        cmd.extend(sanitize_flags(lang).iter().map(|flag| String::from(*flag)));
     }
     cmd.extend(base_includes());
     for dir in system_includes {

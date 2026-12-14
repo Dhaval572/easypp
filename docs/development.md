@@ -10,6 +10,7 @@ and clean builds in both Debug and Release. Use Apple Clang from the Xcode
 Command Line Tools on macOS. On Windows, install
 `mingw-w64-ucrt-x86_64-gcc` in MSYS2 and put the UCRT64 `bin` directory on
 `PATH`. Set `CC=gcc` and `CXX=g++` if another compiler takes precedence.
+`CC` and `CXX` may carry driver arguments, as in `CXX="zig c++"`.
 Build easypp itself with stable Rust using `cargo install --locked --path .`.
 
 Start with `easypp new hello`, then use `easypp build`, `easypp run`, and
