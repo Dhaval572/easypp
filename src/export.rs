@@ -208,12 +208,7 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
         check_path(&target.dir)?;
         check_sources(&target.name, &target.sources, &target.codegen)?;
     }
-    for dep in project
-        .libs
-        .values()
-        .flat_map(|lib| &lib.system)
-        .chain(project.targets().flat_map(|target| &target.system))
-    {
+    for dep in project.system_dependencies() {
         validate_dependency(dep)?;
     }
     Ok(())
@@ -324,6 +319,8 @@ struct LibraryTargets<'a> {
     qml_interfaces: BTreeMap<&'a str, String>,
     foreign_metatypes: BTreeSet<&'a str>,
     generator_prefix: String,
+    bison_prefix: String,
+    shared: bool,
 }
 
 impl LibraryTargets<'_> {
@@ -386,27 +383,12 @@ fn cmake(
             })
             .collect(),
         build: lib_target,
-        foreign_metatypes: project
-            .libs
-            .values()
-            .filter(|lib| lib.codegen.qt.qml_module().is_some())
-            .flat_map(|lib| &lib.closure)
-            .chain(
-                targets
-                    .iter()
-                    .filter(|target| target.codegen.qt.qml_module().is_some())
-                    .flat_map(|target| &target.libs),
-            )
-            .map(String::as_str)
-            .collect(),
+        foreign_metatypes: project.qml_dependencies(),
+        bison_prefix,
+        shared,
     };
 
-    let all_deps: BTreeSet<&SysDep> = project
-        .libs
-        .values()
-        .flat_map(|l| l.system.iter())
-        .chain(targets.iter().flat_map(|t| t.system.iter()))
-        .collect();
+    let all_deps: BTreeSet<_> = project.system_dependencies().collect();
     let mut qt: BTreeSet<String> = all_deps
         .iter()
         .filter_map(|d| match d {
@@ -424,17 +406,12 @@ fn cmake(
         qt.insert("Core".into());
     }
     if project
-        .libs
-        .values()
-        .any(|lib| lib.codegen.uses_translations())
-        || targets
-            .iter()
-            .any(|target| target.codegen.uses_translations())
+        .codegen_inputs()
+        .any(codegen::Inputs::uses_translations)
     {
         qt.insert("LinguistTools".into());
     }
-    let shaders = project.libs.values().any(|lib| lib.codegen.uses_shaders())
-        || targets.iter().any(|target| target.codegen.uses_shaders());
+    let shaders = project.codegen_inputs().any(codegen::Inputs::uses_shaders);
     if shaders {
         qt.insert("ShaderTools".into());
     }
@@ -657,9 +634,7 @@ endif()
             ),
         ));
     }
-    if project.libs.values().any(|lib| lib.codegen.uses_wayland())
-        || targets.iter().any(|target| target.codegen.uses_wayland())
-    {
+    if project.codegen_inputs().any(codegen::Inputs::uses_wayland) {
         let _ = writeln!(w, "include({WAYLAND})\n");
         files.extend([
             (
@@ -673,10 +648,7 @@ endif()
         ]);
     }
     if project
-        .libs
-        .values()
-        .map(|lib| &lib.codegen)
-        .chain(targets.iter().map(|target| &target.codegen))
+        .codegen_inputs()
         .flat_map(|codegen| &codegen.grammar)
         .any(grammar::Input::tracks_auxiliary)
     {
@@ -702,12 +674,8 @@ endif()
         Some(target)
     };
     if project
-        .libs
-        .values()
-        .any(|lib| !lib.codegen.protobuf.is_empty())
-        || targets
-            .iter()
-            .any(|target| !target.codegen.protobuf.is_empty())
+        .codegen_inputs()
+        .any(|inputs| !inputs.protobuf.is_empty())
     {
         files.push((
             PROTOBUF_DEPFILE.into(),
@@ -731,14 +699,7 @@ endif()
     for name in &project.lib_order {
         let lib = &project.libs[name];
         let mut content = GENERATED.to_string();
-        let compiled = library(
-            &mut content,
-            project,
-            lib,
-            &libraries,
-            shared,
-            &bison_prefix,
-        );
+        let compiled = library(&mut content, project, lib, &libraries);
         has_compiled_targets |= compiled;
         if packages.contains(name.as_str()) {
             if compiled {
@@ -782,24 +743,10 @@ endif()
         let mut content = GENERATED.to_string();
         for target in programs {
             if target.dir == dir {
-                program(
-                    &mut content,
-                    project,
-                    target,
-                    &libraries,
-                    &bison_prefix,
-                    shared,
-                );
+                program(&mut content, project, target, &libraries);
             } else {
                 let mut target_content = GENERATED.to_string();
-                program(
-                    &mut target_content,
-                    project,
-                    target,
-                    &libraries,
-                    &bison_prefix,
-                    shared,
-                );
+                program(&mut target_content, project, target, &libraries);
                 files.push((target.dir.join(CMAKE_LISTS), target_content));
                 add_subdirectory(&mut content, dir, &target.dir);
             }
@@ -1097,24 +1044,54 @@ fn kconfig_sources(
     sources.push(format!("${{{var}}}"));
 }
 
-fn module_sources(
+struct Sources {
+    files: Vec<String>,
+    modules: Vec<String>,
+    include_dirs: Vec<String>,
+}
+
+fn component_sources(
+    w: &mut String,
     project: &Project,
     dir: &Path,
+    target: &str,
     sources: &[PathBuf],
-) -> (Vec<String>, Vec<String>) {
-    let (modules, ordinary): (Vec<_>, Vec<_>) = sources
-        .iter()
-        .partition(|src| project.modules.provides(src));
-    (
-        ordinary
-            .into_iter()
-            .map(|src| source_path(project, dir, src))
-            .collect(),
-        modules
-            .into_iter()
-            .map(|src| source_path(project, dir, src))
-            .collect(),
-    )
+    inputs: &codegen::Inputs,
+    bison_prefix: &str,
+) -> Sources {
+    let mut files = Vec::new();
+    let mut modules = Vec::new();
+    for src in sources {
+        let path = source_path(project, dir, src);
+        if project.modules.provides(src) {
+            modules.push(path);
+        } else {
+            files.push(path);
+        }
+    }
+    let mut include_dirs = grammar_sources(
+        w,
+        project,
+        &inputs.grammar,
+        target,
+        &mut files,
+        bison_prefix,
+    );
+    include_dirs.extend(binding_sources(w, project, inputs, target, &mut files));
+    kconfig_sources(w, project, dir, inputs, target, &mut files);
+    // List Q_OBJECT headers and .ui forms for AUTOMOC and AUTOUIC.
+    files.extend(
+        inputs
+            .qt
+            .moc_headers()
+            .chain(inputs.qt.ui.iter().map(PathBuf::as_path))
+            .map(|p| source_path(project, dir, p)),
+    );
+    Sources {
+        files,
+        modules,
+        include_dirs,
+    }
 }
 
 // These arguments already escape literal paths and may contain CMake variables.
@@ -1587,18 +1564,6 @@ fn export_modules(w: &mut String, target: &str, visibility: &str, modules: Vec<S
     }
 }
 
-/// Listed so AUTOMOC and AUTOUIC see every Q_OBJECT header and .ui form.
-fn autogen_sources<'a>(
-    project: &'a Project,
-    dir: &'a Path,
-    files: &'a qt::QtFiles,
-) -> impl Iterator<Item = String> + 'a {
-    files
-        .moc_headers()
-        .chain(files.ui.iter().map(PathBuf::as_path))
-        .map(move |p| source_path(project, dir, p))
-}
-
 fn named_qml_module(
     w: &mut String,
     project: &Project,
@@ -1647,11 +1612,13 @@ fn named_qml_module(
     let _ = writeln!(w, ")");
 }
 
-fn link_directories<'a>(
+fn link_dependencies<'a>(
     w: &mut String,
     target: &str,
     scope: &str,
-    deps: impl IntoIterator<Item = &'a SysDep>,
+    names: &LibraryTargets<'_>,
+    libraries: impl IntoIterator<Item = &'a String>,
+    deps: impl IntoIterator<Item = &'a SysDep> + Copy,
 ) {
     let dirs: BTreeSet<String> = deps
         .into_iter()
@@ -1667,32 +1634,36 @@ fn link_directories<'a>(
             list(dirs)
         );
     }
+    let links = list(
+        libraries
+            .into_iter()
+            .map(|lib| names.link(lib).to_owned())
+            .chain(deps.into_iter().map(cmake_dep)),
+    );
+    if !links.is_empty() {
+        let _ = writeln!(w, "target_link_libraries({target} {scope} {links})");
+    }
 }
 
-fn library(
-    w: &mut String,
-    project: &Project,
-    lib: &Library,
-    names: &LibraryTargets<'_>,
-    shared: bool,
-    bison_prefix: &str,
-) -> bool {
+fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTargets<'_>) -> bool {
+    let shared = names.shared;
     let target = &names.build[lib.name.as_str()];
     let named_qml = lib.codegen.qt.qml_module().is_some();
     let dir = &lib.dir;
     let generator = generator_commands(w, project, dir, target, &names.generator_prefix);
-    let (mut sources, modules) = module_sources(project, dir, &lib.sources);
-    let grammar_dirs = grammar_sources(
+    let Sources {
+        files: mut sources,
+        modules,
+        include_dirs,
+    } = component_sources(
         w,
         project,
-        &lib.codegen.grammar,
+        dir,
         target,
-        &mut sources,
-        bison_prefix,
+        &lib.sources,
+        &lib.codegen,
+        &names.bison_prefix,
     );
-    let binding_dirs = binding_sources(w, project, &lib.codegen, target, &mut sources);
-    kconfig_sources(w, project, dir, &lib.codegen, target, &mut sources);
-    sources.extend(autogen_sources(project, dir, &lib.codegen.qt));
     if shared || named_qml {
         qt_resource_sources(
             w,
@@ -1711,12 +1682,6 @@ fn library(
                 .map(|p| source_path(project, dir, p)),
         );
     }
-    let deps: Vec<String> = lib
-        .deps
-        .iter()
-        .map(|d| names.link(d).to_owned())
-        .chain(lib.system.iter().map(cmake_dep))
-        .collect();
     let include_dir = if lib.third_party {
         let include = lib.dir.join("include");
         if project.root.join(&include).is_dir() {
@@ -1730,21 +1695,14 @@ fn library(
     let include_dir = format!("\"$<BUILD_INTERFACE:{}>\"", project_path_body(&include_dir));
 
     let compiled = named_qml || !sources.is_empty() || !modules.is_empty();
+    let scope = if compiled { "PUBLIC" } else { "INTERFACE" };
+    let system = if lib.third_party { "SYSTEM " } else { "" };
     if !compiled {
         let _ = writeln!(w, "add_library({target} INTERFACE)");
-        let system = if lib.third_party { "SYSTEM " } else { "" };
         let _ = writeln!(
             w,
-            "target_include_directories({target} {system}INTERFACE {include_dir})"
+            "target_include_directories({target} {system}{scope} {include_dir})"
         );
-        link_directories(w, target, "INTERFACE", &lib.system);
-        if !deps.is_empty() {
-            let _ = writeln!(
-                w,
-                "target_link_libraries({target} INTERFACE {})",
-                list(deps)
-            );
-        }
     } else {
         let kind = if shared { "SHARED" } else { "STATIC" };
         let _ = writeln!(w, "add_library({target} {kind} {})", list(sources));
@@ -1763,7 +1721,7 @@ fn library(
                 "target_link_options({target} INTERFACE \"$<$<PLATFORM_ID:Linux>:LINKER:--no-as-needed>\")"
             );
         }
-        for dir in grammar_dirs.into_iter().chain(binding_dirs) {
+        for dir in include_dirs {
             let _ = writeln!(
                 w,
                 "target_include_directories({target} PUBLIC \"$<BUILD_INTERFACE:{dir}>\")"
@@ -1784,26 +1742,16 @@ fn library(
                 lib.name
             );
         }
-        if lib.third_party {
-            let _ = writeln!(
-                w,
-                "target_include_directories({target} SYSTEM PUBLIC {include_dir} \"$<BUILD_INTERFACE:${{CMAKE_CURRENT_BINARY_DIR}}>\")"
-            );
-            let _ = writeln!(w, "target_compile_options({target} PRIVATE -w)");
+        let _ = writeln!(
+            w,
+            "target_include_directories({target} {system}{scope} {include_dir} \"$<BUILD_INTERFACE:${{CMAKE_CURRENT_BINARY_DIR}}>\")"
+        );
+        let warnings = if lib.third_party {
+            "-w"
         } else {
-            let _ = writeln!(
-                w,
-                "target_include_directories({target} PUBLIC {include_dir} \"$<BUILD_INTERFACE:${{CMAKE_CURRENT_BINARY_DIR}}>\")"
-            );
-            let _ = writeln!(
-                w,
-                "target_compile_options({target} PRIVATE ${{EASYPP_WARNINGS}})"
-            );
-        }
-        link_directories(w, target, "PUBLIC", &lib.system);
-        if !deps.is_empty() {
-            let _ = writeln!(w, "target_link_libraries({target} PUBLIC {})", list(deps));
-        }
+            "${EASYPP_WARNINGS}"
+        };
+        let _ = writeln!(w, "target_compile_options({target} PRIVATE {warnings})");
         if named_qml {
             named_qml_module(w, project, target, dir, &lib.codegen.qt);
             if let Some(interface) = names.qml_interfaces.get(lib.name.as_str()) {
@@ -1819,88 +1767,45 @@ fn library(
             let _ = writeln!(w, "qt6_extract_metatypes({target})");
         }
     }
-    generator_dependencies(
-        w,
-        target,
-        dir,
-        if compiled { "PUBLIC" } else { "INTERFACE" },
-        generator,
-    );
+    link_dependencies(w, target, scope, names, &lib.deps, &lib.system);
+    generator_dependencies(w, target, dir, scope, generator);
     compiled
 }
 
-fn program(
-    w: &mut String,
-    project: &Project,
-    target: &Target,
-    names: &LibraryTargets<'_>,
-    bison_prefix: &str,
-    shared: bool,
-) {
+fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTargets<'_>) {
+    let name = &target.name;
     let dir = &target.dir;
-    let generator = generator_commands(
+    let generator = generator_commands(w, project, &target.entry, name, &names.generator_prefix);
+    let Sources {
+        files: mut sources,
+        modules,
+        include_dirs,
+    } = component_sources(
         w,
         project,
-        &target.entry,
-        &target.name,
-        &names.generator_prefix,
+        dir,
+        name,
+        &target.sources,
+        &target.codegen,
+        &names.bison_prefix,
     );
-    let (mut sources, modules) = module_sources(project, dir, &target.sources);
-    let grammar_dirs = grammar_sources(
-        w,
-        project,
-        &target.codegen.grammar,
-        &target.name,
-        &mut sources,
-        bison_prefix,
-    );
-    let binding_dirs = binding_sources(w, project, &target.codegen, &target.name, &mut sources);
-    kconfig_sources(w, project, dir, &target.codegen, &target.name, &mut sources);
-    sources.extend(autogen_sources(project, dir, &target.codegen.qt));
-    // Static archives drop registration-only objects. Put their resources in
-    // the executable, and keep shared-library resources with the library.
-    let linked_resources = target
-        .libs
-        .iter()
-        .filter(|_| !shared)
-        .map(|name| &project.libs[name].codegen)
-        .filter(|lib| lib.qt.qml_module().is_none());
+
+    let libraries = || target.libs.iter().map(|lib| &project.libs[lib].codegen);
+    let components = || std::iter::once(&target.codegen).chain(libraries());
+    // Named QML modules own their resources. For other libraries, registration
+    // objects would be dropped from static archives, so link them into the program.
+    let resources = libraries().filter(|lib| lib.qt.qml_module().is_none());
     qt_resource_sources(
         w,
         project,
-        std::iter::once(&target.codegen).chain(linked_resources),
-        &target.name,
+        std::iter::once(&target.codegen).chain(resources.clone().filter(|_| !names.shared)),
+        name,
         &mut sources,
     );
-    sources.extend(
-        target
-            .codegen
-            .qt
-            .qrc
-            .iter()
-            .map(|p| source_path(project, dir, p)),
-    );
-    // Resources of used libraries go straight into the program, as in easypp:
-    // inside a static library their registration would be dropped.
-    for lib in &target.libs {
-        if project.libs[lib].codegen.qt.qml_module().is_some() {
-            continue;
-        }
-        sources.extend(
-            project.libs[lib]
-                .codegen
-                .qt
-                .qrc
-                .iter()
-                .map(|p| source_path(project, dir, p)),
-        );
+    for inputs in std::iter::once(&target.codegen).chain(resources) {
+        sources.extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
     }
-    let manifests = target.codegen.gresource.iter().chain(
-        target
-            .libs
-            .iter()
-            .flat_map(|lib| &project.libs[lib].codegen.gresource),
-    );
+    let manifests = components().flat_map(|inputs| &inputs.gresource);
     for (i, manifest) in manifests.enumerate() {
         let name = glib::symbol(&target.name, i);
         let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
@@ -1925,18 +1830,10 @@ fn program(
         );
         sources.push(format!("\"{output}\""));
     }
-    let deps: Vec<String> = target
-        .libs
-        .iter()
-        .map(|l| names.link(l).to_owned())
-        .chain(target.system.iter().map(cmake_dep))
-        .collect();
-
-    let name = &target.name;
     let _ = writeln!(w, "add_executable({name} {})", list(sources));
     source_compile_options(w, project, dir, &target.sources);
     let _ = writeln!(w, "easypp_enable_sanitizers({name})");
-    for dir in grammar_dirs.into_iter().chain(binding_dirs) {
+    for dir in include_dirs {
         let _ = writeln!(w, "target_include_directories({name} PRIVATE \"{dir}\")");
     }
     if project.target_has_cuda_sources(target) {
@@ -1946,17 +1843,8 @@ fn program(
         );
     }
     named_qml_module(w, project, name, dir, &target.codegen.qt);
-    let qml = target
-        .codegen
-        .qt
-        .qml
-        .iter()
-        .chain(
-            target
-                .libs
-                .iter()
-                .filter_map(|lib| project.libs[lib].codegen.qt.qml.as_ref()),
-        )
+    let qml = components()
+        .filter_map(|inputs| inputs.qt.qml.as_ref())
         .filter(|qml| qml.module.is_none());
     for (index, resources) in qml.enumerate() {
         let _ = writeln!(
@@ -1985,10 +1873,7 @@ fn program(
         w,
         "target_sources({name} PRIVATE \"$<$<CONFIG:Debug>:${{EASYPP_SANITIZER_DEFAULTS}}>\")"
     );
-    link_directories(w, name, "PRIVATE", &target.system);
-    if !deps.is_empty() {
-        let _ = writeln!(w, "target_link_libraries({name} PRIVATE {})", list(deps));
-    }
+    link_dependencies(w, name, "PRIVATE", names, &target.libs, &target.system);
     if target.kind == Kind::Test {
         let _ = writeln!(
             w,

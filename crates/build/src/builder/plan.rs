@@ -16,7 +16,7 @@ use easypp_deps::{
     codegen::{self, Stage, Step as CodegenStep},
     protobuf, qt,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -186,19 +186,7 @@ pub struct BuildPlan<'a> {
 
 impl<'a> BuildPlan<'a> {
     pub fn new(project: &'a Project, opts: &'a Options) -> Self {
-        let qml_dependencies: HashSet<_> = project
-            .libs
-            .values()
-            .filter(|lib| lib.codegen.qt.qml_module().is_some())
-            .flat_map(|lib| &lib.closure)
-            .chain(
-                project
-                    .targets()
-                    .filter(|target| target.codegen.qt.qml_module().is_some())
-                    .flat_map(|target| &target.libs),
-            )
-            .map(String::as_str)
-            .collect();
+        let qml_dependencies = project.qml_dependencies();
         let libs = project
             .libs
             .values()

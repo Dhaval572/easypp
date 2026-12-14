@@ -170,6 +170,32 @@ impl Project {
         self.bins.iter().chain(&self.tests)
     }
 
+    pub fn codegen_inputs(&self) -> impl Iterator<Item = &codegen::Inputs> {
+        self.libs
+            .values()
+            .map(|lib| &lib.codegen)
+            .chain(self.targets().map(|target| &target.codegen))
+    }
+
+    pub fn system_dependencies(&self) -> impl Iterator<Item = &SysDep> {
+        self.libs
+            .values()
+            .flat_map(|lib| &lib.system)
+            .chain(self.targets().flat_map(|target| &target.system))
+    }
+
+    /// Libraries whose metatypes must be available to a named QML module.
+    pub fn qml_dependencies(&self) -> BTreeSet<&str> {
+        self.libs
+            .values()
+            .map(|lib| (&lib.codegen, &lib.closure))
+            .chain(self.targets().map(|target| (&target.codegen, &target.libs)))
+            .filter(|(inputs, _)| inputs.qt.qml_module().is_some())
+            .flat_map(|(_, libs)| libs)
+            .map(String::as_str)
+            .collect()
+    }
+
     pub fn has_cuda_sources(&self) -> bool {
         crate::cuda::contains_sources(
             self.libs
