@@ -434,7 +434,10 @@ fn installed_target(
             );
         }
     }
-    let dirs: Vec<_> = package::library_link_dirs(lib)
+    let dirs: Vec<_> = lib
+        .system
+        .iter()
+        .filter_map(package::link_dir)
         .map(|p| export::quoted(&p.to_string_lossy()))
         .collect();
     if !dirs.is_empty() {

@@ -280,11 +280,11 @@ pub(crate) fn cmake_dependencies<'a>(
     }
 }
 
-pub(crate) fn library_link_dirs(lib: &Library) -> impl Iterator<Item = &Path> {
-    lib.system.iter().filter_map(|dep| match dep {
-        SysDep::Lib { dir: Some(dir), .. } => Some(dir.as_path()),
+pub(crate) fn link_dir(dep: &SysDep) -> Option<&Path> {
+    match dep {
+        SysDep::Lib { dir, .. } => dir.as_deref(),
         _ => None,
-    })
+    }
 }
 
 pub(crate) fn native_system(

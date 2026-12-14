@@ -1540,12 +1540,10 @@ fn link_dependencies<'a>(
     libraries: impl IntoIterator<Item = &'a String>,
     deps: impl IntoIterator<Item = &'a SysDep> + Copy,
 ) {
-    let dirs: BTreeSet<String> = deps
+    let dirs: BTreeSet<_> = deps
         .into_iter()
-        .filter_map(|dep| match dep {
-            SysDep::Lib { dir: Some(dir), .. } => Some(format!("\"{}\"", project_path_body(dir))),
-            _ => None,
-        })
+        .filter_map(package::link_dir)
+        .map(|dir| format!("\"{}\"", project_path_body(dir)))
         .collect();
     if !dirs.is_empty() {
         let _ = writeln!(
