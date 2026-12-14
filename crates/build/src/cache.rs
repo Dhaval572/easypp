@@ -21,7 +21,7 @@ use easypp_deps::system::{Answers, Snapshot, System};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
@@ -34,9 +34,6 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T
     let file = easypp_core::generated::open_regular(path).ok()?;
     serde_json::from_reader(std::io::BufReader::new(file)).ok()
 }
-
-/// Bump when the tables or the saved source-scan results change.
-const SCHEMA_VERSION: &str = "11"; // Store discovery records as JSON.
 
 const SAVE_META: &str = "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)";
 
@@ -187,14 +184,13 @@ impl Cache {
 
     #[cfg(unix)]
     fn open_db(path: &Path, lock: File) -> Result<Cache, (String, File)> {
-        let fail = |e: String, lock: File| Err((e, lock));
         let db = match block_on(turso::Builder::new_local(&path.to_string_lossy()).build()) {
             Ok(db) => db,
-            Err(e) => return fail(db_err(e), lock),
+            Err(e) => return Err((db_err(e), lock)),
         };
         let conn = match db.connect() {
             Ok(c) => c,
-            Err(e) => return fail(db_err(e), lock),
+            Err(e) => return Err((db_err(e), lock)),
         };
         let mut cache = Cache {
             conn,
@@ -207,10 +203,11 @@ impl Cache {
         };
         match cache.load() {
             Ok(()) => Ok(cache),
-            Err(e) => fail(e, cache._lock),
+            Err(e) => Err((e, cache._lock)),
         }
     }
 
+    #[cfg(any(unix, test))]
     fn exec(&self, sql: &str) -> Result<(), String> {
         block_on(self.conn.execute_batch(sql)).map_err(db_err)
     }
@@ -226,7 +223,11 @@ impl Cache {
         .map_err(db_err)
     }
 
+    #[cfg(unix)]
     fn load(&mut self) -> Result<(), String> {
+        // Bump when the tables or the saved source-scan results change.
+        const SCHEMA_VERSION: &str = "11"; // Store discovery records as JSON.
+
         self.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
         if self.meta("schema")?.as_deref() != Some(SCHEMA_VERSION) {
             // Keep CUDA configuration across upgrades. The other tables from
@@ -371,7 +372,7 @@ fn remove_db_files(path: &Path) {
     for suffix in ["", "-wal", "-shm"] {
         let mut p = path.as_os_str().to_owned();
         p.push(suffix);
-        let _ = fs::remove_file(PathBuf::from(p));
+        let _ = fs::remove_file(p);
     }
 }
 
