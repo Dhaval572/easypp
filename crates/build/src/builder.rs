@@ -243,7 +243,7 @@ fn build_targets(
     if opts.shared {
         for &name in &libraries {
             if libs[name].produces_library(opts) {
-                link_shared_library(project, opts, &plan, name)?;
+                link_shared_library(&plan, name)?;
             }
         }
     } else {
@@ -269,12 +269,6 @@ fn build_targets(
         if opts.sanitizers() {
             objects.push(object_path(opts, &sanitizer_defaults_source(opts)));
         }
-        let libraries: Vec<PathBuf> = target
-            .libs
-            .iter()
-            .filter(|n| libs[n.as_str()].produces_library(opts))
-            .map(|n| library_path(opts, n))
-            .collect();
         let device_runtime = if project.target_has_cuda_sources(target) {
             let cuda = project.cuda.as_ref().expect("discovered CUDA toolkit");
             let runtime = cuda.device_runtime()?;
@@ -311,57 +305,13 @@ fn build_targets(
         if guest_exe.is_some() {
             cmd.push("-static".into());
         }
-        cmd.extend(objects.iter().map(|p| path_str(p)));
-        if opts.shared && !libraries.is_empty() {
-            cmd.push("-Wl,-rpath,$ORIGIN/../lib".into());
-        }
-        append_libraries(&mut cmd, &libraries, opts.shared);
-        if opts.cross.is_none() {
-            cmd.extend_from_slice(toolchain::link_flags());
-        }
-        cmd.extend(target.link_flags.iter().cloned());
-        if let Some(runtime) = &device_runtime {
-            cmd.push(path_str(runtime));
-        }
-        if any_cuda {
-            let dir = &project.cuda.as_ref().expect("discovered CUDA toolkit").lib;
-            cmd.extend([
-                format!("-L{}", dir.display()),
-                "-lcudart".into(),
-                "-Xlinker".into(),
-                "-rpath".into(),
-                "-Xlinker".into(),
-                path_str(dir),
-            ]);
-        }
-        if opts.sanitizers() {
-            cmd.extend(
-                sanitize_flags(project.cuda.is_some())
-                    .iter()
-                    .map(|flag| String::from(*flag)),
-            );
-        }
-        cmd.extend(["-o".into(), path_str(&exe)]);
-
-        let inputs: Vec<PathBuf> = objects
-            .into_iter()
-            .chain(libraries)
-            .chain(device_runtime)
-            .collect();
-        if !up_to_date(&exe, &cmd, &inputs) {
-            ui::status("Linking", &exe.display().to_string());
-            run_step(
-                &exe,
-                &[],
-                &cmd,
-                opts,
-                Step::Link(Some(LinkContext {
-                    project,
-                    libraries: &target.libs,
-                    headers: &target.header_libraries,
-                })),
-            )?;
-        }
+        link(
+            &plan,
+            &exe,
+            cmd,
+            objects,
+            LinkTarget::Program(target, device_runtime),
+        )?;
     }
 
     // 5. Remove what no longer belongs to the project.
@@ -389,23 +339,91 @@ fn build_targets(
     Ok(())
 }
 
-fn append_libraries(cmd: &mut Vec<String>, libraries: &[PathBuf], shared: bool) {
-    if shared && !libraries.is_empty() {
+enum LinkTarget<'a> {
+    Program(&'a Target, Option<PathBuf>),
+    Shared(&'a Library),
+}
+
+/// Append inputs in linker order and track the same files for incremental builds.
+fn link(
+    plan: &BuildPlan<'_>,
+    output: &Path,
+    mut cmd: Vec<String>,
+    mut inputs: Vec<PathBuf>,
+    target: LinkTarget<'_>,
+) -> Result<(), String> {
+    let opts = plan.opts;
+    let project = plan.project;
+    let (libraries, flags, headers) = match &target {
+        LinkTarget::Program(t, _) => (&t.libs, &t.link_flags, &t.header_libraries),
+        LinkTarget::Shared(lib) => (&lib.closure, &lib.link_flags, &lib.header_libraries),
+    };
+    cmd.extend(inputs.iter().map(|path| path_str(path)));
+    let mut paths = libraries
+        .iter()
+        .filter(|name| plan.libs[name.as_str()].produces_library(opts))
+        .map(|name| library_path(opts, name))
+        .peekable();
+    let shared = opts.shared && paths.peek().is_some();
+    if shared {
+        if matches!(target, LinkTarget::Program(..)) {
+            cmd.push("-Wl,-rpath,$ORIGIN/../lib".into());
+        }
         // Libraries can register resources at startup without exporting a used symbol.
         cmd.push("-Wl,--push-state,--no-as-needed".into());
     }
-    cmd.extend(libraries.iter().map(|path| path_str(path)));
-    if shared && !libraries.is_empty() {
+    for path in paths {
+        cmd.push(path_str(&path));
+        inputs.push(path);
+    }
+    if shared {
         cmd.push("-Wl,--pop-state".into());
     }
+    if opts.cross.is_none() {
+        cmd.extend_from_slice(toolchain::link_flags());
+    }
+    cmd.extend_from_slice(flags);
+    if let LinkTarget::Program(program, runtime) = target {
+        if let Some(runtime) = runtime {
+            cmd.push(path_str(&runtime));
+            inputs.push(runtime);
+        }
+        if program.system.contains(&SysDep::CudaRuntime) {
+            let dir = &project.cuda.as_ref().expect("discovered CUDA toolkit").lib;
+            cmd.extend([
+                format!("-L{}", dir.display()),
+                "-lcudart".into(),
+                "-Xlinker".into(),
+                "-rpath".into(),
+                "-Xlinker".into(),
+                path_str(dir),
+            ]);
+        }
+    }
+    if opts.sanitizers() {
+        cmd.extend(
+            sanitize_flags(project.cuda.is_some())
+                .iter()
+                .copied()
+                .map(String::from),
+        );
+    }
+    cmd.extend(["-o".into(), path_str(output)]);
+    if !up_to_date(output, &cmd, &inputs) {
+        ui::status("Linking", &output.display().to_string());
+        let context = LinkContext {
+            project,
+            libraries,
+            headers,
+        };
+        run_step(output, &[], &cmd, opts, Step::Link(Some(context)))?;
+    }
+    Ok(())
 }
 
-fn link_shared_library(
-    project: &Project,
-    opts: &Options,
-    plan: &BuildPlan<'_>,
-    name: &str,
-) -> Result<(), String> {
+fn link_shared_library(plan: &BuildPlan<'_>, name: &str) -> Result<(), String> {
+    let project = plan.project;
+    let opts = plan.opts;
     let lib = &project.libs[name];
     let component = &plan.libs[name];
     let sources = component.sources.iter().chain(&component.resources);
@@ -423,13 +441,6 @@ fn link_shared_library(
         .chain(standard)
         .map(|src| object_path(opts, src))
         .collect();
-    let mut dependencies = Vec::new();
-    for dep in &lib.closure {
-        if plan.libs[dep.as_str()].produces_library(opts) {
-            dependencies.push(library_path(opts, dep));
-        }
-    }
-
     let output = library_path(opts, name);
     let mut cmd = toolchain::driver(opts, lang).argv();
     cmd.push("-shared".into());
@@ -443,36 +454,7 @@ fn link_shared_library(
         output.file_name().unwrap().to_string_lossy().into_owned(),
         "-Wl,-rpath,$ORIGIN".into(),
     ]);
-    cmd.extend(objects.iter().map(|path| path_str(path)));
-    append_libraries(&mut cmd, &dependencies, true);
-    if opts.cross.is_none() {
-        cmd.extend_from_slice(toolchain::link_flags());
-    }
-    cmd.extend(lib.link_flags.iter().cloned());
-    if opts.sanitizers() {
-        cmd.extend(
-            sanitize_flags(project.cuda.is_some())
-                .iter()
-                .map(|flag| String::from(*flag)),
-        );
-    }
-    cmd.extend(["-o".into(), path_str(&output)]);
-    let inputs: Vec<_> = objects.into_iter().chain(dependencies).collect();
-    if !up_to_date(&output, &cmd, &inputs) {
-        ui::status("Linking", &output.display().to_string());
-        run_step(
-            &output,
-            &[],
-            &cmd,
-            opts,
-            Step::Link(Some(LinkContext {
-                project,
-                libraries: &lib.closure,
-                headers: &lib.header_libraries,
-            })),
-        )?;
-    }
-    Ok(())
+    link(plan, &output, cmd, objects, LinkTarget::Shared(lib))
 }
 
 fn cuda_device_object(opts: &Options, target: &Target) -> PathBuf {
