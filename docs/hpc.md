@@ -8,7 +8,8 @@ With the NVIDIA CUDA Toolkit and its supported host compiler installed, put
 `nvcc` on `PATH`. easypp compiles `.cu` files as CUDA C++20. They can be
 executables, tests, or part of a library under `src/libs/`. An executable that
 uses one of these libraries links the CUDA runtime automatically. C and C++
-files still compile with Clang and retain their Debug sanitizers.
+files still compile with Clang. CUDA projects use UndefinedBehaviorSanitizer
+for their host code in Debug builds.
 
 On the first CUDA build, easypp asks for an architecture. The suggested value
 uses the first visible NVIDIA GPU's compute capability and the targets that

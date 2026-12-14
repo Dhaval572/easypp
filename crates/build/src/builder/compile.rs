@@ -310,7 +310,13 @@ pub(super) fn compile_class_flags(
     system_cflags: &[String],
     standard_module: bool,
 ) -> Vec<String> {
-    let mut flags = source_class_flags(opts, class, &project.system_includes, system_cflags);
+    let mut flags = source_class_flags(
+        opts,
+        class,
+        &project.system_includes,
+        system_cflags,
+        project.cuda.is_some(),
+    );
     if class.lang == Lang::Cuda {
         let cuda = project.cuda.as_ref().expect("discovered CUDA toolkit");
         flags[0] = path_str(&cuda.nvcc);
@@ -352,6 +358,7 @@ pub(crate) fn source_flags(
         CompileClass::of(src, &opts.dir().join("gen")),
         system_includes,
         system_cflags,
+        false,
     )
 }
 
@@ -360,6 +367,7 @@ fn source_class_flags(
     class: CompileClass,
     system_includes: &[PathBuf],
     system_cflags: &[String],
+    uses_cuda: bool,
 ) -> Vec<String> {
     let lang = class.lang;
     // Third-party code is not the student's: the GNU dialect (it often relies on
@@ -407,7 +415,11 @@ fn source_class_flags(
             "--relocatable-device-code=true".into(),
         ]);
     } else if opts.sanitizers() {
-        cmd.extend(sanitize_flags().iter().map(|flag| String::from(*flag)));
+        cmd.extend(
+            sanitize_flags(uses_cuda)
+                .iter()
+                .map(|flag| String::from(*flag)),
+        );
     }
     cmd.extend(base_includes());
     for dir in system_includes {

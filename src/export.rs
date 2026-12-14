@@ -461,6 +461,12 @@ fn cmake(
     } else {
         ""
     };
+    let host_sanitizers = if project.cuda.is_some() {
+        "undefined"
+    } else {
+        "address,undefined"
+    };
+    let pkg_config_sanitizers = format!("$<$<CONFIG:Debug>:-fsanitize={host_sanitizers}>");
     if !cuda.is_empty()
         && let Some(code) = project
             .cuda
@@ -751,11 +757,7 @@ endif()
                 "prefix=${pcfiledir}/@EASYPP_PC_PREFIX@\nlibdir=${pcfiledir}/..\nincludedir=${pcfiledir}/@EASYPP_PC_INCLUDE@",
                 package_version,
                 compiled.then_some(link.as_str()),
-                if compiled {
-                    "$<$<CONFIG:Debug>:-fsanitize=address,undefined>"
-                } else {
-                    ""
-                },
+                if compiled { &pkg_config_sanitizers } else { "" },
             );
             files.push((Path::new("cmake").join(format!("{name}.pc.in")), pc));
         }
@@ -764,7 +766,10 @@ endif()
     }
     if has_compiled_targets {
         let _ = writeln!(w, "include({SANITIZERS})\n");
-        files.push((SANITIZERS.into(), sanitizers(!targets.is_empty())));
+        files.push((
+            SANITIZERS.into(),
+            sanitizers(!targets.is_empty(), host_sanitizers),
+        ));
     }
     if !project.tests.is_empty() {
         let _ = writeln!(w, "enable_testing()\n");
@@ -1046,12 +1051,14 @@ fn add_subdirectory(w: &mut String, parent: &Path, dir: &Path) {
     );
 }
 
-fn sanitizers(has_programs: bool) -> String {
+fn sanitizers(has_programs: bool, host_sanitizers: &str) -> String {
     let mut out = GENERATED.to_string();
-    let sanitize = "$<$<CONFIG:Debug>:-fsanitize=address,undefined;-fno-sanitize-recover=undefined;-fno-omit-frame-pointer>";
+    let sanitize = format!(
+        "$<$<CONFIG:Debug>:-fsanitize={host_sanitizers};-fno-sanitize-recover=undefined;-fno-omit-frame-pointer>"
+    );
     let _ = writeln!(
         out,
-        "# Enable AddressSanitizer and UBSan for the project's Debug targets.\n\
+        "# Enable the host sanitizers for the project's Debug targets.\n\
          function(easypp_enable_sanitizers target)\n  \
          target_compile_options(${{target}} PRIVATE \"$<$<NOT:$<COMPILE_LANGUAGE:CUDA>>:{sanitize}>\")\n  \
          target_link_options(${{target}} PRIVATE \"$<HOST_LINK:{sanitize}>\")\n\

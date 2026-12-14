@@ -47,16 +47,17 @@ const SANITIZE: [&str; 3] = [
 /// zig bundles only UBSan and TSan; its ASan hooks are stubs that link but
 /// never report, so asking for them would hide memory errors instead of
 /// failing the build.
-const ZIG_SANITIZE: [&str; 3] = [
+const UBSAN_ONLY: [&str; 3] = [
     "-fsanitize=undefined",
     "-fno-sanitize-recover=undefined",
     "-fno-omit-frame-pointer",
 ];
 
-fn sanitize_flags() -> &'static [&'static str] {
+fn sanitize_flags(uses_cuda: bool) -> &'static [&'static str] {
     // C and C++ objects can share one link, including the generated C defaults.
-    if toolchain::is_zig(Lang::C) || toolchain::is_zig(Lang::Cpp) {
-        ZIG_SANITIZE.as_slice()
+    // ASan can interfere with CUDA runtime allocations in Debug builds.
+    if uses_cuda || toolchain::is_zig(Lang::C) || toolchain::is_zig(Lang::Cpp) {
+        UBSAN_ONLY.as_slice()
     } else {
         SANITIZE.as_slice()
     }
@@ -334,7 +335,11 @@ fn build_targets(
             ]);
         }
         if opts.sanitizers() {
-            cmd.extend(sanitize_flags().iter().map(|flag| String::from(*flag)));
+            cmd.extend(
+                sanitize_flags(project.cuda.is_some())
+                    .iter()
+                    .map(|flag| String::from(*flag)),
+            );
         }
         cmd.extend(["-o".into(), path_str(&exe)]);
 
@@ -445,7 +450,11 @@ fn link_shared_library(
     }
     cmd.extend(lib.link_flags.iter().cloned());
     if opts.sanitizers() {
-        cmd.extend(sanitize_flags().iter().map(|flag| String::from(*flag)));
+        cmd.extend(
+            sanitize_flags(project.cuda.is_some())
+                .iter()
+                .map(|flag| String::from(*flag)),
+        );
     }
     cmd.extend(["-o".into(), path_str(&output)]);
     let inputs: Vec<_> = objects.into_iter().chain(dependencies).collect();

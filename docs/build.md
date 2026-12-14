@@ -376,7 +376,9 @@ To select the settings from a separate file for one build, run
   overflow stop the program with a report naming the source line. Leaks that
   GUI and system libraries (GTK, Qt, SDL, fontconfig, Mesa, ...) keep until
   exit on purpose are suppressed, so reports are about your code. Release
-  builds have no sanitizers; `--no-sanitize` turns them off in debug.
+  builds have no sanitizers. Debug builds of CUDA projects use
+  UndefinedBehaviorSanitizer for host code. Use `--no-sanitize` to turn
+  off the Debug sanitizers.
 
 ### Incremental builds and caching
 

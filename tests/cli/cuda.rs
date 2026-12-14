@@ -113,6 +113,8 @@ fn cuda_builds_a_library_and_rebuilds_when_a_header_changes() {
     assert!(first.contains("CUDA runtime"), "{first}");
     assert!(first.contains(&format!("-arch={architecture}")), "{first}");
     assert!(first.contains("Device linking demo"), "{first}");
+    assert!(first.contains("-fsanitize=undefined"), "{first}");
+    assert!(!first.contains("-fsanitize=address"), "{first}");
     assert!(
         p.ok(&["info", "--no-cache"])
             .contains(&format!("CUDA architecture: {architecture}"))
