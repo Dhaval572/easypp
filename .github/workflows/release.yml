@@ -75,6 +75,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: tcanabrava/easypp-examples
+          ref: fcfdd3c1a9d3f65f0fa63a5100e6a9c239c7ed75
           path: catalog
           persist-credentials: false
 

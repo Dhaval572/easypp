@@ -207,6 +207,18 @@ struct CatalogFile {
     executable: bool,
 }
 
+fn git_metadata_name(name: &str) -> bool {
+    // Account for NTFS stream names, short names and trailing spaces or periods,
+    // as well as characters that HFS+ ignores when comparing Git paths.
+    let name = name.split(':').next().unwrap_or(name);
+    let folded: String = name
+        .chars()
+        .filter(|c| !matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}'))
+        .collect();
+    let name = folded.trim_end_matches([' ', '.']);
+    name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1")
+}
+
 fn collect(
     root: &Path,
     relative: &Path,
@@ -221,7 +233,11 @@ fn collect(
         let kind = entry
             .file_type()
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let relative = relative.join(entry.file_name());
+        let name = entry.file_name();
+        if git_metadata_name(&name.to_string_lossy()) {
+            return Err(format!("reserved Git metadata path {}", path.display()));
+        }
+        let relative = relative.join(&name);
         if kind.is_dir() {
             collect(root, &relative, files)?;
             continue;
@@ -229,11 +245,16 @@ fn collect(
         if !kind.is_file() {
             return Err(format!("unsupported template entry {}", path.display()));
         }
-        let name = entry.file_name();
         let rendered = name.to_str().and_then(|name| name.strip_suffix(".tera"));
         let target = match rendered {
             Some("") | Some(".") | Some("..") => {
                 return Err(format!("invalid template filename {}", path.display()));
+            }
+            Some(name) if git_metadata_name(name) => {
+                return Err(format!(
+                    "reserved Git metadata output from {}",
+                    path.display()
+                ));
             }
             Some(name) => relative.with_file_name(name),
             None => relative.clone(),
@@ -285,6 +306,32 @@ mod tests {
         assert!(crate::cli::Cli::try_parse_from(["easypp", "--search", "--new"]).is_err());
         assert!(project_id("desktop/../hello").is_err());
         assert!(project_id("desktop/qt/hello/extra").is_err());
+    }
+
+    #[test]
+    fn catalog_rejects_git_metadata_before_creating_the_destination() {
+        let workspace = tempfile::tempdir().unwrap();
+        let catalog = workspace.path().join("catalog");
+        let project = catalog.join(DEFAULT_PROJECT);
+        fs::create_dir_all(project.join("src")).unwrap();
+        let destination = workspace.path().join("greeting");
+        let parts = project_id(DEFAULT_PROJECT).unwrap();
+
+        assert!(git_metadata_name(".git:metadata"));
+        for name in [
+            ".git.tera",
+            ".GIT.tera",
+            "git~1.tera",
+            ".git .tera",
+            ".gi\u{200d}t.tera",
+        ] {
+            let file = project.join("src").join(name);
+            fs::write(&file, "reserved metadata marker").unwrap();
+            let error = create_from(&catalog, &parts, &destination).unwrap_err();
+            assert!(error.contains("reserved Git metadata"), "{error}");
+            assert!(!destination.exists());
+            fs::remove_file(file).unwrap();
+        }
     }
 
     #[test]

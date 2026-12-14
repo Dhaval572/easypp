@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   beginner:
     runs-on: ubuntu-latest
@@ -15,6 +18,8 @@ jobs:
         run: pacman -Syu --noconfirm --needed git rust gcc clang compiler-rt
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Build, diagnose, and test a first assignment
         run: cargo test --locked --test cli beginner_assignment_walkthrough
@@ -34,6 +39,7 @@ jobs:
         with:
           repository: tcanabrava/easypp-examples
           path: catalog
+          persist-credentials: false
 
       - name: Run and test the Conan example with a fresh package cache
         run: CONAN_HOME="$RUNNER_TEMP/easypp-conan" bash .github/scripts/installed-smoke.sh conan
@@ -59,11 +65,14 @@ jobs:
           echo /opt/cuda/bin >> "$GITHUB_PATH"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/checkout@v4
         with:
           repository: tcanabrava/easypp-examples
           path: catalog
+          persist-credentials: false
 
       - name: Formatting
         run: cargo fmt --all --check
@@ -83,6 +92,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: msys2/setup-msys2@v2
         if: runner.os == 'Windows'
         with:
