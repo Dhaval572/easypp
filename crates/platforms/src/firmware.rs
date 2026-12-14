@@ -1,4 +1,7 @@
 //! Board-specific builds for bare-metal firmware.
+mod board;
+
+pub use board::{Board, Origin, Output, Run};
 use easypp_build::builder;
 use easypp_core::{
     cross, depfile, generated,
@@ -10,15 +13,35 @@ use easypp_core::{
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
-pub const BOARD: &str = "mps2-an385";
 pub const SOURCE_DIR: &str = "src/firmware";
-const CPU: [&str; 2] = ["-mcpu=cortex-m3", "-mthumb"];
+
+/// Resolve a board from `root`/src/firmware/<name>/board.toml or the built-in catalog.
+pub fn board(root: &Path, name: &str) -> Result<Board, String> {
+    board::resolve(name, &root.join(SOURCE_DIR).join(name))
+}
+
+/// The project's board folder, where startup/ and link.ld overrides live.
+pub fn board_dir(root: &Path, board: &Board) -> PathBuf {
+    root.join(SOURCE_DIR).join(&board.name)
+}
+
+fn image_path(board: &Board, opts: &Options) -> PathBuf {
+    Path::new(BUILD_DIR)
+        .join("firmware")
+        .join(&board.name)
+        .join(opts.profile())
+        .join("firmware.elf")
+}
+
+pub fn built_in_boards() -> impl Iterator<Item = &'static str> {
+    board::built_in()
+}
 
 pub fn build(opts: &Options) -> Result<(), String> {
-    for board in boards(opts)? {
-        build_board(&board, opts)?;
+    for name in boards(opts)? {
+        build_board(&board(Path::new(""), &name)?, opts)?;
     }
     Ok(())
 }
@@ -28,25 +51,50 @@ pub fn run(opts: &mut Options) -> Result<ExitCode, String> {
     let [board] = boards.as_slice() else {
         return Err("select a firmware image with easypp run --board BOARD".into());
     };
-    let image = build_board(board, opts)?;
+    let board = self::board(Path::new(""), board)?;
+    let Some(method) = &board.run else {
+        return Err(format!(
+            "board '{}' has no run method; add run = {{ qemu = [...] }} or run = {{ command = [...] }} to {}",
+            board.name,
+            Path::new(SOURCE_DIR)
+                .join(&board.name)
+                .join(board::PROJECT_FILE)
+                .display()
+        ));
+    };
+    let mut command = match method {
+        Run::Qemu(args) => {
+            let mut command = cross::system_command(&args[0]);
+            command
+                .args(&args[1..])
+                .args([
+                    "-display",
+                    "none",
+                    "-serial",
+                    "stdio",
+                    "-monitor",
+                    "none",
+                    "-no-reboot",
+                    "-kernel",
+                ])
+                .arg(image_path(&board, opts));
+            command
+        }
+        Run::Command(args) => {
+            let mut command = Command::new(&args[0]);
+            for arg in &args[1..] {
+                command.arg(board.expand(arg, &image_path(&board, opts))?);
+            }
+            command
+        }
+    };
+    let program = command.get_program().to_string_lossy().into_owned();
+    let image = build_board(&board, opts)?;
     opts.release_project();
     ui::status("Running", &image.display().to_string());
-    let status = cross::system_command("qemu-system-arm")
-        .args([
-            "-machine",
-            board,
-            "-display",
-            "none",
-            "-serial",
-            "stdio",
-            "-monitor",
-            "none",
-            "-no-reboot",
-            "-kernel",
-        ])
-        .arg(image)
+    let status = command
         .status()
-        .map_err(|e| format!("cannot run qemu-system-arm: {e}"))?;
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
     Ok(if status.success() {
         ExitCode::SUCCESS
     } else {
@@ -66,23 +114,17 @@ fn boards(opts: &Options) -> Result<Vec<String>, String> {
         .collect();
     if boards.is_empty() {
         return Err(format!(
-            "add a board directory such as {SOURCE_DIR}/{BOARD}"
+            "add a board directory such as {SOURCE_DIR}/{}",
+            board::built_in().next().unwrap_or("my-board")
         ));
     }
     Ok(boards)
 }
 
-fn build_board(board: &str, opts: &Options) -> Result<PathBuf, String> {
-    if board != BOARD {
-        return Err(format!(
-            "unknown firmware board '{board}'; supported board: {BOARD}"
-        ));
-    }
-    let source = Path::new(SOURCE_DIR).join(board);
-    let output = Path::new(BUILD_DIR)
-        .join("firmware")
-        .join(board)
-        .join(opts.profile());
+fn build_board(board: &Board, opts: &Options) -> Result<PathBuf, String> {
+    let source = Path::new(SOURCE_DIR).join(&board.name);
+    let image = image_path(board, opts);
+    let output = image.parent().unwrap().to_path_buf();
     let mut sources = Vec::new();
     collect_sources(&source, &mut sources)?;
     let startup = source.join("startup");
@@ -98,16 +140,30 @@ fn build_board(board: &str, opts: &Options) -> Result<PathBuf, String> {
     generated::ensure_directory(&output)
         .map_err(|e| format!("cannot create {}: {e}", output.display()))?;
     if !startup.exists() {
+        let contents = board.startup.ok_or_else(|| {
+            format!(
+                "board '{}' has no default startup code; add a reset handler and vector table in {}",
+                board.name,
+                startup.display()
+            )
+        })?;
         let default = output.join("startup.c");
-        write_if_changed(&default, include_str!("firmware/mps2-an385-startup.c"))?;
+        write_if_changed(&default, contents)?;
         sources.push(default);
     }
     let linker = startup.join("link.ld");
     let linker = if linker.is_file() {
         linker
     } else {
+        let contents = board.linker_script.ok_or_else(|| {
+            format!(
+                "board '{}' has no default linker script; add {}",
+                board.name,
+                linker.display()
+            )
+        })?;
         let generated = output.join("link.ld");
-        write_if_changed(&generated, include_str!("firmware/mps2-an385.ld"))?;
+        write_if_changed(&generated, contents)?;
         generated
     };
 
@@ -122,7 +178,7 @@ fn build_board(board: &str, opts: &Options) -> Result<PathBuf, String> {
         let mut name = relative.as_os_str().to_owned();
         name.push(".o");
         let object = output.join("obj").join(name);
-        let dependencies = compile(src, &object, &source, opts)?;
+        let dependencies = compile(board, src, &object, &source, opts)?;
         objects.push(object);
         for header in dependencies {
             let header = header.strip_prefix(&root).unwrap_or(&header);
@@ -139,25 +195,41 @@ fn build_board(board: &str, opts: &Options) -> Result<PathBuf, String> {
         index += 1;
     }
 
-    let image = output.join("firmware.elf");
-    let mut cmd: Vec<String> = ["arm-none-eabi-gcc", "-nostdlib", "-Wl,--gc-sections"]
-        .into_iter()
-        .chain(CPU)
-        .map(str::to_owned)
-        .collect();
+    let mut cmd = vec![
+        board.tool("gcc"),
+        "-nostdlib".into(),
+        "-Wl,--gc-sections".into(),
+    ];
+    cmd.extend(board.cflags.iter().cloned());
     cmd.extend(["-T".into(), path_string(&linker)]);
     cmd.extend(objects.iter().map(|path| path_string(path)));
+    cmd.extend(board.ldflags.iter().cloned());
     cmd.extend(["-lgcc".into(), "-o".into(), path_string(&image)]);
     objects.push(linker);
     if !builder::up_to_date(&image, &cmd, &objects) {
         ui::status("Linking", &image.display().to_string());
         builder::run_step(&image, &[], &cmd, opts, builder::Step::Link(None))?;
     }
+    for format in &board.outputs {
+        let converted = image.with_extension(format.extension());
+        let cmd = vec![
+            board.tool("objcopy"),
+            "-O".into(),
+            format.objcopy_format().into(),
+            path_string(&image),
+            path_string(&converted),
+        ];
+        if !builder::up_to_date(&converted, &cmd, std::slice::from_ref(&image)) {
+            ui::status("Converting", &converted.display().to_string());
+            builder::run_step(&converted, &[], &cmd, opts, builder::Step::Link(None))?;
+        }
+    }
     ui::status("Built", &image.display().to_string());
     Ok(image)
 }
 
 fn compile(
+    board: &Board,
     source: &Path,
     object: &Path,
     board_source: &Path,
@@ -165,15 +237,8 @@ fn compile(
 ) -> Result<Vec<PathBuf>, String> {
     let depfile = object.with_extension("d");
     let cpp = Lang::of(source) == Some(Lang::Cpp);
-    let mut cmd = vec![
-        if cpp {
-            "arm-none-eabi-g++"
-        } else {
-            "arm-none-eabi-gcc"
-        }
-        .to_owned(),
-    ];
-    cmd.extend(CPU.map(str::to_owned));
+    let mut cmd = vec![board.tool(if cpp { "g++" } else { "gcc" })];
+    cmd.extend(board.cflags.iter().cloned());
     if cpp {
         cmd.extend(["-std=c++23", "-fno-exceptions", "-fno-rtti"].map(str::to_owned));
     }

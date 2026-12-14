@@ -659,9 +659,7 @@ fn discover(
             .map(|t| (t.name.as_str(), &t.codegen)),
     );
     if opts.cross.is_some() && components.clone().any(|(_, inputs)| inputs.uses_qt()) {
-        return Err(
-            "Qt and KDE code generation are not available for the ARM64 QEMU target.".into(),
-        );
+        return Err("Qt and KDE code generation are not available for cross targets.".into());
     }
     let uses_qt = libs
         .values()
@@ -730,7 +728,7 @@ fn discover(
             return Err("CUDA projects currently require --linkage static.".into());
         }
         if opts.cross.is_some() {
-            return Err("CUDA builds are not available for the ARM64 QEMU target.".into());
+            return Err("CUDA builds are not available for cross targets.".into());
         }
         crate::cuda::Toolkit::discover()
     })

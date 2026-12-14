@@ -89,9 +89,7 @@ impl Modules {
             }
         }
         if opts.cross.is_some() && !graph.units.is_empty() {
-            return Err(
-                "C++ modules and header units are not available for the ARM64 QEMU target.".into(),
-            );
+            return Err("C++ modules and header units are not available for cross targets.".into());
         }
         if !graph.units.is_empty() && !toolchain::clang_cpp() {
             return Err(

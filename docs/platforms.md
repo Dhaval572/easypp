@@ -4,10 +4,13 @@
 
 ## Bare-metal firmware
 
-Put each firmware image in `src/firmware/<board>/`. easypp currently supports
-QEMU's Cortex-M3 `mps2-an385` board with the Arm bare-metal GCC toolchain
-(`arm-none-eabi-gcc` and `arm-none-eabi-g++`). Firmware targets are
-freestanding and use the compiler runtime with C++ exceptions and RTTI disabled.
+Put each firmware image in `src/firmware/<board>/`. The folder name selects
+the board: either a built-in board, or one the project defines in
+`src/firmware/<board>/board.toml` (see [Custom boards](#custom-boards)).
+The built-in board is QEMU's Cortex-M3 `mps2-an385`, which uses the Arm
+bare-metal GCC toolchain (`arm-none-eabi-gcc` and `arm-none-eabi-g++`).
+Firmware targets are freestanding and use the compiler runtime with C++
+exceptions and RTTI disabled.
 
 ```sh
 easypp build --board mps2-an385
@@ -30,6 +33,43 @@ vector table in `.isr_vector` or `.vectors`. If you also need a different
 memory layout, put `link.ld` in the same folder. Custom startup is responsible
 for initializing any RAM and C++ constructors its application uses.
 
+### Custom boards
+
+A board definition is a small TOML file. Built-in boards live in
+[`boards.toml`](../crates/platforms/src/firmware/boards.toml). A project adds
+its own in `src/firmware/<board>/board.toml`, with no change to easypp:
+
+```toml
+# src/firmware/my-stm32/board.toml
+description = "STM32F407 discovery board"
+triple  = "arm-none-eabi"            # runs arm-none-eabi-gcc, -g++, -objcopy
+cflags  = ["-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"]
+ldflags = []                         # extra link flags, after the objects
+outputs = ["bin", "hex"]             # also write firmware.bin and firmware.hex
+run = { command = ["probe-rs", "run", "--chip", "STM32F407VG", "{elf}"] }
+```
+
+A board written from scratch supplies its reset handler and vector table in
+`startup/` and its memory layout in `startup/link.ld`. To start from a
+built-in board instead, set `extends`. Keys in the file replace the base
+board's keys; lists replace the whole list rather than adding to it:
+
+```toml
+# src/firmware/lab3/board.toml: mps2-an385 with a firmware.bin for grading
+extends = "mps2-an385"
+outputs = ["bin"]
+```
+
+`run` takes one of two forms. `run = { qemu = ["qemu-system-arm", "-machine",
+"NAME"] }` boots the image in QEMU with the serial console on standard
+output. `run = { command = [...] }` runs any program, such as a flasher or
+debug probe; `{elf}`, `{bin}` and `{hex}` expand to the built images. Without
+`run`, the board is build-only.
+
+`easypp doctor --board NAME` prints the resolved definition, including
+inherited keys and which linker script and startup code apply, and checks
+for the board's toolchain and runner.
+
 See [the firmware ticker example](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/arm/firmware-ticker/README.md) for
 direct UART register access and a timer interrupt.
 
@@ -48,7 +88,10 @@ the kernel build system. The output is
 `build/kernel-module/<kernel-release>/<name>.ko`. User-space programs in the
 same project still follow the usual layout.
 
-To build for ARM64, pass the configured target kernel's build directory:
+To cross-build modules, pass `--target` and the configured target kernel's
+build directory. The `aarch64`, `arm`, `riscv64` and `x86_64` architectures
+are supported; their Kbuild `ARCH`, kernel image and QEMU board are listed in
+[`targets.toml`](../crates/core/src/targets.toml). The examples use ARM64:
 
 ```sh
 easypp build --target aarch64-linux-gnu --kernel-build /path/to/kernel-build
@@ -64,8 +107,8 @@ and unloading, initramfs support, and the PL011 serial console for QEMU's
 `virt` machine. Any kernel drivers the modules need during the test must be
 built into the image or supplied by another project module.
 
-`kernel-test` uses `qemu-system-aarch64`, `cpio`, and an ARM64 GCC sysroot
-with static libc to make a small guest initramfs. It loads the project's
+`kernel-test` uses the architecture's `qemu-system-*` emulator, `cpio`, and
+the target's GCC (`<triple>-gcc`) and sysroot with static libc to make a small guest initramfs. It loads the project's
 modules, unloads them in reverse order, and shuts the guest down. Use
 `--timeout SECONDS` to override the default 120-second boot and test limit.
 The command prints the location of the guest console log.
@@ -74,10 +117,18 @@ it in the guest after loading the modules. Its exit status contributes to the
 test result. See the [kernel dice example](https://github.com/tcanabrava/easypp-examples/tree/main/systems/linux/kernel-dice/README.md)
 for a project with a kernel module, a C++ library, and a client.
 
-## ARM64 Linux in QEMU
+## Cross-compiling for Linux in QEMU
 
-Install Clang, an ARM64 Linux GCC toolchain and sysroot, and QEMU user-mode
-tools. On Arch Linux the additional packages are `aarch64-linux-gnu-gcc`
+`--target TRIPLE` builds for another Linux architecture with Clang and runs
+programs and tests through QEMU user mode. Any GNU Linux triple works, such
+as `aarch64-linux-gnu`, `arm-linux-gnueabihf`, `riscv64-linux-gnu`, or
+`powerpc64le-linux-gnu`. The default sysroot is `/usr/<triple>`, and the
+emulator is `qemu-<arch>` (for example `qemu-riscv64`). Architectures whose
+QEMU name differs from the triple, such as `i686` or `powerpc64le`, are
+mapped in [`targets.toml`](../crates/core/src/targets.toml).
+
+The examples below use ARM64. Install Clang, an ARM64 Linux GCC toolchain
+and sysroot, and QEMU user-mode tools. On Arch Linux the additional packages are `aarch64-linux-gnu-gcc`
 and `qemu-user`. Try the standard-library-only [C++ example](https://github.com/tcanabrava/easypp-examples/tree/main/systems/qemu/qemu-cpp):
 
 ```sh
@@ -89,14 +140,14 @@ easypp run --target aarch64-linux-gnu
 easypp test --target aarch64-linux-gnu
 ```
 
-The default sysroot is `/usr/aarch64-linux-gnu`. Pass `--sysroot DIR` to
-use another compatible ARM64 Linux SDK and runtime root. easypp uses that
+Pass `--sysroot DIR` to use another compatible Linux SDK and runtime root
+for the target. easypp uses that
 root for target `pkg-config` metadata and passes it to QEMU as the guest
-loader prefix. Native and ARM64 outputs and discovery databases are separate.
+loader prefix. Native and target outputs and discovery databases are separate.
 `easypp clean --target aarch64-linux-gnu` removes the selected target's
 outputs. Debug cross builds use debug information with sanitizers disabled.
 
-To package ARM64 programs and libraries, set `DESTDIR` to an absolute
+To package cross-built programs and libraries, set `DESTDIR` to an absolute
 staging directory. This is required for `easypp install --target`.
 
 ```sh
@@ -111,7 +162,7 @@ staged executable on the build host with the default sysroot, run
 `qemu-aarch64 -L /usr/aarch64-linux-gnu package-root/usr/bin/checksum`.
 See the [package staging guide](build.md#package-staging).
 
-This profile covers hosted ARM64 Linux C and C++ programs, project libraries,
+This profile covers hosted Linux C and C++ programs, project libraries,
 and SDK packages. Conan, CUDA, C++ modules, Qt/KDE
 code generation, remote debugging, and cross-target CMake export remain
 outside this profile.

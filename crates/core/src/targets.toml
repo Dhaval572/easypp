@@ -1,0 +1,44 @@
+# Linux cross targets selected with `easypp --target TRIPLE`.
+#
+# Entries are keyed by the architecture part of the GNU triple. `aliases`
+# lists other spellings of that part. Architectures not listed here still
+# build; they run under `qemu-<arch>` and have no kernel-module support.
+#
+# qemu    QEMU user-mode emulator suffix (`qemu-<name>`) for run and test.
+# kernel  How to build modules for, and boot, this architecture's kernel:
+#   arch     Kbuild ARCH= value
+#   config   auto.conf line that confirms the kernel tree's architecture
+#   image    bootable image relative to the kernel build tree
+#   qemu     QEMU system emulator
+#   machine  board arguments for the emulator
+#   console  serial console device given to the guest kernel
+
+[arch.aarch64]
+qemu = "aarch64"
+kernel = { arch = "arm64", config = "CONFIG_ARM64=y", image = "arch/arm64/boot/Image", qemu = "qemu-system-aarch64", machine = ["-machine", "virt", "-cpu", "max"], console = "ttyAMA0" }
+
+[arch.arm]
+aliases = ["armv5te", "armv6", "armv7", "armv7a", "armv7l", "armv7hl"]
+qemu = "arm"
+kernel = { arch = "arm", config = "CONFIG_ARM=y", image = "arch/arm/boot/zImage", qemu = "qemu-system-arm", machine = ["-machine", "virt", "-cpu", "cortex-a15"], console = "ttyAMA0" }
+
+[arch.riscv64]
+qemu = "riscv64"
+kernel = { arch = "riscv", config = "CONFIG_RISCV=y", image = "arch/riscv/boot/Image", qemu = "qemu-system-riscv64", machine = ["-machine", "virt"], console = "ttyS0" }
+
+[arch.x86_64]
+qemu = "x86_64"
+kernel = { arch = "x86_64", config = "CONFIG_X86_64=y", image = "arch/x86/boot/bzImage", qemu = "qemu-system-x86_64", machine = ["-machine", "q35", "-cpu", "max"], console = "ttyS0" }
+
+[arch.i686]
+aliases = ["i386", "i486", "i586"]
+qemu = "i386"
+
+[arch.powerpc]
+qemu = "ppc"
+
+[arch.powerpc64]
+qemu = "ppc64"
+
+[arch.powerpc64le]
+qemu = "ppc64le"

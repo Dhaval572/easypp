@@ -4,9 +4,7 @@ use easypp_build::{
     cuda,
     project::{Kind, Project, Target},
 };
-use easypp_core::{
-    cross, generated, layout, options::Options, process, source::Lang, toolchain, ui,
-};
+use easypp_core::{generated, layout, options::Options, process, source::Lang, toolchain, ui};
 use easypp_deps::{
     dependency, kde,
     system::{self, SysDep},
@@ -259,7 +257,7 @@ fn snapshot(
         "profile": opts.profile(),
         "linkage": if opts.shared { "shared" } else { "static" },
         "sanitizers": opts.sanitizers(),
-        "target": opts.cross.as_ref().map_or_else(|| format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS), |_| cross::TRIPLE.to_owned()),
+        "target": opts.cross.as_ref().map_or_else(|| format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS), |target| target.triple.clone()),
         "sysroot": opts.cross.as_ref().map(|target| target.sysroot.to_string_lossy()),
         "compilers": {
             "c": compiler(toolchain::driver(opts, Lang::C).command()),

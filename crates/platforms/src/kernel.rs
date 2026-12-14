@@ -244,23 +244,44 @@ fn check_make_path(path: &Path) -> Result<(), String> {
     ))
 }
 
-fn target_kernel(opts: &Options) -> Result<&Path, String> {
-    opts.kernel_build.as_deref().ok_or_else(|| {
-        "ARM64 kernel modules need --target aarch64-linux-gnu and --kernel-build DIR".into()
-    })
+fn target_kernel(
+    opts: &Options,
+) -> Result<(&Path, &cross::Target, &'static cross::Kernel), String> {
+    let target = opts
+        .cross
+        .as_ref()
+        .ok_or("cross-target kernel modules need --target TRIPLE and --kernel-build DIR")?;
+    let kernel = opts.kernel_build.as_deref().ok_or_else(|| {
+        format!(
+            "{} kernel modules need --target {} and --kernel-build DIR",
+            target.triple, target.triple
+        )
+    })?;
+    let arch = target.kernel().ok_or_else(|| {
+        format!(
+            "kernel modules are not supported for {}; supported architectures: {}",
+            target.triple,
+            cross::Target::kernel_arches().join(", ")
+        )
+    })?;
+    Ok((kernel, target, arch))
 }
 
 fn toolchain(opts: &Options) -> Result<(PathBuf, String, Vec<String>), String> {
     if opts.cross.is_some() {
-        let kernel = target_kernel(opts)?;
+        let (kernel, target, arch) = target_kernel(opts)?;
         let config = fs::read_to_string(kernel.join("include/config/auto.conf")).map_err(|e| {
             format!(
                 "cannot read the generated kernel configuration in {}: {e}",
                 kernel.display()
             )
         })?;
-        if !config.lines().any(|line| line == "CONFIG_ARM64=y") {
-            return Err(format!("{} is not configured for ARM64", kernel.display()));
+        if !config.lines().any(|line| line == arch.config.as_str()) {
+            return Err(format!(
+                "{} is not configured for {}",
+                kernel.display(),
+                target.triple
+            ));
         }
         let release =
             fs::read_to_string(kernel.join("include/config/kernel.release")).map_err(|e| {
@@ -274,14 +295,14 @@ fn toolchain(opts: &Options) -> Result<(PathBuf, String, Vec<String>), String> {
             return Err("invalid target kernel release".into());
         }
         let compiler = if config.lines().any(|line| line == "CONFIG_CC_IS_CLANG=y") {
-            "LLVM=1"
+            "LLVM=1".into()
         } else {
-            "CROSS_COMPILE=aarch64-linux-gnu-"
+            format!("CROSS_COMPILE={}-", target.triple)
         };
         return Ok((
             kernel.to_path_buf(),
             release.into(),
-            vec!["ARCH=arm64".into(), compiler.into()],
+            vec![format!("ARCH={}", arch.arch), compiler],
         ));
     }
 
@@ -310,12 +331,9 @@ pub fn test(
     timeout: Duration,
     program: Option<&str>,
 ) -> Result<(), String> {
-    let kernel = target_kernel(opts)?;
-    opts.cross
-        .as_ref()
-        .ok_or("kernel-test needs --target")?
-        .check_sysroot()?;
-    let image = kernel.join("arch/arm64/boot/Image");
+    let (kernel, target, arch) = target_kernel(opts)?;
+    target.check_sysroot()?;
+    let image = kernel.join(&arch.image);
     if !image.is_file() {
         return Err(format!(
             "kernel image missing at {}; build the target kernel's Image first",
@@ -342,7 +360,7 @@ pub fn test(
         None
     };
     let archive = make_initramfs(output, &modules, opts, client.as_deref())?;
-    boot(&image, &archive, output, timeout)
+    boot(arch, &image, &archive, output, timeout)
 }
 
 fn make_initramfs(
@@ -360,22 +378,19 @@ fn make_initramfs(
     generated::create_directory(&guest.join("modules")).map_err(prepare)?;
     let source = output.join("guest-init.c");
     generated::write_if_changed(&source, include_str!("kernel_guest.c")).map_err(prepare)?;
-    let sysroot = &opts
-        .cross
-        .as_ref()
-        .ok_or("kernel-test needs --target")?
-        .sysroot;
+    let target = opts.cross.as_ref().ok_or("kernel-test needs --target")?;
+    let gcc = format!("{}-gcc", target.triple);
     let mut arg = std::ffi::OsString::from("--sysroot=");
-    arg.push(sysroot);
+    arg.push(&target.sysroot);
     let status = opts
-        .build_command("aarch64-linux-gnu-gcc")
+        .build_command(&gcc)
         .args(["-static", "-O2", "-Wall", "-Wextra", "-Werror"])
         .arg(arg)
         .arg(source)
         .arg("-o")
         .arg(guest.join("init"))
         .status()
-        .map_err(|e| format!("cannot run aarch64-linux-gnu-gcc for the guest init: {e}"))?;
+        .map_err(|e| format!("cannot run {gcc} for the guest init: {e}"))?;
     if !status.success() {
         return Err(format!("guest init compilation failed ({status})"));
     }
@@ -411,7 +426,13 @@ fn make_initramfs(
     Ok(archive)
 }
 
-fn boot(image: &Path, archive: &Path, output: &Path, timeout: Duration) -> Result<(), String> {
+fn boot(
+    arch: &cross::Kernel,
+    image: &Path,
+    archive: &Path,
+    output: &Path,
+    timeout: Duration,
+) -> Result<(), String> {
     let log = output.join("qemu.log");
     let log_error = |e| format!("cannot open {}: {e}", log.display());
     let console = generated::create_output(&log).map_err(log_error)?;
@@ -419,12 +440,9 @@ fn boot(image: &Path, archive: &Path, output: &Path, timeout: Duration) -> Resul
         "Booting",
         &format!("{} in QEMU (log: {})", image.display(), log.display()),
     );
-    let mut qemu = cross::system_command("qemu-system-aarch64")
+    let mut qemu = cross::system_command(&arch.qemu)
+        .args(&arch.machine)
         .args([
-            "-machine",
-            "virt",
-            "-cpu",
-            "max",
             "-m",
             "512M",
             "-display",
@@ -439,12 +457,13 @@ fn boot(image: &Path, archive: &Path, output: &Path, timeout: Duration) -> Resul
         .arg(image)
         .arg("-initrd")
         .arg(archive)
-        .args(["-append", "console=ttyAMA0 rdinit=/init panic=1"])
+        .arg("-append")
+        .arg(format!("console={} rdinit=/init panic=1", arch.console))
         .stdin(Stdio::null())
         .stdout(console.try_clone().map_err(log_error)?)
         .stderr(console)
         .spawn()
-        .map_err(|e| format!("cannot start qemu-system-aarch64: {e}"))?;
+        .map_err(|e| format!("cannot start {}: {e}", arch.qemu))?;
     let start = Instant::now();
     let status = loop {
         match qemu.try_wait() {

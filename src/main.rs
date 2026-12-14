@@ -124,7 +124,7 @@ fn run_action(
     #[cfg(target_os = "linux")]
     if let Actions::Uninstall { prefix } = &action {
         if build.target.is_some() {
-            return Err("use your packaging tool to remove staged ARM64 files".into());
+            return Err("use your packaging tool to remove staged cross-target files".into());
         }
         let destination = install::Destination::resolve(prefix.as_deref())?;
         let current = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -183,14 +183,19 @@ fn run_action(
         );
         return Ok(ExitCode::SUCCESS);
     }
-    if opts.board.is_some() && !matches!(action, Actions::Build { .. } | Actions::Run(_)) {
-        return Err("--board selects firmware for easypp build or easypp run".into());
+    if opts.board.is_some()
+        && !matches!(
+            action,
+            Actions::Build { .. } | Actions::Run(_) | Actions::Doctor { .. }
+        )
+    {
+        return Err("--board selects firmware for easypp build, run, or doctor".into());
     }
     #[cfg(target_os = "linux")]
     let destination = if let Actions::Install { prefix, .. } = &action {
         let destination = install::Destination::resolve(prefix.as_deref())?;
         if opts.cross.is_some() && !matches!(destination, install::Destination::Staged { .. }) {
-            return Err("set DESTDIR to an absolute staging directory to install ARM64 programs and libraries".into());
+            return Err("set DESTDIR to an absolute staging directory to install cross-target programs and libraries".into());
         }
         Some(destination)
     } else {
@@ -216,7 +221,11 @@ fn run_action(
     let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
     easypp_deps::system::validate_header_providers()?;
     if let Actions::Doctor { explain } = action {
-        return Ok(if doctor::run(&invoked_from, &opts, explain)? {
+        let ok = match &opts.board {
+            Some(board) => doctor::board(&invoked_from, board)?,
+            None => doctor::run(&invoked_from, &opts, explain)?,
+        };
+        return Ok(if ok {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -339,7 +348,7 @@ fn run_action(
         match action {
             Actions::Debug(_) => return Err("Cross-target debugging needs QEMU's remote debugger. Use easypp run or test with this target.".into()),
             Actions::ExportCmake { .. } => return Err("CMake export for cross targets requires a target toolchain file. Build this target with easypp.".into()),
-            Actions::CudaArch { .. } | Actions::Deps { .. } => return Err("This command is unavailable for the ARM64 Linux target.".into()),
+            Actions::CudaArch { .. } | Actions::Deps { .. } => return Err("This command is unavailable for cross targets.".into()),
             _ => {}
         }
     }
@@ -879,7 +888,7 @@ fn print_info(project: &Project, opts: &Options) {
     if let Some(target) = &opts.cross {
         println!(
             "target: {} (sysroot {})\n",
-            cross::TRIPLE,
+            target.triple,
             target.sysroot.display()
         );
     }

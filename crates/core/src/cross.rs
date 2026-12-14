@@ -1,47 +1,131 @@
-//! The ARM64 Linux toolchain and its QEMU user-mode runner.
+//! Linux cross toolchains driven by clang `--target`, run under QEMU user mode.
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
-pub const TRIPLE: &str = "aarch64-linux-gnu";
-pub const DEFAULT_SYSROOT: &str = "/usr/aarch64-linux-gnu";
-const LIB_DIRS: &[&str] = &[
-    "lib/aarch64-linux-gnu",
-    "usr/lib/aarch64-linux-gnu",
-    "lib64",
-    "usr/lib64",
-    "lib",
-    "usr/lib",
-];
+/// How to build modules for, and boot, a target architecture's Linux kernel.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kernel {
+    /// Kbuild `ARCH=` value.
+    pub arch: String,
+    /// `include/config/auto.conf` line that confirms the kernel tree's architecture.
+    pub config: String,
+    /// Bootable image relative to the kernel build tree.
+    pub image: String,
+    /// QEMU system emulator and its board arguments.
+    pub qemu: String,
+    #[serde(default)]
+    pub machine: Vec<String>,
+    pub console: String,
+}
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arch {
+    #[serde(default)]
+    aliases: Vec<String>,
+    qemu: Option<String>,
+    kernel: Option<Kernel>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    arch: BTreeMap<String, Arch>,
+}
+
+static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+    toml::from_str(include_str!("targets.toml")).expect("valid built-in target catalog")
+});
+
+fn arch_entry(arch: &str) -> Option<&'static Arch> {
+    CATALOG.arch.get(arch).or_else(|| {
+        CATALOG
+            .arch
+            .values()
+            .find(|entry| entry.aliases.iter().any(|alias| alias == arch))
+    })
+}
+
+/// A Linux target named by its GNU triple, such as `aarch64-linux-gnu`,
+/// `arm-linux-gnueabihf`, or `riscv64-linux-gnu`.
 #[derive(Debug)]
 pub struct Target {
+    pub triple: String,
     pub sysroot: PathBuf,
 }
 
+fn validate_triple(triple: &str) -> Result<(), String> {
+    let valid_chars = triple
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    let mut parts = triple.split('-');
+    let arch = parts.next().unwrap_or_default();
+    if !valid_chars || arch.is_empty() || !parts.any(|part| part == "linux") {
+        return Err(format!(
+            "unsupported target {triple:?}. Use a Linux GNU triple such as aarch64-linux-gnu, arm-linux-gnueabihf, or riscv64-linux-gnu."
+        ));
+    }
+    Ok(())
+}
+
 impl Target {
-    pub fn new(path: Option<PathBuf>, kernel_build: bool) -> Result<Self, String> {
+    pub fn new(triple: String, path: Option<PathBuf>, kernel_build: bool) -> Result<Self, String> {
+        validate_triple(&triple)?;
         let allow_missing = kernel_build && path.is_none();
-        let requested = path.unwrap_or_else(|| DEFAULT_SYSROOT.into());
+        let requested = path.unwrap_or_else(|| Path::new("/usr").join(&triple));
         let sysroot = requested.canonicalize().unwrap_or(requested);
         if sysroot == Path::new("/") {
-            return Err(
-                "The ARM64 sysroot must be a separate target directory. Pass --sysroot DIR.".into(),
-            );
+            return Err(format!(
+                "The {triple} sysroot must be a separate target directory. Pass --sysroot DIR."
+            ));
         }
-        let target = Self { sysroot };
+        let target = Self { triple, sysroot };
         if !allow_missing {
             target.check_sysroot()?;
         }
         Ok(target)
     }
 
+    /// The architecture component of the triple, such as `aarch64`.
+    pub fn arch(&self) -> &str {
+        self.triple.split('-').next().unwrap_or_default()
+    }
+
+    /// Kernel module support for architectures with a known QEMU board.
+    pub fn kernel(&self) -> Option<&'static Kernel> {
+        arch_entry(self.arch()).and_then(|entry| entry.kernel.as_ref())
+    }
+
+    /// QEMU user-mode emulator name for this architecture.
+    fn qemu_user(&self) -> &str {
+        arch_entry(self.arch())
+            .and_then(|entry| entry.qemu.as_deref())
+            .unwrap_or_else(|| self.arch())
+    }
+
+    /// Architectures with kernel-module support, for error messages.
+    pub fn kernel_arches() -> Vec<&'static str> {
+        CATALOG
+            .arch
+            .iter()
+            .filter(|(_, entry)| entry.kernel.is_some())
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
     pub fn check_sysroot(&self) -> Result<(), String> {
         if !self.sysroot.is_dir() {
             return Err(format!(
-                "ARM64 sysroot {} is unavailable. Install the ARM64 Linux SDK or pass --sysroot DIR.",
-                self.sysroot.display()
+                "{} sysroot {} is unavailable. Install the {} Linux SDK or pass --sysroot DIR.",
+                self.triple,
+                self.sysroot.display(),
+                self.triple
             ));
         }
         Ok(())
@@ -49,7 +133,7 @@ impl Target {
 
     pub fn flags(&self) -> [String; 2] {
         [
-            format!("--target={TRIPLE}"),
+            format!("--target={}", self.triple),
             format!("--sysroot={}", self.sysroot.display()),
         ]
     }
@@ -58,22 +142,29 @@ impl Target {
         let mut hash = DefaultHasher::new();
         self.sysroot.hash(&mut hash);
         Path::new(crate::layout::BUILD_DIR)
-            .join(TRIPLE)
+            .join(&self.triple)
             .join(format!("{:016x}", hash.finish()))
     }
 
+    fn lib_dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        [
+            Path::new("lib").join(&self.triple),
+            Path::new("usr/lib").join(&self.triple),
+        ]
+        .into_iter()
+        .chain(["lib64", "usr/lib64", "lib", "usr/lib"].map(PathBuf::from))
+    }
+
     pub fn pkg_config_dirs(&self) -> Vec<PathBuf> {
-        LIB_DIRS
-            .iter()
-            .copied()
-            .chain(["usr/share", "share"])
+        self.lib_dirs()
+            .chain(["usr/share", "share"].map(PathBuf::from))
             .map(|dir| self.sysroot.join(dir).join("pkgconfig"))
             .collect()
     }
 
     pub fn link_flags(&self) -> impl Iterator<Item = String> + '_ {
-        let search_dirs = LIB_DIRS
-            .iter()
+        let search_dirs = self
+            .lib_dirs()
             .map(|dir| self.sysroot.join(dir))
             .filter(|dir| dir.is_dir())
             .map(|dir| format!("-L{}", dir.display()));
@@ -93,9 +184,16 @@ impl Target {
     }
 
     pub fn emulator(&self) -> Result<PathBuf, String> {
-        ["qemu-aarch64", "qemu-aarch64-static"].into_iter()
-            .find_map(crate::process::find_in_path)
-            .ok_or_else(|| "ARM64 programs need qemu-aarch64 on PATH. Install QEMU user-mode tools to run or test this target.".into())
+        let qemu = format!("qemu-{}", self.qemu_user());
+        [qemu.clone(), format!("{qemu}-static")]
+            .iter()
+            .find_map(|name| crate::process::find_in_path(name))
+            .ok_or_else(|| {
+                format!(
+                    "{} programs need {qemu} on PATH. Install QEMU user-mode tools to run or test this target.",
+                    self.triple
+                )
+            })
     }
 }
 
@@ -116,4 +214,63 @@ pub fn system_command(emulator: &str) -> Command {
     let mut command = Command::new(emulator);
     command.args(["-nic", "none"]);
     command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(triple: &str) -> Target {
+        Target {
+            triple: triple.into(),
+            sysroot: PathBuf::from("/nonexistent"),
+        }
+    }
+
+    #[test]
+    fn accepts_only_linux_triples() {
+        for triple in [
+            "aarch64-linux-gnu",
+            "arm-linux-gnueabihf",
+            "riscv64-unknown-linux-gnu",
+            "x86_64-linux-musl",
+        ] {
+            assert!(validate_triple(triple).is_ok(), "{triple}");
+        }
+        for triple in [
+            "",
+            "aarch64",
+            "aarch64-apple-darwin",
+            "x86_64-linux gnu",
+            "../linux",
+        ] {
+            assert!(validate_triple(triple).is_err(), "{triple}");
+        }
+    }
+
+    #[test]
+    fn maps_architectures_to_qemu_and_kernel() {
+        assert_eq!(target("aarch64-linux-gnu").qemu_user(), "aarch64");
+        assert_eq!(target("armv7l-linux-gnueabihf").qemu_user(), "arm");
+        assert_eq!(target("i686-linux-gnu").qemu_user(), "i386");
+        assert_eq!(target("powerpc64le-linux-gnu").qemu_user(), "ppc64le");
+        assert_eq!(target("riscv64-linux-gnu").qemu_user(), "riscv64");
+        assert_eq!(target("aarch64-linux-gnu").kernel().unwrap().arch, "arm64");
+        assert_eq!(
+            Target::kernel_arches(),
+            ["aarch64", "arm", "riscv64", "x86_64"]
+        );
+        assert_eq!(target("arm-linux-gnueabihf").kernel().unwrap().arch, "arm");
+        assert!(target("s390x-linux-gnu").kernel().is_none());
+        assert_eq!(target("s390x-linux-gnu").qemu_user(), "s390x");
+    }
+
+    #[test]
+    fn library_dirs_follow_the_triple() {
+        let dirs = target("riscv64-linux-gnu").pkg_config_dirs();
+        assert_eq!(
+            dirs[1],
+            Path::new("/nonexistent/usr/lib/riscv64-linux-gnu/pkgconfig")
+        );
+    }
 }

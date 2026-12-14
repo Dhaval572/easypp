@@ -1,7 +1,7 @@
 //! Read-only checks for the local toolchain and a project's build dependencies.
 use easypp_build::{builder::CPP_STD, project};
 use easypp_core::{
-    cross, layout,
+    layout,
     options::Options,
     process,
     source::{Lang, OPENMP_PRAGMA},
@@ -47,7 +47,7 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
     if let Some(target) = &opts.cross {
         ui::status(
             "Target",
-            &format!("{} ({})", cross::TRIPLE, target.sysroot.display()),
+            &format!("{} ({})", target.triple, target.sysroot.display()),
         );
         match target.emulator() {
             Ok(emulator) => {
@@ -88,7 +88,7 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
             &flags,
             "#include <iostream>\nint main() { std::cout << 0; }\n",
             if opts.cross.is_some() {
-                "Install ARM64 C++ development files and a cross linker, and check the target sysroot."
+                "Install the target C++ development files and a cross linker, and check the target sysroot."
             } else {
                 "Install the C++ development files, linker, and compiler sanitizer runtimes for Debug builds."
             },
@@ -406,4 +406,97 @@ fn expected_package(header: &str) -> Option<String> {
         }
     };
     Some(package.into())
+}
+
+/// Show how a firmware board resolves and check the tools it needs.
+pub fn board(start: &Path, name: &str) -> Result<bool, String> {
+    use easypp_platforms::firmware::{self, Origin, Run};
+    let root = layout::find_root(start).unwrap_or_else(|_| start.to_path_buf());
+    let board = firmware::board(&root, name)?;
+    let dir = firmware::board_dir(&root, &board);
+    ui::status("Board", &board.name);
+    if let Some(description) = &board.description {
+        println!("  {description}");
+    }
+    match &board.origin {
+        Origin::BuiltIn => println!("  defined by: easypp (built-in)"),
+        Origin::Project { file, extends } => {
+            println!("  defined by: {}", file.display());
+            if let Some(base) = extends {
+                println!("  extends:    {base} (keys not set in the file come from it)");
+            }
+        }
+    }
+    let list = |values: &[String]| {
+        if values.is_empty() {
+            "-".to_owned()
+        } else {
+            values.join(" ")
+        }
+    };
+    println!("  triple:     {}", board.triple);
+    println!("  cflags:     {}", list(&board.cflags));
+    println!("  ldflags:    {}", list(&board.ldflags));
+    let mut ok = true;
+    let linker = dir.join("startup/link.ld");
+    let linker = if linker.is_file() {
+        linker.display().to_string()
+    } else if board.linker_script.is_some() {
+        "built-in default".into()
+    } else {
+        ok = false;
+        format!("missing; add {}", linker.display())
+    };
+    println!("  linker:     {linker}");
+    let startup = dir.join("startup");
+    let startup = if startup.is_dir() {
+        format!("{}/", startup.display())
+    } else if board.startup.is_some() {
+        "built-in default".into()
+    } else {
+        ok = false;
+        format!(
+            "missing; add a reset handler and vector table in {}/",
+            startup.display()
+        )
+    };
+    println!("  startup:    {startup}");
+    let outputs: Vec<_> = board
+        .outputs
+        .iter()
+        .map(|o| o.extension().to_owned())
+        .collect();
+    println!("  outputs:    elf {}", list(&outputs));
+    let run = match &board.run {
+        Some(Run::Qemu(args)) => format!("QEMU: {}", args.join(" ")),
+        Some(Run::Command(args)) => format!("command: {}", args.join(" ")),
+        None => "none (build only)".into(),
+    };
+    println!("  run:        {run}");
+
+    let toolchain = format!("Install the {} GCC toolchain.", board.triple);
+    ok &= tool(&board.tool("gcc"), &toolchain);
+    ok &= tool(&board.tool("g++"), &toolchain);
+    if !board.outputs.is_empty() {
+        ok &= tool(
+            &board.tool("objcopy"),
+            &format!("Install the {} binutils.", board.triple),
+        );
+    }
+    match &board.run {
+        Some(Run::Qemu(args)) => ok &= tool(&args[0], "Install the QEMU system emulators."),
+        Some(Run::Command(args)) => {
+            if process::in_path(&args[0]) {
+                ui::status("Found", &args[0]);
+            } else {
+                ui::error(&format!(
+                    "Missing {} for easypp run --board {}.",
+                    args[0], board.name
+                ));
+                ok = false;
+            }
+        }
+        None => {}
+    }
+    Ok(ok)
 }

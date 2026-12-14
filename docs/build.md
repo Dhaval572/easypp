@@ -524,7 +524,7 @@ easypp test --linkage shared
 ```
 
 Build both ways to produce both variants. The flag also works with
-`--release`, the ARM64 Linux target, and `export-cmake`. Use
+`--release`, Linux cross targets, and `export-cmake`. Use
 `easypp clean --linkage shared` to remove just the shared build for the
 selected target. Plain `easypp clean` removes the entire `build/` tree.
 CUDA projects currently use static linkage.
@@ -556,8 +556,8 @@ and no selection, Easypp uses its usual system dependency discovery.
 Builds install missing or stale managed dependencies. Use
 `easypp deps install` to install explicitly, or `--no-provision` to
 require an up-to-date installation. For managed libraries, Easypp reads
-the selected manager’s pkg-config files. The ARM64 Linux cross target uses
-packages from its sysroot.
+the selected manager’s pkg-config files. Linux cross targets use
+packages from their sysroot.
 
 ### Conan
 
@@ -721,7 +721,7 @@ home launcher are reserved for regular installations. Use a fresh staging
 directory for each package build so the package contains only current files.
 With `DESTDIR` alone, the final prefix defaults to `/usr/local`.
 Use the same workflow with `--target aarch64-linux-gnu` to stage
-[ARM64 programs and libraries](platforms.md#arm64-linux-in-qemu).
+[cross-built programs and libraries](platforms.md#cross-compiling-for-linux-in-qemu).
 
 For a regular installation into a specific directory, run
 `easypp install --prefix "$HOME/.local"` with `DESTDIR` unset. Pass the same

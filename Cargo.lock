@@ -680,6 +680,9 @@ version = "0.1.0"
 dependencies = [
  "easypp-build",
  "easypp-core",
+ "serde",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

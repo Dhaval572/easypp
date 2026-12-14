@@ -1,6 +1,5 @@
 use clap::{Args, Parser, Subcommand, value_parser};
 use easypp_core::{cross, options::Options};
-use easypp_platforms::firmware;
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -52,17 +51,19 @@ pub struct BuildArgs {
     /// Build project libraries as static archives or shared objects.
     #[arg(long, global = true, default_value = "static", value_enum)]
     linkage: Linkage,
-    /// Cross-compile for ARM64 Linux and use QEMU for run and test.
-    #[arg(long, global = true, value_parser = [cross::TRIPLE])]
+    /// Cross-compile for a Linux GNU triple (for example aarch64-linux-gnu,
+    /// arm-linux-gnueabihf, riscv64-linux-gnu) and use QEMU for run and test.
+    #[arg(long, global = true, value_name = "TRIPLE")]
     pub(crate) target: Option<String>,
-    /// ARM64 Linux SDK and QEMU runtime root (default: /usr/aarch64-linux-gnu).
+    /// Target Linux SDK and QEMU runtime root (default: /usr/TRIPLE).
     #[arg(long, global = true, requires = "target", value_name = "DIR")]
     sysroot: Option<PathBuf>,
     /// Configured build tree for the target Linux kernel.
     #[arg(long, global = true, requires = "target", value_name = "DIR")]
     kernel_build: Option<PathBuf>,
-    /// Select a bare-metal firmware board.
-    #[arg(long, global = true, conflicts_with = "target", value_parser = [firmware::BOARD])]
+    /// Select a bare-metal firmware board: a built-in board such as mps2-an385,
+    /// or one defined in src/firmware/<board>/board.toml.
+    #[arg(long, global = true, conflicts_with = "target", value_name = "BOARD")]
     board: Option<String>,
 }
 
@@ -79,7 +80,7 @@ impl TryFrom<BuildArgs> for Options {
         let mut options = Self::default();
         options.cross = args
             .target
-            .map(|_| cross::Target::new(args.sysroot, args.kernel_build.is_some()))
+            .map(|triple| cross::Target::new(triple, args.sysroot, args.kernel_build.is_some()))
             .transpose()?;
         options.release = args.release;
         if let Some(jobs) = args.jobs {
@@ -139,7 +140,7 @@ pub enum Actions {
     },
     /// Build and install programs, libraries, headers, package metadata, and XDG data.
     #[command(
-        after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release\nARM64 installs require DESTDIR."
+        after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release\nCross-target installs require DESTDIR."
     )]
     Install {
         /// Install under this absolute prefix. DESTDIR stages it for packaging.
@@ -164,7 +165,7 @@ pub enum Actions {
     /// Build and run tests from src/tests.
     #[command(after_help = "Example: easypp test zipjson -- --gtest_filter=ZipJson.*")]
     Test(TestArgs),
-    /// Boot the ARM64 kernel in QEMU and load and unload the project modules.
+    /// Boot the target kernel in QEMU and load and unload the project modules.
     KernelTest {
         /// Run this src/bin executable in the guest while the modules are loaded.
         #[arg(long, value_name = "NAME")]

@@ -369,12 +369,12 @@ fn an_explicit_prefix_supports_managed_uninstall() {
     assert!(!rejected.status.success());
     assert!(text(&rejected).contains("DESTDIR"), "{}", text(&rejected));
     let rejected = uninstall()
-        .args(["--target", easypp_core::cross::TRIPLE])
+        .args(["--target", "aarch64-linux-gnu"])
         .output()
         .unwrap();
     assert!(!rejected.status.success());
     assert!(
-        text(&rejected).contains("staged ARM64"),
+        text(&rejected).contains("staged cross-target"),
         "{}",
         text(&rejected)
     );

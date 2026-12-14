@@ -135,7 +135,7 @@ fn arm64_package_runs_from_the_staged_files() {
         command.current_dir(&project.dir).args([
             "install",
             "--target",
-            cross::TRIPLE,
+            "aarch64-linux-gnu",
             "--release",
             "--linkage",
             "shared",
@@ -182,7 +182,7 @@ fn arm64_package_runs_from_the_staged_files() {
     }
 
     project.remove("build");
-    let target = cross::Target::new(None, false).unwrap();
+    let target = cross::Target::new("aarch64-linux-gnu".into(), None, false).unwrap();
     let output = cross::command(Some(&target), &executable)
         .unwrap()
         .current_dir(&prefix)
@@ -199,7 +199,7 @@ fn clean_rejects_board_selection_before_removing_outputs() {
     p.write("build/debug/bin/host-program", "existing build");
     let out = p.fails(&["clean", "--board", "mps2-an385"]);
     assert!(
-        out.contains("--board selects firmware for easypp build or easypp run"),
+        out.contains("--board selects firmware for easypp build, run, or doctor"),
         "{out}"
     );
     assert!(p.exists("build/debug/bin/host-program"));
@@ -375,4 +375,79 @@ fn firmware_runs_cpp_constructors_and_allows_custom_startup() {
     );
     project.ok(&["build"]);
     assert!(run_qemu().starts_with('Y'));
+}
+
+#[test]
+fn project_boards_extend_built_in_boards_and_run_custom_commands() {
+    if ![
+        "arm-none-eabi-gcc",
+        "arm-none-eabi-objcopy",
+        "qemu-system-arm",
+        "timeout",
+    ]
+    .into_iter()
+    .all(have)
+    {
+        return;
+    }
+    let p = Project::temporary("student-board");
+    let firmware = r#"
+#define UART0 0x40004000u
+#define REG(offset) (*(volatile unsigned *)(UART0 + (offset)))
+int main(void) {
+    REG(0x10) = 16;
+    REG(0x08) = 1;
+    for (const char *s = "student board\n"; *s; ++s) REG(0) = *s;
+    return 0;
+}
+"#;
+    p.write("src/firmware/student/main.c", firmware);
+    p.write(
+        "src/firmware/student/board.toml",
+        "extends = \"mps2-an385\"\ndescription = \"Course board\"\noutputs = [\"bin\"]\n",
+    );
+    let doctor = p.ok(&["doctor", "--board", "student"]);
+    assert!(
+        doctor.contains("extends:    mps2-an385")
+            && doctor.contains("triple:     arm-none-eabi")
+            && doctor.contains("linker:     built-in default"),
+        "{doctor}"
+    );
+    let out = Command::new("timeout")
+        .args(["5s", easypp(), "run", "--board", "student"])
+        .current_dir(&p.dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(124), "{}", text(&out));
+    assert!(text(&out).contains("student board"), "{}", text(&out));
+    assert!(p.exists("build/firmware/student/debug/firmware.bin"));
+
+    p.write(
+        "src/firmware/student/board.toml",
+        "extends = \"mps2-an385\"\noutputs = [\"bin\"]\nrun = { command = [\"sh\", \"-c\", \"test -s \\\"$0\\\" && echo flashed $0\", \"{bin}\"] }\n",
+    );
+    let flashed = p.ok(&["run", "--board", "student"]);
+    assert!(
+        flashed.contains("flashed") && flashed.contains("firmware.bin"),
+        "{flashed}"
+    );
+
+    p.write(
+        "src/firmware/student/board.toml",
+        "extends = \"mps2-an385\"\nrun = { command = [\"true\", \"{hex}\"] }\n",
+    );
+    let missing = p.fails(&["run", "--board", "student"]);
+    assert!(missing.contains("add outputs = [\"hex\"]"), "{missing}");
+
+    p.write(
+        "src/firmware/student/board.toml",
+        "triple = \"arm-none-eabi\"\ncflags = [\"-mcpu=cortex-m4\", \"-mthumb\"]\n",
+    );
+    let bare = p.fails(&["build", "--board", "student"]);
+    assert!(bare.contains("has no default startup code"), "{bare}");
+    let unknown = p.fails(&["build", "--board", "nope"]);
+    assert!(
+        unknown.contains("unknown firmware board 'nope'") && unknown.contains("board.toml"),
+        "{unknown}"
+    );
 }

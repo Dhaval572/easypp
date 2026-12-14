@@ -164,7 +164,7 @@ pub fn require_installed(root: &Path, opts: &Options) -> Result<(), String> {
     if let Some(mgr) = manager(kind()) {
         if opts.cross.is_some() {
             return Err(format!(
-                "This cross target does not use {} dependencies. Install the ARM64 packages in its sysroot.",
+                "This cross target does not use {} dependencies. Install the target packages in its sysroot.",
                 name(kind())
             ));
         }

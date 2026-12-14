@@ -1,0 +1,27 @@
+# Built-in bare-metal boards selected with `easypp --board NAME`.
+#
+# A project defines its own board in src/firmware/<board>/board.toml with the
+# same keys, except `linker_script` and `startup`: a project board supplies
+# those as startup/link.ld and other files in startup/. `extends = "NAME"`
+# starts from a built-in board and replaces only the keys the file sets.
+#
+# description    one line shown by `easypp doctor --board NAME`
+# triple         GCC toolchain prefix; easypp runs <triple>-gcc and <triple>-g++
+# cflags         CPU and ABI flags for every compile and the link
+# ldflags        extra link flags, placed after the objects
+# linker_script  embedded default linker script
+# startup        embedded default vector table and reset handler
+# outputs        extra images made with <triple>-objcopy: "bin", "hex"
+# run            how `easypp run` starts the image, one of
+#                  { qemu = ["qemu-system-arm", "-machine", "NAME", ...] }
+#                    easypp adds a serial console on stdio and -kernel IMAGE
+#                  { command = ["probe-rs", "run", "--chip", "X", "{elf}"] }
+#                    {elf}, {bin} and {hex} expand to the built images
+
+[board.mps2-an385]
+description = "Arm MPS2 FPGA with AN385 (Cortex-M3), emulated by QEMU"
+triple = "arm-none-eabi"
+cflags = ["-mcpu=cortex-m3", "-mthumb"]
+linker_script = "mps2-an385.ld"
+startup = "mps2-an385-startup.c"
+run = { qemu = ["qemu-system-arm", "-machine", "mps2-an385"] }
