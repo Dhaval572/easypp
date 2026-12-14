@@ -41,64 +41,44 @@ enum Lookup {
     Qt,
     /// KDE Frameworks 6 tools in their private library directories or PATH.
     Kf6,
-    /// Run by name from PATH.
+    /// Keep a bare command name so PATH order doesn't affect command stamps.
     Path,
+    /// Plugins and binding generators need a resolved executable.
+    Executable,
+    KdSoap,
 }
 
 impl Tool {
     pub fn name(self) -> &'static str {
-        match self {
-            Self::Moc => "moc",
-            Self::Uic => "uic",
-            Self::Rcc => "rcc",
-            Self::Qsb => "qsb",
-            Self::QDBusXml2Cpp => "qdbusxml2cpp",
-            Self::QmlTypeRegistrar => "qmltyperegistrar",
-            Self::QmlLint => "qmllint",
-            Self::LConvert => "lconvert",
-            Self::LRelease => "lrelease",
-            Self::QtWaylandScanner => "qtwaylandscanner",
-            Self::WaylandScanner => "wayland-scanner",
-            Self::KConfigCompiler => "kconfig_compiler_kf6",
-            Self::Flex => "flex",
-            Self::Bison => "bison",
-            Self::Msgfmt => "msgfmt",
-            Self::GlibCompileResources => "glib-compile-resources",
-            Self::GdbusCodegen => "gdbus-codegen",
-            Self::Protoc => "protoc",
-            Self::ProtocGenC => "protoc-gen-c",
-            Self::GrpcCppPlugin => "grpc_cpp_plugin",
-            Self::KdWsdl2Cpp => "kdwsdl2cpp",
-            Self::Wsdl2h => "wsdl2h",
-            Self::SoapCpp2 => "soapcpp2",
-        }
+        self.command().0
     }
 
-    fn lookup(self) -> Lookup {
+    fn command(self) -> (&'static str, Lookup) {
+        use Lookup::*;
         match self {
-            Self::Moc
-            | Self::Uic
-            | Self::Rcc
-            | Self::Qsb
-            | Self::QDBusXml2Cpp
-            | Self::QmlTypeRegistrar
-            | Self::QmlLint
-            | Self::LConvert
-            | Self::LRelease
-            | Self::QtWaylandScanner => Lookup::Qt,
-            Self::KConfigCompiler => Lookup::Kf6,
-            Self::WaylandScanner
-            | Self::Flex
-            | Self::Bison
-            | Self::Msgfmt
-            | Self::GlibCompileResources
-            | Self::GdbusCodegen
-            | Self::Protoc
-            | Self::ProtocGenC
-            | Self::GrpcCppPlugin
-            | Self::KdWsdl2Cpp
-            | Self::Wsdl2h
-            | Self::SoapCpp2 => Lookup::Path,
+            Self::Moc => ("moc", Qt),
+            Self::Uic => ("uic", Qt),
+            Self::Rcc => ("rcc", Qt),
+            Self::Qsb => ("qsb", Qt),
+            Self::QDBusXml2Cpp => ("qdbusxml2cpp", Qt),
+            Self::QmlTypeRegistrar => ("qmltyperegistrar", Qt),
+            Self::QmlLint => ("qmllint", Qt),
+            Self::LConvert => ("lconvert", Qt),
+            Self::LRelease => ("lrelease", Qt),
+            Self::QtWaylandScanner => ("qtwaylandscanner", Qt),
+            Self::WaylandScanner => ("wayland-scanner", Path),
+            Self::KConfigCompiler => ("kconfig_compiler_kf6", Kf6),
+            Self::Flex => ("flex", Path),
+            Self::Bison => ("bison", Path),
+            Self::Msgfmt => ("msgfmt", Path),
+            Self::GlibCompileResources => ("glib-compile-resources", Path),
+            Self::GdbusCodegen => ("gdbus-codegen", Executable),
+            Self::Protoc => ("protoc", Executable),
+            Self::ProtocGenC => ("protoc-gen-c", Executable),
+            Self::GrpcCppPlugin => ("grpc_cpp_plugin", Executable),
+            Self::KdWsdl2Cpp => ("kdwsdl2cpp", KdSoap),
+            Self::Wsdl2h => ("wsdl2h", Executable),
+            Self::SoapCpp2 => ("soapcpp2", Executable),
         }
     }
 
@@ -164,7 +144,7 @@ impl Tools {
                 continue;
             }
             let tool = need.tool;
-            if tool.lookup() == Lookup::Qt && !uses_qt {
+            if tool.command().1 == Lookup::Qt && !uses_qt {
                 return Err(format!(
                     "'{owner}' needs Qt code generation, but no Qt installation \
                      was found through its #includes and pkg-config"
@@ -202,7 +182,7 @@ impl Tools {
     }
 
     pub fn uses_qt(&self) -> bool {
-        self.found.keys().any(|tool| tool.lookup() == Lookup::Qt)
+        self.found.keys().any(|tool| tool.command().1 == Lookup::Qt)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (Tool, &Path)> {
@@ -213,25 +193,12 @@ impl Tools {
 }
 
 fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
-    let name = tool.name();
-    if tool == Tool::KdWsdl2Cpp {
-        return ["kdwsdl2cpp-qt6", name]
+    let (name, lookup) = tool.command();
+    match lookup {
+        Lookup::KdSoap => ["kdwsdl2cpp-qt6", name]
             .into_iter()
-            .find_map(process::executable_in_path);
-    }
-    if matches!(
-        tool,
-        Tool::Wsdl2h
-            | Tool::SoapCpp2
-            | Tool::Protoc
-            | Tool::ProtocGenC
-            | Tool::GrpcCppPlugin
-            | Tool::GdbusCodegen
-    ) {
-        return process::executable_in_path(name);
-    }
-    match tool.lookup() {
-        // Commands keep the bare name so they do not change with PATH order.
+            .find_map(process::executable_in_path),
+        Lookup::Executable => process::executable_in_path(name),
         Lookup::Path => process::in_path(name).then(|| PathBuf::from(name)),
         Lookup::Qt => qt_dirs
             .get_or_insert_with(qt_tool_dirs)
@@ -252,7 +219,7 @@ fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
                 }
             }
             dirs.iter()
-                .flat_map(|dir| ["kconfig_compiler_kf6", "kconfig_compiler6"].map(|n| dir.join(n)))
+                .flat_map(|dir| [name, "kconfig_compiler6"].map(|n| dir.join(n)))
                 .find(|path| path.is_file())
         }
     }
