@@ -11,6 +11,7 @@ use easypp_core::{
     layout::{BIN_DIR, LIBS_DIR, TESTS_DIR},
     source::Lang,
 };
+use easypp_deps::codegen::Tool;
 use easypp_deps::{
     codegen, dependency, gettext, glib, grammar, kde, protobuf, qt, soap, system::SysDep,
 };
@@ -551,6 +552,7 @@ endif()
         let _ = writeln!(w, "find_package({} REQUIRED)", soap::KD_CMAKE_PACKAGE);
     }
 
+    find_generators(w, &project.tools);
     let mut files = Vec::new();
     if let Some(generator) = project.generator_export() {
         let mut layout = DefaultHasher::new();
@@ -1059,6 +1061,42 @@ fn cmake_arguments(args: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     list(args.into_iter().map(|arg| format!("\"{}\"", arg.as_ref())))
 }
 
+fn program_variable(tool: Tool) -> String {
+    format!("EASYPP_{}", pkg_var(tool.name()))
+}
+
+fn program_reference(tool: Tool) -> String {
+    format!("${{{}}}", program_variable(tool))
+}
+
+/// Use the native plan's tool selection, but resolve paths on the CMake host.
+fn find_generators(w: &mut String, tools: &codegen::Tools) {
+    for (tool, _) in tools.iter() {
+        let name = match tool {
+            Tool::KdWsdl2Cpp => "NAMES kdwsdl2cpp-qt6 kdwsdl2cpp",
+            Tool::Wsdl2h
+            | Tool::SoapCpp2
+            | Tool::Protoc
+            | Tool::ProtocGenC
+            | Tool::GrpcCppPlugin
+            | Tool::GdbusCodegen
+            | Tool::Flex
+            | Tool::Bison => tool.name(),
+            _ => continue,
+        };
+        let variable = program_variable(tool);
+        let _ = writeln!(w, "find_program({variable} {name} REQUIRED)");
+    }
+    if tools.find(Tool::Wsdl2h).is_some() {
+        let _ = writeln!(
+            w,
+            "get_filename_component(_easypp_gsoap_prefix \"${{EASYPP_WSDL2H}}/../..\" ABSOLUTE)\n\
+             find_file(EASYPP_GSOAP_TYPEMAP typemap.dat HINTS \"${{_easypp_gsoap_prefix}}/share/gsoap/WS\" \"/usr/share/gsoap/WS\" REQUIRED)\n\
+             find_path(EASYPP_GSOAP_IMPORTS stlvector.h HINTS \"${{_easypp_gsoap_prefix}}/share/gsoap/import\" \"/usr/share/gsoap/import\" REQUIRED)"
+        );
+    }
+}
+
 fn soap_sources(
     w: &mut String,
     project: &Project,
@@ -1070,22 +1108,6 @@ fn soap_sources(
         return None;
     }
     let dir = binding_directory(soap::OUTPUT_DIR, target);
-    if inputs.iter().any(soap::Input::uses_qt) {
-        let _ = writeln!(
-            w,
-            "find_program(EASYPP_KDWSDL2CPP NAMES kdwsdl2cpp-qt6 kdwsdl2cpp REQUIRED)"
-        );
-    }
-    if inputs.iter().any(|binding| !binding.uses_qt()) {
-        let _ = writeln!(
-            w,
-            "find_program(EASYPP_WSDL2H wsdl2h REQUIRED)\n\
-             find_program(EASYPP_SOAPCPP2 soapcpp2 REQUIRED)\n\
-             get_filename_component(_easypp_gsoap_prefix \"${{EASYPP_WSDL2H}}/../..\" ABSOLUTE)\n\
-             find_file(EASYPP_GSOAP_TYPEMAP typemap.dat HINTS \"${{_easypp_gsoap_prefix}}/share/gsoap/WS\" \"/usr/share/gsoap/WS\" REQUIRED)\n\
-             find_path(EASYPP_GSOAP_IMPORTS stlvector.h HINTS \"${{_easypp_gsoap_prefix}}/share/gsoap/import\" \"/usr/share/gsoap/import\" REQUIRED)"
-        );
-    }
     let support = soap::GsoapSupport {
         typemap: Some("${EASYPP_GSOAP_TYPEMAP}".into()),
         imports: Some("${EASYPP_GSOAP_IMPORTS}".into()),
@@ -1095,15 +1117,7 @@ fn soap_sources(
         let header = input.build(
             &mut plan,
             Path::new(&dir),
-            |tool| {
-                match tool {
-                    codegen::Tool::KdWsdl2Cpp => "${EASYPP_KDWSDL2CPP}",
-                    codegen::Tool::Wsdl2h => "${EASYPP_WSDL2H}",
-                    codegen::Tool::SoapCpp2 => "${EASYPP_SOAPCPP2}",
-                    _ => unreachable!("SOAP code generation uses only the SOAP tools"),
-                }
-                .into()
-            },
+            program_reference,
             |path| PathBuf::from(build_source_body(project, path)),
             &support,
         );
@@ -1141,7 +1155,7 @@ fn emit_binding_command(w: &mut String, step: &codegen::Step) {
                 format!("  DEPFILE \"{path}\"\n"),
             )
     });
-    let expand = if step.tool == codegen::Tool::Qsb.name() {
+    let expand = if step.tool == Tool::Qsb.name() {
         "  COMMAND_EXPAND_LISTS\n"
     } else {
         ""
@@ -1206,9 +1220,9 @@ fn qt_resource_sources<'a>(
                 format!("easypp_translations_{id}_{index}"),
                 |tool| {
                     Path::new(match tool {
-                        codegen::Tool::LConvert => "$<TARGET_FILE:Qt6::lconvert>",
-                        codegen::Tool::LRelease => "$<TARGET_FILE:Qt6::lrelease>",
-                        codegen::Tool::Rcc => "$<TARGET_FILE:Qt6::rcc>",
+                        Tool::LConvert => "$<TARGET_FILE:Qt6::lconvert>",
+                        Tool::LRelease => "$<TARGET_FILE:Qt6::lrelease>",
+                        Tool::Rcc => "$<TARGET_FILE:Qt6::rcc>",
                         _ => unreachable!("Qt translations use only Linguist and rcc tools"),
                     })
                 },
@@ -1287,45 +1301,25 @@ fn binding_sources(
     }
     let mut plan = codegen::Plan::default();
     if !inputs.protobuf.is_empty() {
-        let _ = writeln!(w, "find_program(EASYPP_PROTOC protoc REQUIRED)");
-        if inputs.protobuf.iter().any(protobuf::Input::uses_c_plugin) {
-            let _ = writeln!(w, "find_program(EASYPP_PROTOC_GEN_C protoc-gen-c REQUIRED)");
-        }
-        if inputs.protobuf.iter().any(protobuf::Input::uses_grpc) {
-            let _ = writeln!(
-                w,
-                "find_program(EASYPP_GRPC_CPP_PLUGIN grpc_cpp_plugin REQUIRED)"
-            );
-        }
         let dir = binding_directory(protobuf::OUTPUT_DIR, target);
         for input in &inputs.protobuf {
             input.plan(
                 &mut plan,
                 Path::new(&dir),
-                |tool| {
-                    PathBuf::from(match tool {
-                        codegen::Tool::Protoc => "${EASYPP_PROTOC}",
-                        codegen::Tool::ProtocGenC => "${EASYPP_PROTOC_GEN_C}",
-                        codegen::Tool::GrpcCppPlugin => "${EASYPP_GRPC_CPP_PLUGIN}",
-                        _ => unreachable!("protobuf uses only protoc and its plugins"),
-                    })
-                },
+                |tool| program_reference(tool).into(),
                 |p| PathBuf::from(build_source_body(project, p)),
             );
         }
         dirs.push(dir);
     }
     if !inputs.gdbus.is_empty() {
-        let _ = writeln!(
-            w,
-            "find_program(EASYPP_GDBUS_CODEGEN gdbus-codegen REQUIRED)"
-        );
+        let program = program_reference(Tool::GdbusCodegen);
         let dir = binding_directory(glib::DBUS_OUTPUT_DIR, target);
         for input in &inputs.gdbus {
             input.plan(
                 &mut plan,
                 Path::new(&dir),
-                Path::new("${EASYPP_GDBUS_CODEGEN}"),
+                Path::new(&program),
                 PathBuf::from(build_source_body(project, &input.path)),
             );
         }
@@ -1360,8 +1354,8 @@ fn wayland_sources(
         let mut plan = codegen::Plan::default();
         input.plan(&mut plan, Path::new(&dir), Path::new(&xml), |tool| {
             Path::new(match tool {
-                codegen::Tool::WaylandScanner => "${EASYPP_WAYLAND_SCANNER}",
-                codegen::Tool::QtWaylandScanner => "${_easypp_qt_wayland_scanner}",
+                Tool::WaylandScanner => "${EASYPP_WAYLAND_SCANNER}",
+                Tool::QtWaylandScanner => "${_easypp_qt_wayland_scanner}",
                 _ => unreachable!("Wayland uses only the Wayland scanner tools"),
             })
         });
@@ -1394,8 +1388,7 @@ fn grammar_sources(
     let dir = format!("${{CMAKE_CURRENT_BINARY_DIR}}/easypp-grammar/{target}");
     let mut include_dirs = vec![dir.clone()];
     for (index, input) in inputs.iter().enumerate() {
-        let tool = input.generator.tool();
-        let variable = format!("EASYPP_{}", tool.to_ascii_uppercase());
+        let variable = program_variable(input.generator.code_generator());
         let private = input.private_output_dir(Path::new(""));
         let output_dir = private.as_ref().map_or_else(
             || dir.clone(),
@@ -1411,7 +1404,6 @@ fn grammar_sources(
             .collect::<Vec<_>>();
         let input_path = build_source_body(project, &input.path);
         let args = input.arguments(&source, header.as_deref(), &input_path);
-        let _ = writeln!(w, "find_program({variable} {tool} REQUIRED)");
         if private.is_some() {
             let _ = writeln!(
                 w,
