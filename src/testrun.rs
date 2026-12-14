@@ -425,7 +425,6 @@ pub fn run(
     Ok(suite)
 }
 
-#[cfg(unix)]
 fn run_one(
     test: &Test,
     args: &[String],
@@ -435,35 +434,65 @@ fn run_one(
     interrupted: &AtomicBool,
 ) -> Result {
     let start = Instant::now();
-    let child = cross::command(cross, &test.exe).and_then(|mut command| {
-        crate::runtime_data(&mut command, root, &test.exe);
-        test_environment(&mut command, test);
-        command
-            .args(args)
-            .current_dir(root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .map_err(|e| format!("cannot run {}: {e}", test.exe.display()))
-    });
-    let mut child = match child {
-        Ok(child) => child,
-        Err(message) => {
-            return Result {
-                name: test.name.clone(),
-                outcome: Outcome::Error(message),
-                output: Vec::new(),
-                took: start.elapsed(),
-            };
+    let stopped = || {
+        if interrupted.load(Ordering::Relaxed) {
+            Some(Outcome::Interrupted)
+        } else if start.elapsed() >= timeout {
+            Some(Outcome::TimedOut)
+        } else {
+            None
         }
     };
+    let (mut out, mut err) = (Capture::default(), Capture::default());
+    let outcome = cross::command(cross, &test.exe)
+        .and_then(|mut command| {
+            crate::runtime_data(&mut command, root, &test.exe);
+            test_environment(&mut command, test);
+            #[cfg(unix)]
+            command.process_group(0);
+            let child = command
+                .args(args)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("cannot run {}: {e}", test.exe.display()))?;
+            supervise(child, stopped, &mut out, &mut err)
+                .map_err(|e| format!("cannot supervise {}: {e}", test.name))
+        })
+        .unwrap_or_else(Outcome::Error);
+    let mut output = Vec::new();
+    if !matches!(outcome, Outcome::Passed) {
+        out.append_to(&mut output, "stdout");
+        err.append_to(&mut output, "stderr");
+    }
+    Result {
+        name: test.name.clone(),
+        outcome,
+        output,
+        took: start.elapsed(),
+    }
+}
 
+fn exit_outcome(status: ExitStatus) -> Outcome {
+    if status.success() {
+        Outcome::Passed
+    } else {
+        Outcome::Failed(status)
+    }
+}
+
+#[cfg(unix)]
+fn supervise(
+    mut child: std::process::Child,
+    stopped: impl Fn() -> Option<Outcome>,
+    out: &mut Capture,
+    err: &mut Capture,
+) -> io::Result<Outcome> {
     let pid = Pid::from_child(&child);
     let mut stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
-    let (mut out, mut err) = (Capture::default(), Capture::default());
     let waited = (|| -> io::Result<Option<Outcome>> {
         nonblocking(&stdout)?;
         nonblocking(&stderr)?;
@@ -475,11 +504,8 @@ fn run_one(
                 Ok(None) | Err(rustix::io::Errno::INTR) => {}
                 Err(e) => return Err(e.into()),
             }
-            if interrupted.load(Ordering::Relaxed) {
-                return Ok(Some(Outcome::Interrupted));
-            }
-            if start.elapsed() >= timeout {
-                return Ok(Some(Outcome::TimedOut));
+            if let Some(reason) = stopped() {
+                return Ok(Some(reason));
             }
             out.drain(&mut stdout)?;
             err.drain(&mut stderr)?;
@@ -501,123 +527,59 @@ fn run_one(
         let _ = child.kill();
     }
     let status = child.wait();
-    let mut outcome = (|| {
-        let stopped = waited?;
-        let status = status?;
-        match cleanup {
-            Ok(()) | Err(rustix::io::Errno::SRCH) => {}
-            // Darwin can return EPERM when the exited leader still holds the group ID.
-            #[cfg(target_os = "macos")]
-            Err(rustix::io::Errno::PERM) if stopped.is_none() => {}
-            Err(error) => return Err(error.into()),
-        }
-        Ok(stopped.unwrap_or_else(|| {
-            if status.success() {
-                Outcome::Passed
-            } else {
-                Outcome::Failed(status)
-            }
-        }))
-    })();
-    let mut output = Vec::new();
-    if !matches!(outcome, Ok(Outcome::Passed)) {
-        // Drain only after successfully configuring the pipes as nonblocking.
-        if outcome.is_ok()
-            && let Err(error) = out.drain(&mut stdout).and_then(|()| err.drain(&mut stderr))
-        {
-            outcome = Err(error);
-        }
-        out.append_to(&mut output, "stdout");
-        err.append_to(&mut output, "stderr");
+    let stopped = waited?;
+    let status = status?;
+    match cleanup {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+        // Darwin can return EPERM when the exited leader still holds the group ID.
+        #[cfg(target_os = "macos")]
+        Err(rustix::io::Errno::PERM) if stopped.is_none() => {}
+        Err(error) => return Err(error.into()),
     }
-    Result {
-        name: test.name.clone(),
-        outcome: outcome.unwrap_or_else(|e: io::Error| {
-            Outcome::Error(format!("cannot supervise {}: {e}", test.name))
-        }),
-        output,
-        took: start.elapsed(),
+    let outcome = stopped.unwrap_or_else(|| exit_outcome(status));
+    if !matches!(outcome, Outcome::Passed) {
+        out.drain(&mut stdout)?;
+        err.drain(&mut stderr)?;
     }
+    Ok(outcome)
 }
 
 #[cfg(windows)]
-fn run_one(
-    test: &Test,
-    args: &[String],
-    root: &Path,
-    timeout: Duration,
-    cross: Option<&cross::Target>,
-    interrupted: &AtomicBool,
-) -> Result {
-    let start = Instant::now();
-    let (mut out, mut err) = (Capture::default(), Capture::default());
-    let outcome = cross::command(cross, &test.exe)
-        .and_then(|mut command| {
-            crate::runtime_data(&mut command, root, &test.exe);
-            test_environment(&mut command, test);
-            let mut child = command
-                .args(args)
-                .current_dir(root)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|error| format!("cannot run {}: {error}", test.exe.display()))?;
-            let mut stdout = child.stdout.take().expect("piped stdout");
-            let mut stderr = child.stderr.take().expect("piped stderr");
-            let mut drain = || {
-                out.drain_with(|buffer| read_pipe(&mut stdout, buffer))?;
-                err.drain_with(|buffer| read_pipe(&mut stderr, buffer))
-            };
-            let outcome = (|| {
-                loop {
-                    drain()?;
-                    if let Some(status) = child.try_wait()? {
-                        return Ok(if status.success() {
-                            Outcome::Passed
-                        } else {
-                            Outcome::Failed(status)
-                        });
-                    }
-                    let stopped = if interrupted.load(Ordering::Relaxed) {
-                        Some(Outcome::Interrupted)
-                    } else if start.elapsed() >= timeout {
-                        Some(Outcome::TimedOut)
-                    } else {
-                        None
-                    };
-                    if let Some(stopped) = stopped {
-                        child
-                            .kill()
-                            .or_else(|error| child.try_wait()?.map(|_| ()).ok_or(error))?;
-                        child.wait()?;
-                        return Ok(stopped);
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            })();
-            if outcome.is_err() {
-                let _ = child.kill();
-                let _ = child.wait();
+fn supervise(
+    mut child: std::process::Child,
+    stopped: impl Fn() -> Option<Outcome>,
+    out: &mut Capture,
+    err: &mut Capture,
+) -> io::Result<Outcome> {
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let mut drain = || {
+        out.drain_with(|buffer| read_pipe(&mut stdout, buffer))?;
+        err.drain_with(|buffer| read_pipe(&mut stderr, buffer))
+    };
+    let outcome: io::Result<Outcome> = (|| {
+        loop {
+            drain()?;
+            if let Some(status) = child.try_wait()? {
+                return Ok(exit_outcome(status));
             }
-            let outcome = outcome.and_then(|outcome| {
-                drain()?;
-                Ok(outcome)
-            });
-            outcome.map_err(|error: io::Error| format!("cannot supervise {}: {error}", test.name))
-        })
-        .unwrap_or_else(Outcome::Error);
-    let mut output = Vec::new();
-    if !matches!(outcome, Outcome::Passed) {
-        out.append_to(&mut output, "stdout");
-        err.append_to(&mut output, "stderr");
+            if let Some(stopped) = stopped() {
+                child
+                    .kill()
+                    .or_else(|error| child.try_wait()?.map(|_| ()).ok_or(error))?;
+                child.wait()?;
+                return Ok(stopped);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    })();
+    if outcome.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    Result {
-        name: test.name.clone(),
-        outcome,
-        output,
-        took: start.elapsed(),
-    }
+    let outcome = outcome?;
+    drain()?;
+    Ok(outcome)
 }
 
 #[cfg(windows)]
