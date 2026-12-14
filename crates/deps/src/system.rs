@@ -95,7 +95,9 @@ fn pinned_first<'a>(
         .chain(deps.filter(move |dep| !is_pinned(dep)))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum SysDep {
     /// A pkg-config package, by `.pc` file name.
     Pkg(String),
@@ -161,6 +163,8 @@ fn libc_extra(include: &str) -> Option<&'static str> {
 
 /// Compile flags and link flags.
 pub type Flags = (Vec<String>, Vec<String>);
+
+pub type Answers = (HashMap<String, Option<SysDep>>, HashMap<String, Flags>);
 
 pub struct System {
     snapshot: Snapshot,
@@ -235,7 +239,7 @@ impl System {
     }
 
     /// Every header and package answered so far, for the cache.
-    pub fn answers(&self) -> (HashMap<String, Option<SysDep>>, HashMap<String, Flags>) {
+    pub fn answers(&self) -> Answers {
         (
             self.resolved.borrow().clone(),
             self.pkg_flags.borrow().clone(),

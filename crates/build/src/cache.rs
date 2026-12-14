@@ -17,7 +17,7 @@
 //! chosen on the first build. `easypp clean` removes the database.
 
 use easypp_core::cross;
-use easypp_deps::system::{Flags, Package, Snapshot, SysDep, System};
+use easypp_deps::system::{Answers, Snapshot, System};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::future::Future;
@@ -27,28 +27,12 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
-use turso::{Connection, Database, Value};
+use turso::{Connection, Database};
 
 /// Bump when the tables or the saved source-scan results change.
-const SCHEMA_VERSION: &str = "10"; // Resolve packages for extension headers.
+const SCHEMA_VERSION: &str = "11"; // Store discovery records as JSON.
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS toolchain (
-    fingerprint TEXT NOT NULL, include_dirs TEXT NOT NULL, builtin_dirs TEXT NOT NULL,
-    lib_dirs TEXT NOT NULL, default_lib_dirs TEXT NOT NULL, pc_dirs TEXT NOT NULL,
-    pkg_config INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS packages (
-    ord INTEGER PRIMARY KEY, name TEXT NOT NULL, include_dirs TEXT NOT NULL,
-    cflags TEXT NOT NULL, libs TEXT NOT NULL, declared_libraries TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS headers (
-    include_name TEXT PRIMARY KEY, kind TEXT, name TEXT, dir TEXT);
-CREATE TABLE IF NOT EXISTS pkg_flags (name TEXT PRIMARY KEY, cflags TEXT NOT NULL, libs TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sources (
-    path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, includes TEXT NOT NULL);
-";
-
-const TABLES: &[&str] = &["toolchain", "packages", "headers", "pkg_flags", "sources"];
+const SAVE_META: &str = "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)";
 
 struct WakeCacheThread(thread::Thread);
 
@@ -130,8 +114,7 @@ pub struct Cache {
     _lock: File,
     /// The stored snapshot and its fingerprint, as loaded.
     stored: Option<(String, Snapshot)>,
-    headers: HashMap<String, Option<SysDep>>,
-    flags: HashMap<String, Flags>,
+    answers: Answers,
     index: IncludeIndex,
     /// Set when this project needs a fresh system snapshot.
     redetected: bool,
@@ -212,8 +195,7 @@ impl Cache {
             _db: db,
             _lock: lock,
             stored: None,
-            headers: HashMap::new(),
-            flags: HashMap::new(),
+            answers: Answers::default(),
             index: IncludeIndex::default(),
             redetected: false,
         };
@@ -227,105 +209,75 @@ impl Cache {
         block_on(self.conn.execute_batch(sql)).map_err(db_err)
     }
 
-    fn rows(&self, sql: &str) -> Result<Vec<Vec<Value>>, String> {
+    fn meta(&self, key: &str) -> Result<Option<String>, String> {
         block_on(async {
-            let mut rows = self.conn.query(sql, ()).await?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next().await? {
-                let values = (0..row.column_count())
-                    .map(|i| row.get_value(i))
-                    .collect::<Result<Vec<_>, _>>()?;
-                out.push(values);
-            }
-            Ok::<_, turso::Error>(out)
+            let mut rows = self
+                .conn
+                .query("SELECT value FROM meta WHERE key = ?1", [key])
+                .await?;
+            rows.next().await?.map(|row| row.get(0)).transpose()
         })
         .map_err(db_err)
     }
 
     fn load(&mut self) -> Result<(), String> {
-        self.exec(SCHEMA)?;
-        let version = self.rows("SELECT value FROM meta WHERE key = 'schema'")?;
-        if version.first().map(|r| text(&r[0])) != Some(SCHEMA_VERSION.to_string()) {
-            let drops: String = TABLES
-                .iter()
-                .map(|t| format!("DROP TABLE IF EXISTS {t};"))
-                .collect();
-            self.exec(&drops)?;
-            self.exec(SCHEMA)?;
+        self.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
+        if self.meta("schema")?.as_deref() != Some(SCHEMA_VERSION) {
+            // Keep CUDA configuration across upgrades. The other tables from
+            // schema 10 are superseded by the snapshot and answers records.
             self.exec(&format!(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', '{SCHEMA_VERSION}')"
+                "BEGIN;
+                 DROP TABLE IF EXISTS toolchain;
+                 DROP TABLE IF EXISTS packages;
+                 DROP TABLE IF EXISTS headers;
+                 DROP TABLE IF EXISTS pkg_flags;
+                 DROP TABLE IF EXISTS sources;
+                 CREATE TABLE sources (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL,
+                     size INTEGER NOT NULL, includes TEXT NOT NULL);
+                 DELETE FROM meta WHERE key IN ('snapshot', 'answers');
+                 INSERT OR REPLACE INTO meta VALUES ('schema', '{SCHEMA_VERSION}');
+                 COMMIT;"
             ))?;
             return Ok(());
         }
 
-        if let Some(row) = self.rows(
-            "SELECT fingerprint, include_dirs, builtin_dirs, lib_dirs, default_lib_dirs, pc_dirs, pkg_config FROM toolchain",
-        )?
-        .first()
-        {
-            let packages = self
-                .rows("SELECT name, include_dirs, cflags, libs, declared_libraries FROM packages ORDER BY ord")?
-                .iter()
-                .map(|r| Package {
-                    name: text(&r[0]),
-                    include_dirs: paths(&r[1]),
-                    cflags: list(&r[2]),
-                    libs: list(&r[3]),
-                    declared_libraries: list(&r[4]),
-                })
-                .collect();
-            let snapshot = Snapshot {
-                include_dirs: paths(&row[1]),
-                builtin_dirs: paths(&row[2]),
-                lib_dirs: paths(&row[3]),
-                default_lib_dirs: paths(&row[4]),
-                pc_dirs: paths(&row[5]),
-                packages,
-                pkg_config: matches!(row[6], Value::Integer(1)),
-            };
-            self.stored = Some((text(&row[0]), snapshot));
-        }
-
-        for r in self.rows("SELECT include_name, kind, name, dir FROM headers")? {
-            let dep = match (text(&r[1]).as_str(), &r[3]) {
-                ("pkg", _) => Some(SysDep::Pkg(text(&r[2]))),
-                ("openmp", _) => Some(SysDep::OpenMp),
-                ("cudart", _) => Some(SysDep::CudaRuntime),
-                ("lib", Value::Null) => Some(SysDep::Lib {
-                    name: text(&r[2]),
-                    dir: None,
-                }),
-                ("lib", dir) => Some(SysDep::Lib {
-                    name: text(&r[2]),
-                    dir: Some(PathBuf::from(text(dir))),
-                }),
-                _ => None,
-            };
-            self.headers.insert(text(&r[0]), dep);
-        }
-        for r in self.rows("SELECT name, cflags, libs FROM pkg_flags")? {
-            self.flags.insert(text(&r[0]), (list(&r[1]), list(&r[2])));
-        }
-        for r in self.rows("SELECT path, mtime, size, includes FROM sources")? {
-            self.index
-                .entries
-                .insert(text(&r[0]), (int(&r[1]), int(&r[2]), list(&r[3])));
-        }
-        Ok(())
+        // Snapshot and answers each change as a unit. Source scans are
+        // independent, so keep one row per file for incremental updates.
+        self.stored = self
+            .meta("snapshot")?
+            .and_then(|json| serde_json::from_str(&json).ok());
+        self.answers = self
+            .meta("answers")?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        block_on(async {
+            let mut rows = self
+                .conn
+                .query("SELECT path, mtime, size, includes FROM sources", ())
+                .await?;
+            while let Some(row) = rows.next().await? {
+                if let Ok(includes) = serde_json::from_str(&row.get::<String>(3)?) {
+                    self.index
+                        .entries
+                        .insert(row.get(0)?, (row.get(1)?, row.get(2)?, includes));
+                }
+            }
+            Ok(())
+        })
+        .map_err(db_err)
     }
 
     pub fn cuda_architecture(&self) -> Result<Option<String>, String> {
-        Ok(self
-            .rows("SELECT value FROM meta WHERE key = 'cuda_architecture'")?
-            .first()
-            .map(|row| text(&row[0])))
+        self.meta("cuda_architecture")
     }
 
     pub fn save_cuda_architecture(&self, architecture: &str) -> Result<(), String> {
-        self.exec(&format!(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('cuda_architecture', {})",
-            quote(architecture)
-        ))
+        block_on(
+            self.conn
+                .execute(SAVE_META, ["cuda_architecture", architecture]),
+        )
+        .map_err(db_err)?;
+        Ok(())
     }
 
     /// True if this run had to ask the compiler and pkg-config again.
@@ -336,21 +288,15 @@ impl Cache {
     /// The system description: from the cache when its fingerprint still
     /// matches, otherwise detected again.
     pub fn system(&mut self, cross: Option<&cross::Target>) -> System {
-        if let Some((fingerprint, snapshot)) = self.stored.take()
-            && snapshot.fingerprint() == fingerprint
+        if let Some((fingerprint, snapshot)) = &self.stored
+            && snapshot.fingerprint() == *fingerprint
         {
-            let headers = std::mem::take(&mut self.headers);
-            let flags = std::mem::take(&mut self.flags);
-            // Keep copies to know what changed when saving.
-            self.headers = headers.clone();
-            self.flags = flags.clone();
-            self.stored = Some((fingerprint, snapshot.clone()));
-            return System::new(snapshot, headers, flags);
+            let (headers, flags) = self.answers.clone();
+            return System::new(snapshot.clone(), headers, flags);
         }
         self.redetected = true;
         self.stored = None;
-        self.headers.clear();
-        self.flags.clear();
+        self.answers = Answers::default();
         cross.map_or_else(System::detect_cached_host, |target| {
             System::detect(Some(target))
         })
@@ -363,100 +309,53 @@ impl Cache {
     /// Writes back what this run learned, in one transaction. Does nothing
     /// (and touches no file) when nothing changed.
     pub fn save(&mut self, system: &System, index: IncludeIndex) -> Result<(), String> {
-        let (headers, flags) = system.answers();
-        let mut sql = String::new();
-
-        if self.redetected {
-            let snap = system.snapshot();
-            sql.push_str("DELETE FROM toolchain; DELETE FROM packages; DELETE FROM headers; DELETE FROM pkg_flags;");
-            sql.push_str(&format!(
-                "INSERT INTO toolchain VALUES ({}, {}, {}, {}, {}, {}, {});",
-                quote(&snap.fingerprint()),
-                quote(&join_paths(&snap.include_dirs)),
-                quote(&join_paths(&snap.builtin_dirs)),
-                quote(&join_paths(&snap.lib_dirs)),
-                quote(&join_paths(&snap.default_lib_dirs)),
-                quote(&join_paths(&snap.pc_dirs)),
-                i32::from(snap.pkg_config),
-            ));
-            for chunk in snap.packages.chunks(200).enumerate() {
-                let (n, packages) = chunk;
-                let values: Vec<String> = packages
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        format!(
-                            "({}, {}, {}, {}, {}, {})",
-                            n * 200 + i,
-                            quote(&p.name),
-                            quote(&join_paths(&p.include_dirs)),
-                            quote(&p.cflags.join("\n")),
-                            quote(&p.libs.join("\n")),
-                            quote(&p.declared_libraries.join("\n"))
-                        )
-                    })
-                    .collect();
-                sql.push_str(&format!(
-                    "INSERT INTO packages VALUES {};",
-                    values.join(", ")
-                ));
-            }
-        }
-
-        for (include, dep) in &headers {
-            if self.headers.get(include) == Some(dep) {
-                continue;
-            }
-            let (kind, name, dir) = match dep {
-                None => ("NULL".to_string(), "NULL".to_string(), "NULL".to_string()),
-                Some(SysDep::Pkg(name)) => (quote("pkg"), quote(name), "NULL".into()),
-                Some(SysDep::OpenMp) => (quote("openmp"), "NULL".into(), "NULL".into()),
-                Some(SysDep::CudaRuntime) => (quote("cudart"), "NULL".into(), "NULL".into()),
-                Some(SysDep::Lib { name, dir }) => (
-                    quote("lib"),
-                    quote(name),
-                    dir.as_ref()
-                        .map_or("NULL".into(), |d| quote(&d.to_string_lossy())),
-                ),
-            };
-            sql.push_str(&format!(
-                "INSERT OR REPLACE INTO headers VALUES ({}, {kind}, {name}, {dir});",
-                quote(include)
-            ));
-        }
-        for (name, (cflags, libs)) in &flags {
-            if self.flags.get(name) == Some(&(cflags.clone(), libs.clone())) {
-                continue;
-            }
-            sql.push_str(&format!(
-                "INSERT OR REPLACE INTO pkg_flags VALUES ({}, {}, {});",
-                quote(name),
-                quote(&cflags.join("\n")),
-                quote(&libs.join("\n"))
-            ));
-        }
-
-        for path in &index.changed {
-            let (mtime, size, includes) = &index.entries[path];
-            sql.push_str(&format!(
-                "INSERT OR REPLACE INTO sources VALUES ({}, {mtime}, {size}, {});",
-                quote(path),
-                quote(&includes.join("\n"))
-            ));
-        }
-        for path in index.entries.keys().filter(|p| !index.seen.contains(*p)) {
-            sql.push_str(&format!(
-                "DELETE FROM sources WHERE path = {};",
-                quote(path)
-            ));
-        }
-
-        if sql.is_empty() {
+        let answers = system.answers();
+        let mut removed = index
+            .entries
+            .keys()
+            .filter(|p| !index.seen.contains(*p))
+            .peekable();
+        if !self.redetected
+            && answers == self.answers
+            && index.changed.is_empty()
+            && removed.peek().is_none()
+        {
             return Ok(());
         }
-        self.exec(&format!("BEGIN; {sql} COMMIT;"))?;
-        self.headers = headers;
-        self.flags = flags;
+        block_on(async {
+            let tx = self.conn.transaction().await?;
+            if self.redetected {
+                let snapshot = system.snapshot();
+                let json = serde_json::to_string(&(snapshot.fingerprint(), snapshot))?;
+                tx.execute(SAVE_META, ["snapshot", &json]).await?;
+            }
+            if self.redetected || answers != self.answers {
+                let json = serde_json::to_string(&answers)?;
+                tx.execute(SAVE_META, ["answers", &json]).await?;
+            }
+            let mut upsert = tx
+                .prepare("INSERT OR REPLACE INTO sources VALUES (?1, ?2, ?3, ?4)")
+                .await?;
+            for path in &index.changed {
+                let (mtime, size, includes) = &index.entries[path];
+                upsert
+                    .execute((
+                        path.as_str(),
+                        *mtime,
+                        *size,
+                        serde_json::to_string(includes)?,
+                    ))
+                    .await?;
+            }
+            let mut delete = tx.prepare("DELETE FROM sources WHERE path = ?1").await?;
+            for path in removed {
+                delete.execute([path.as_str()]).await?;
+            }
+            tx.commit().await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })
+        .map_err(|e| e.to_string())?;
+        self.answers = answers;
         Ok(())
     }
 }
@@ -468,46 +367,6 @@ fn remove_db_files(path: &Path) {
         p.push(suffix);
         let _ = fs::remove_file(PathBuf::from(p));
     }
-}
-
-/// An SQL string literal.
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
-fn text(v: &Value) -> String {
-    match v {
-        Value::Text(s) => s.clone(),
-        Value::Integer(i) => i.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn int(v: &Value) -> i64 {
-    match v {
-        Value::Integer(i) => *i,
-        _ => 0,
-    }
-}
-
-fn list(v: &Value) -> Vec<String> {
-    text(v)
-        .split('\n')
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect()
-}
-
-fn paths(v: &Value) -> Vec<PathBuf> {
-    list(v).into_iter().map(PathBuf::from).collect()
-}
-
-fn join_paths(paths: &[PathBuf]) -> String {
-    paths
-        .iter()
-        .map(|p| p.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 #[cfg(test)]
@@ -550,6 +409,7 @@ mod tests {
     }
 
     use super::*;
+    use easypp_deps::system::{Package, SysDep};
 
     #[test]
     #[cfg_attr(miri, ignore = "opens a Turso database on the host filesystem")]
@@ -580,7 +440,14 @@ mod tests {
             }),
         );
         headers.insert("stdio.h".to_string(), None);
-        let system = System::new(snapshot.clone(), headers.clone(), HashMap::new());
+        let flags = HashMap::from([(
+            "it's".into(),
+            (
+                vec!["-DLINE=a\nb".into(), String::new()],
+                vec!["-lfoo".into()],
+            ),
+        )]);
+        let system = System::new(snapshot.clone(), headers.clone(), flags.clone());
 
         {
             let mut cache = Cache::open(dir.path()).unwrap();
@@ -593,7 +460,7 @@ mod tests {
         assert_eq!(fingerprint, snapshot.fingerprint());
         let loaded = cache.system(None);
         assert!(!cache.redetected());
-        assert_eq!(loaded.answers().0, headers);
+        assert_eq!(loaded.answers(), (headers, flags));
     }
 
     #[test]
