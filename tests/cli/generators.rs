@@ -7,6 +7,14 @@ use std::{
 };
 
 #[test]
+fn builds_when_easypp_is_a_file_in_the_project_root() {
+    let project = Project::new("standalone-easypp");
+    project.write("easypp", "standalone executable placeholder");
+    let result = project.ok(&["run", "--release"]);
+    assert!(result.contains("Hello, world!"), "{result}");
+}
+
+#[test]
 fn tracked_generator_plan_is_reused_and_notices_new_inputs() {
     if !have("python3") {
         return;
