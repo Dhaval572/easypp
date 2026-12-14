@@ -7,7 +7,7 @@ use easypp_core::{
     source::{Lang, OPENMP_PRAGMA},
     toolchain, ui,
 };
-use easypp_deps::{conan, system};
+use easypp_deps::{conan, dependency, system};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -98,16 +98,34 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
     if let Some(root) = root {
         std::env::set_current_dir(&root)
             .map_err(|e| format!("cannot enter {}: {e}", root.display()))?;
-        if opts.cross.is_none() {
-            conan::configure(&root, opts);
-            if root.join("conanfile.txt").is_file() {
-                ok &= check_conan(&root, opts);
+        let manager = dependency::configure(&root, opts, false)?;
+        if manager == dependency::Kind::Conan && opts.cross.is_none() {
+            ok &= check_conan(&root, opts);
+        } else if manager != dependency::Kind::None {
+            let name = dependency::name(manager);
+            match dependency::require_installed(&root, opts) {
+                Ok(()) => ui::status("Found", &format!("{name} dependency metadata")),
+                Err(error) if opts.cross.is_some() => {
+                    ui::error(&error);
+                    ok = false;
+                }
+                Err(error) => {
+                    let executable = name.to_ascii_lowercase();
+                    let found = process::in_path(&executable)
+                        || (manager == dependency::Kind::Vcpkg
+                            && std::env::var_os("VCPKG_ROOT").is_some_and(|dir| {
+                                Path::new(&dir)
+                                    .join(format!("vcpkg{}", std::env::consts::EXE_SUFFIX))
+                                    .is_file()
+                            }));
+                    if found {
+                        ui::warn(&error);
+                    } else {
+                        ui::error(&format!("{name} is missing. Put {executable} on PATH."));
+                        ok = false;
+                    }
+                }
             }
-        } else if root.join("conanfile.txt").is_file() {
-            ui::error(
-                "This cross target does not use Conan dependencies. Install the ARM64 packages in its sysroot.",
-            );
-            ok = false;
         }
         if explain
             && let Ok(modules) = std::env::var("LOADEDMODULES")
@@ -326,7 +344,7 @@ fn probe(
 }
 
 fn check_conan(root: &Path, opts: &Options) -> bool {
-    let ready = conan::require_installed(root, opts);
+    let ready = dependency::require_installed(root, opts);
     let mut ok = tool(
         "pkg-config",
         "Install pkg-config or pkgconf for Conan package discovery.",

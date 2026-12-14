@@ -24,7 +24,7 @@ use easypp_core::{
     options::Options,
     process, source, toolchain, ui,
 };
-use easypp_deps::{conan, qt, system::SysDep};
+use easypp_deps::{dependency, qt, system::SysDep};
 #[cfg(target_os = "linux")]
 use easypp_hpc::{self as hpc, slurm};
 use easypp_platforms::{firmware, kernel};
@@ -344,9 +344,13 @@ fn run_action(
         }
     }
 
-    if opts.cross.is_none() {
-        conan::configure(&root, &opts);
-    }
+    let add_package = matches!(
+        action,
+        Actions::Deps {
+            action: DependencyAction::Add { .. }
+        }
+    );
+    dependency::configure(&root, &opts, add_package)?;
     if matches!(action, Actions::Watch) {
         watch::run(&root, &mut opts);
     }
@@ -360,7 +364,7 @@ fn run_action(
                 } => (references, install.into_flags()),
                 DependencyAction::Install(install) => (Vec::new(), install.into_flags()),
             };
-            conan::install(&references, &args, &opts)?;
+            dependency::install(&root, &opts, &references, &args)?;
             return Ok(ExitCode::SUCCESS);
         }
         Actions::Clean => {
@@ -452,7 +456,7 @@ fn run_action(
                 | Actions::Test(_)
         )
     {
-        conan::ensure_installed(&root, &opts)?;
+        dependency::ensure_installed(&root, &opts)?;
     }
     // A package can change its flags without changing its version or the
     // modification time of the directory containing its metadata.

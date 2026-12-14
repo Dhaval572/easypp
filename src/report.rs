@@ -8,7 +8,7 @@ use easypp_core::{
     cross, generated, layout, options::Options, process, source::Lang, toolchain, ui,
 };
 use easypp_deps::{
-    conan, kde,
+    dependency, kde,
     system::{self, SysDep},
 };
 use serde_json::{Value, json};
@@ -353,7 +353,7 @@ fn dependency(dependency: &SysDep, opts: &Options) -> Value {
             json!({
                 "name": name,
                 "label": label,
-                "provider": if conan::provides(name) { "conan" } else { "pkg-config" },
+                "provider": dependency::provider(name).unwrap_or("pkg-config").to_ascii_lowercase(),
                 "version": version,
                 "metadata": metadata,
             })

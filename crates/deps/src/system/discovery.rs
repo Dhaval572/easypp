@@ -269,7 +269,7 @@ impl Snapshot {
                 process::file_stamp(Some(dir))
             ));
         }
-        for file in crate::conan::metadata_files() {
+        for file in crate::dependency::metadata_files() {
             parts.push(format!(
                 "{} {}",
                 file.display(),
@@ -454,10 +454,10 @@ fn compiler_lib_dirs(driver: &toolchain::Compiler, flags: &[String]) -> Vec<Path
 }
 
 fn pkg_config_paths() -> Vec<PathBuf> {
-    crate::conan::package_dir()
-        .into_iter()
+    crate::dependency::metadata_dirs()
+        .iter()
         .filter(|path| path.is_dir())
-        .map(Path::to_path_buf)
+        .cloned()
         .chain(
             std::env::var_os("PKG_CONFIG_PATH")
                 .iter()
@@ -469,9 +469,11 @@ fn pkg_config_paths() -> Vec<PathBuf> {
 fn host_cache_path() -> Option<PathBuf> {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
-    // Keep Conan overlays and explicit compiler options, including relative
+    // Keep package-manager overlays and explicit compiler options, including relative
     // response files and search flags, in the checkout's existing cache.
-    if crate::conan::package_dir().is_some_and(Path::is_dir)
+    if crate::dependency::metadata_dirs()
+        .iter()
+        .any(|dir| dir.is_dir())
         || [Lang::C, Lang::Cpp].into_iter().any(|lang| {
             !toolchain::host(lang).args().is_empty()
                 || toolchain::compile_flags(lang).next().is_some()

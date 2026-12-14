@@ -30,7 +30,7 @@ use easypp_core::{
     ui,
 };
 use easypp_deps::{
-    codegen, conan, gettext, grammar, qt,
+    codegen, dependency, gettext, grammar, qt,
     system::{SysDep, System},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -265,11 +265,7 @@ fn load_project(
     if let Some(target) = &opts.cross {
         target.check_sysroot()?;
     }
-    if opts.cross.is_none() {
-        conan::require_installed(root, opts)?;
-    } else if root.join("conanfile.txt").is_file() {
-        return Err("This cross target does not use Conan dependencies. Install the ARM64 packages in its sysroot.".into());
-    }
+    dependency::require_installed(root, opts)?;
     let generated = generate()?;
     let mut cache = if opts.cache {
         match Cache::open(&opts.cache_dir()) {

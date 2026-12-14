@@ -43,7 +43,7 @@ pub struct BuildArgs {
     /// Ignore the discovery cache for this invocation.
     #[arg(long, global = true)]
     no_cache: bool,
-    /// Use installed dependencies and modules without provisioning Conan or EasyBuild packages.
+    /// Use installed dependencies and modules without provisioning packages or EasyBuild modules.
     #[arg(long, global = true)]
     no_provision: bool,
     /// Disable AddressSanitizer and UBSan in Debug builds.
@@ -122,7 +122,7 @@ pub enum Actions {
     Init,
     /// Compile the project's libraries and executables.
     #[command(
-        after_help = "Example: easypp build --release -j4\n\nMissing or stale Conan dependencies are installed automatically except with --no-provision or --frozen."
+        after_help = "Example: easypp build --release -j4\n\nMissing or stale managed dependencies are installed automatically except with --no-provision or --frozen."
     )]
     Build {
         #[command(flatten)]
@@ -173,7 +173,7 @@ pub enum Actions {
         #[arg(long, default_value_t = 120, value_parser = value_parser!(u64).range(1..))]
         timeout: u64,
     },
-    /// Manage Conan dependencies recorded in conanfile.txt.
+    /// Manage project dependencies.
     #[command(
         after_help = "Find more help with `easypp help deps add` or `easypp help deps install`."
     )]
@@ -272,7 +272,7 @@ pub struct ReportArgs {
 
 #[derive(Subcommand)]
 pub enum DependencyAction {
-    /// Add or update package references and install them.
+    /// Add or update Conan package references and install them.
     #[command(after_help = "Example: easypp deps add zlib/1.3.1 --release")]
     Add {
         /// Conan package references, such as zlib/1.3.1.
@@ -281,8 +281,8 @@ pub enum DependencyAction {
         #[command(flatten)]
         install: ConanArgs,
     },
-    /// Install dependencies already recorded in conanfile.txt.
-    #[command(after_help = "Example: easypp deps install --release --build-missing")]
+    /// Install dependencies recorded in the selected manager’s manifest.
+    #[command(after_help = "Example: easypp deps install --release")]
     Install(ConanArgs),
 }
 

@@ -136,7 +136,9 @@ impl SysDep {
 
     pub fn label(&self) -> String {
         match self {
-            SysDep::Pkg(name) if crate::conan::provides(name) => format!("{name} (Conan)"),
+            SysDep::Pkg(name) if let Some(manager) = crate::dependency::provider(name) => {
+                format!("{name} ({manager})")
+            }
             SysDep::Pkg(name) => name.clone(),
             SysDep::OpenMp => "openmp".into(),
             SysDep::CudaRuntime => "CUDA runtime".into(),
@@ -166,7 +168,7 @@ pub struct System {
     by_name: HashMap<String, usize>,
     by_exact_name: HashMap<String, usize>,
     versioned_packages: HashMap<String, (Vec<u32>, usize)>,
-    conan_packages: Vec<usize>,
+    managed_packages: Vec<usize>,
     resolved: RefCell<HashMap<String, Option<SysDep>>>,
     pkg_flags: RefCell<HashMap<String, Flags>>,
     component_flags: RefCell<HashMap<String, Vec<String>>>,
@@ -210,7 +212,7 @@ impl System {
                 }
             }
         }
-        let conan_packages = crate::conan::metadata_files()
+        let managed_packages = crate::dependency::metadata_files()
             .iter()
             .filter_map(|path| path.file_stem()?.to_str())
             .filter_map(|name| by_exact_name.get(name).copied())
@@ -221,7 +223,7 @@ impl System {
             by_name,
             by_exact_name,
             versioned_packages,
-            conan_packages,
+            managed_packages,
             resolved: RefCell::new(resolved),
             pkg_flags: RefCell::new(pkg_flags),
             component_flags: RefCell::new(HashMap::new()),
@@ -488,14 +490,14 @@ impl System {
             );
         }
 
-        // Prefer a selected Conan package that actually ships this header.
+        // Prefer a selected managed package that actually ships this header.
         // This also covers headers that have a system copy under /usr/include.
-        let mut conan_matches = self
-            .conan_packages
+        let mut managed_matches = self
+            .managed_packages
             .iter()
             .map(|&i| &self.snapshot.packages[i])
             .filter(|p| p.include_dirs.iter().any(|dir| dir.join(include).is_file()));
-        if let Some(first) = conan_matches.next() {
+        if let Some(first) = managed_matches.next() {
             // Components such as gtest and gmock can share an include directory.
             let names: Vec<_> = candidates(include)
                 .iter()
@@ -503,12 +505,12 @@ impl System {
                 .collect();
             let rank = |p: &Package| names.iter().position(|name| *name == normalize(&p.name));
             let package = std::iter::once(first)
-                .chain(conan_matches)
+                .chain(managed_matches)
                 .min_by_key(|p| rank(p).unwrap_or(usize::MAX))
                 .unwrap();
             return (
                 Some(SysDep::Pkg(package.name.clone())),
-                "selected Conan package supplies the header",
+                "selected managed package supplies the header",
             );
         }
 
@@ -700,8 +702,8 @@ impl System {
             match dep {
                 SysDep::Pkg(name) => {
                     let flags = self.flags_for(name).1;
-                    if !cfg!(windows) && crate::conan::provides(name) {
-                        // RPATH also covers indirect shared libraries in Conan's cache.
+                    if !cfg!(windows) && crate::dependency::provider(name).is_some() {
+                        // RPATH also covers indirect shared libraries in manager prefixes.
                         all.extend(
                             flags
                                 .iter()
@@ -741,7 +743,7 @@ impl System {
     fn component_link_flags(&self, name: &str, libs: &[String]) -> Vec<String> {
         if !cfg!(target_os = "linux")
             || !self.snapshot.pkg_config
-            || crate::conan::provides(name)
+            || crate::dependency::provider(name).is_some()
             || HEADER_PROVIDERS
                 .as_ref()
                 .is_ok_and(|pins| pins.values().any(|pin| pin == name))
@@ -756,7 +758,7 @@ impl System {
         if let [base_library] = base.declared_libraries.as_slice() {
             let base_flag = format!("-l{base_library}");
             for package in &self.snapshot.packages {
-                if crate::conan::provides(&package.name)
+                if crate::dependency::provider(&package.name).is_some()
                     || package.name.len() <= name.len()
                     || !package.name.starts_with(name)
                     || package.cflags != base.cflags

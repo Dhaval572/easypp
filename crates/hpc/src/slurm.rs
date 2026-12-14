@@ -150,6 +150,22 @@ pub(super) fn uses_pmix() -> bool {
                 && env::var(MPI_TYPE).is_ok_and(|value| value.starts_with("pmix"))))
 }
 
+fn in_task_step() -> bool {
+    let step = ["SLURM_STEP_ID", "SLURM_STEPID"]
+        .into_iter()
+        .find_map(|name| env::var(name).ok().filter(|value| !value.is_empty()));
+    if let Some(step) = step {
+        // Slurm reserves the upper IDs for steps such as batch and interactive.
+        const MAX_NORMAL_STEP_ID: u32 = 0xfffffff0;
+        return step.parse::<u32>().is_ok_and(|id| id < MAX_NORMAL_STEP_ID);
+    }
+
+    // salloc can start a PTY without exporting a step ID. PMI variables
+    // inherited by that shell are not proof that we are inside an MPI task.
+    env::var_os("SLURM_PTY_PORT").is_none()
+        && (env::var_os("PMIX_RANK").is_some() || env::var_os("PMI_RANK").is_some())
+}
+
 pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
     let Some(job) = job_id() else {
         if env::var_os(ALLOCATING).is_some() {
@@ -161,13 +177,7 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
         return Ok(None);
     };
 
-    // Batch shells can still start a job step. Numeric step IDs belong to srun.
-    let in_step = env::var("SLURM_STEP_ID")
-        .is_ok_and(|step| !step.is_empty() && step.bytes().all(|c| c.is_ascii_digit()))
-        || env::var_os("PMIX_RANK").is_some()
-        || env::var_os("PMI_RANK").is_some()
-        || env::var_os(JOB).as_ref() == Some(&job);
-    if in_step {
+    if env::var_os(JOB).as_ref() == Some(&job) || in_task_step() {
         return Ok(None);
     }
 
@@ -195,6 +205,8 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
         .env(PLAN, &plan_path)
         .env(PHASE, "prepare")
         .env(MPI_TYPE, mpi_type)
+        .env_remove("PMI_RANK")
+        .env_remove("PMIX_RANK")
         .env_remove(EASYBUILD_PREFIX)
         .env_remove("BASH_ENV");
     if let Some(prefix) = env::var_os("EASYBUILD_PREFIX").filter(|prefix| !prefix.is_empty()) {
@@ -226,6 +238,8 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
     ui::status("Launching", &format!("Slurm job {}", job.to_string_lossy()));
     Command::new("bash")
         .env_remove("BASH_ENV")
+        .env_remove("PMI_RANK")
+        .env_remove("PMIX_RANK")
         .env(JOB, job)
         .env(PLAN, plan_path)
         .env(PHASE, "launch")

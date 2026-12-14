@@ -532,7 +532,32 @@ by their selected programs. Use `build --libs` to build every library. Shared
 builds keep available libraries up to date for programs that load plugins at
 runtime.
 
-## Conan packages
+## Dependency managers
+
+Easypp selects a dependency manager from the manifest at the project root.
+
+| Manifest | Manager |
+|---|---|
+| `conanfile.txt` | Conan 2 |
+| `vcpkg.json` | vcpkg in manifest mode |
+| `spack.yaml` | Spack environment |
+
+If a project has several manifests, select one in `easypp.conf`:
+
+```toml
+dependency_manager = "vcpkg"
+```
+
+The other values are `"conan"`, `"spack"`, and `"none"`. With no manifest
+and no selection, Easypp uses its usual system dependency discovery.
+
+Builds install missing or stale managed dependencies. Use
+`easypp deps install` to install explicitly, or `--no-provision` to
+require an up-to-date installation. For managed libraries, Easypp reads
+the selected manager’s pkg-config files. The ARM64 Linux cross target uses
+packages from its sysroot.
+
+### Conan
 
 With pkg-config and Clang installed, add a dependency from the project directory.
 Easypp uses Conan 2 on PATH or installs it for your user with pipx or uv.
@@ -572,6 +597,24 @@ Configure exported CMake builds for the profile used to run `easypp export-cmake
 
 See [the compressed JSON example](https://github.com/tcanabrava/easypp-examples/tree/main/default/conan/conan-json/README.md) for zlib,
 nlohmann/json, and GoogleTest in one project.
+
+### vcpkg
+
+Put `vcpkg` on PATH or set `VCPKG_ROOT` to its installation. List ports in
+`vcpkg.json` and use the manifest’s baseline and overrides to control versions.
+Easypp installs into `build/vcpkg/` and selects Debug or Release pkg-config
+files from the same triplet installation. It defaults to the native Linux or
+macOS triplet. Use `VCPKG_DEFAULT_TRIPLET` to select a compatible triplet.
+
+### Spack
+
+Put `spack` on PATH and commit `spack.yaml` together with `spack.lock` if
+you want to pin the resolved packages. Easypp uses the environment’s default
+view, `.spack-env/view`. Set `view: true` in the manifest to enable it.
+Spack supplies the same environment to Easypp’s Debug and Release builds.
+
+For vcpkg and Spack, edit the manifest to add or change a dependency.
+`easypp deps add name/version` uses Conan’s recipe syntax.
 
 ## Installing a project
 

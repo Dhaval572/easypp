@@ -11,6 +11,7 @@ mod beginner;
 mod build_selection;
 mod conan;
 mod cuda;
+mod dependency_managers;
 mod desktop;
 mod doctor;
 mod easybuild;

@@ -12,7 +12,7 @@ use easypp_core::{
     source::Lang,
 };
 use easypp_deps::{
-    codegen, conan, gettext, glib, grammar, kde, protobuf, qt, soap, system::SysDep,
+    codegen, dependency, gettext, glib, grammar, kde, protobuf, qt, soap, system::SysDep,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -539,16 +539,29 @@ endif()
         let _ = writeln!(w, "set(EASYPP_WARNINGS {})\n", builder::WARNINGS.join(" "));
     }
     if !pkgs.is_empty() {
-        if pkgs.iter().any(|name| conan::provides(name))
-            && let Some(dir) = conan::package_dir()
-            && let Ok(dir) = dir.strip_prefix(&project.root)
-        {
-            check_path(dir)?;
-            let _ = writeln!(
-                w,
-                "set(ENV{{PKG_CONFIG_PATH}} \"${{CMAKE_CURRENT_SOURCE_DIR}}/{}:$ENV{{PKG_CONFIG_PATH}}\")",
-                quoted_body(&dir.to_string_lossy())
-            );
+        if pkgs.iter().any(|name| dependency::provider(name).is_some()) {
+            let mut paths = Vec::new();
+            for dir in dependency::metadata_dirs()
+                .iter()
+                .filter(|dir| dir.is_dir())
+            {
+                let relative = dir.strip_prefix(&project.root).unwrap_or(dir);
+                check_path(relative)?;
+                let body = quoted_body(&relative.as_os_str().to_string_lossy());
+                paths.push(if relative.is_absolute() {
+                    body
+                } else {
+                    format!("${{CMAKE_CURRENT_SOURCE_DIR}}/{body}")
+                });
+            }
+            if !paths.is_empty() {
+                let separator = if cfg!(windows) { ";" } else { ":" };
+                let _ = writeln!(
+                    w,
+                    "set(ENV{{PKG_CONFIG_PATH}} \"{}{separator}$ENV{{PKG_CONFIG_PATH}}\")",
+                    paths.join(separator)
+                );
+            }
         }
         let _ = writeln!(w, "find_package(PkgConfig REQUIRED)");
         for pkg in &pkgs {

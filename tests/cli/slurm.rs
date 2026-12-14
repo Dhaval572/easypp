@@ -71,6 +71,8 @@ esac
         r#"#!/bin/sh
 set -eu
 log="$EASYPP_SLURM_PHASE-options"
+test -z "${PMI_RANK+x}"
+test -z "${PMIX_RANK+x}"
 printf 'step\n' >> "$log"
 tasks=1
 while [ "${1#--}" != "$1" ]; do
@@ -105,7 +107,8 @@ while [ "${1#--}" != "$1" ]; do
     esac
     shift
 done
-SLURM_JOB_ID=456 exec "$@"
+SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
+    SLURM_PTY_PORT=43239 SLURM_PROCID=0 SLURM_MPI_TYPE=pmix exec "$@"
 "#,
     );
     for tool in ["lmod", "salloc", "srun"] {
@@ -134,6 +137,8 @@ SLURM_JOB_ID=456 exec "$@"
             .env_remove("LOADEDMODULES")
             .env_remove("SLURM_JOB_ID")
             .env_remove("SLURM_STEP_ID")
+            .env_remove("SLURM_STEPID")
+            .env_remove("SLURM_PTY_PORT")
             .env_remove("SLURM_MPI_TYPE")
             .env_remove("PMIX_RANK")
             .env_remove("PMI_RANK")
@@ -142,6 +147,8 @@ SLURM_JOB_ID=456 exec "$@"
         if active_allocation {
             command
                 .env("SLURM_JOB_ID", "123")
+                .env("SLURM_PTY_PORT", "12345")
+                .env("PMI_RANK", "0")
                 .env("SLURM_NTASKS", "4")
                 .env("SLURM_CPUS_PER_TASK", "2");
         }

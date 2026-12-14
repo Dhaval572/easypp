@@ -11,9 +11,6 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
-use std::sync::OnceLock;
-
-static PACKAGE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 fn wait_for_conan(command: &mut Command, operation: &str) -> io::Result<ExitStatus> {
     let mut child = command.spawn()?;
@@ -25,20 +22,8 @@ fn wait_for_conan(command: &mut Command, operation: &str) -> io::Result<ExitStat
     })
 }
 
-pub fn configure(root: &Path, opts: &Options) {
-    let _ = PACKAGE_DIR.set(root.join(BUILD_DIR).join("conan").join(opts.profile()));
-}
-
-pub fn package_dir() -> Option<&'static Path> {
-    PACKAGE_DIR.get().map(PathBuf::as_path)
-}
-
-pub fn provides(name: &str) -> bool {
-    package_dir().is_some_and(|dir| dir.join(format!("{name}.pc")).is_file())
-}
-
-pub fn metadata_files() -> Vec<PathBuf> {
-    package_dir().map_or_else(Vec::new, package_metadata)
+pub(crate) fn package_dir(root: &Path, opts: &Options) -> PathBuf {
+    root.join(BUILD_DIR).join("conan").join(opts.profile())
 }
 
 fn package_metadata(directory: &Path) -> Vec<PathBuf> {
@@ -96,50 +81,26 @@ fn read_input(path: &Path) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-fn needs_install(root: &Path) -> Result<bool, String> {
+pub(crate) fn needs_install(root: &Path, opts: &Options) -> Result<bool, String> {
     let Some(manifest) = read_input(&root.join(MANIFEST))? else {
         return Ok(false);
     };
-    let installed = package_dir().unwrap();
-    if !metadata_directory(installed)? {
+    let installed = package_dir(root, opts);
+    if !metadata_directory(&installed)? {
         return Ok(true);
     }
     let lockfile = read_input(&root.join(LOCKFILE))?;
     Ok(Some(manifest) != read_input(&installed.join(MANIFEST))?
         || lockfile != read_input(&installed.join(LOCKFILE))?
-        || Some(install_context(installed)) != read_input(&installed.join(INSTALL_CONTEXT))?)
+        || Some(install_context(&installed)) != read_input(&installed.join(INSTALL_CONTEXT))?)
 }
 
-pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
-    if !opts.provision {
-        return require_installed(root, opts);
-    }
-    if needs_install(root)? {
-        ui::status(
-            "Installing",
-            &format!("Conan dependencies for {}", opts.profile()),
-        );
-        install(&[], &["--build=missing".into()], opts)?;
-    }
-    Ok(())
-}
-
-pub fn require_installed(root: &Path, opts: &Options) -> Result<(), String> {
-    if needs_install(root)? {
-        let release = if opts.release { " --release" } else { "" };
-        let disabled = if opts.provision {
-            ""
-        } else {
-            "Provisioning is disabled by --no-provision. "
-        };
-        return Err(format!(
-            "{disabled}Conan metadata is missing or out of date. Run `easypp deps install{release}`."
-        ));
-    }
-    Ok(())
-}
-
-pub fn install(requested: &[String], flags: &[String], opts: &Options) -> Result<(), String> {
+pub(crate) fn install(
+    root: &Path,
+    requested: &[String],
+    flags: &[String],
+    opts: &Options,
+) -> Result<(), String> {
     if !opts.provision {
         return Err(
             "The deps command installs packages and cannot be used with --no-provision.".into(),
@@ -160,7 +121,7 @@ pub fn install(requested: &[String], flags: &[String], opts: &Options) -> Result
         return Err("Conan dependencies require pkg-config".into());
     }
 
-    let dir = package_dir().expect("configured project root");
+    let dir = package_dir(root, opts);
     let parent = dir.parent().unwrap();
     generated::ensure_directory(parent)
         .map_err(|e| format!("cannot prepare Conan directory {}: {e}", parent.display()))?;
@@ -180,10 +141,10 @@ pub fn install(requested: &[String], flags: &[String], opts: &Options) -> Result
             )
         })?;
     }
-    metadata_directory(dir)?;
+    metadata_directory(&dir)?;
     generated::create_directory(&staging)
         .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
-    let result = install_into(dir, &staging, requested, flags, opts);
+    let result = install_into(&dir, &staging, requested, flags, opts);
     // Keep the backup if rollback itself failed.
     if result.is_ok() || !staging.join("previous").exists() {
         let _ = fs::remove_dir_all(&staging);

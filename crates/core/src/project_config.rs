@@ -15,12 +15,23 @@ pub const FILE: &str = "easypp.conf";
 #[serde(deny_unknown_fields)]
 pub struct Configuration {
     pub version: Option<String>,
+    pub dependency_manager: Option<DependencyManagerKind>,
     #[serde(default)]
     pub soap: Vec<SoapBinding>,
     #[serde(default)]
     pub exclude: Vec<SourcePattern>,
     #[serde(default)]
     pub compile: Vec<CompileRule>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DependencyManagerKind {
+    #[default]
+    None,
+    Conan,
+    Vcpkg,
+    Spack,
 }
 
 #[derive(Debug)]

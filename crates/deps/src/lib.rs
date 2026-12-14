@@ -2,6 +2,7 @@
 
 pub mod codegen;
 pub mod conan;
+pub mod dependency;
 pub mod gettext;
 pub mod glib;
 pub mod grammar;
