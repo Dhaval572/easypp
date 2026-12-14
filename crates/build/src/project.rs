@@ -264,13 +264,9 @@ pub fn load_for_watch(
             inputs.extend(generated.inputs().cloned());
         })
     })?;
-    let generators = project
-        .libs
-        .values()
-        .map(|lib| &lib.codegen)
-        .chain(project.targets().map(|target| &target.codegen));
     inputs.extend(
-        generators
+        project
+            .codegen_inputs()
             .flat_map(|codegen| &codegen.soap)
             .flat_map(|binding| {
                 std::iter::once(binding.path())

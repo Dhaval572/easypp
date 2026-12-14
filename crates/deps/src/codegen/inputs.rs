@@ -74,13 +74,14 @@ impl Inputs {
 
     /// Whether any input is generated with Qt or KDE tools.
     pub fn uses_qt(&self) -> bool {
-        !(self.qt.is_empty()
-            && self.kconfig.is_empty()
-            && self.dbus.is_empty()
-            && self.translations.is_empty()
-            && self.wayland.is_empty()
-            && self.shaders.is_empty()
-            && !self.soap.iter().any(soap::Input::uses_qt))
+        self.uses_moc() || !self.qt.ui.is_empty() || self.uses_rcc() || self.uses_wayland()
+    }
+
+    fn uses_rcc(&self) -> bool {
+        !self.qt.qrc.is_empty()
+            || self.qt.qml.is_some()
+            || self.uses_translations()
+            || self.uses_shaders()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -117,74 +118,52 @@ impl Inputs {
 
     /// Generators these inputs run.
     pub fn needs(&self) -> Vec<Need> {
+        use Tool::*;
+
         let mut needs = Vec::new();
         let mut need = |used: bool, tool, feature: &str| {
             if used {
                 needs.push(Need::new(tool, feature));
             }
         };
-        need(self.uses_moc(), Tool::Moc, "Qt code generation");
-        need(!self.qt.ui.is_empty(), Tool::Uic, "Qt code generation");
-        let rcc = !self.qt.qrc.is_empty()
-            || self.qt.qml.is_some()
-            || !self.translations.is_empty()
-            || self.uses_shaders();
-        need(rcc, Tool::Rcc, "Qt code generation");
-        need(self.uses_shaders(), Tool::Qsb, "Qt shader compilation");
-        need(self.uses_dbus(), Tool::QDBusXml2Cpp, "Qt D-Bus generation");
-        need(
-            self.qt.qml.as_ref().is_some_and(|qml| qml.module.is_some()),
-            Tool::QmlTypeRegistrar,
-            "Named QML modules",
-        );
-        need(
-            !self.translations.is_empty(),
-            Tool::LRelease,
-            "Qt translations",
-        );
-        need(
-            self.translations
-                .iter()
-                .any(translations::Input::needs_conversion),
-            Tool::LConvert,
-            "Qt .po catalogs",
-        );
-        need(
-            self.uses_wayland(),
-            Tool::WaylandScanner,
-            "Wayland protocol generation",
-        );
-        need(
-            self.uses_wayland(),
-            Tool::QtWaylandScanner,
-            "Qt Wayland protocol generation",
-        );
+        let qt = "Qt code generation";
+        need(self.uses_moc(), Moc, qt);
+        need(!self.qt.ui.is_empty(), Uic, qt);
+        need(self.uses_rcc(), Rcc, qt);
+        need(self.uses_shaders(), Qsb, "Qt shader compilation");
+        need(self.uses_dbus(), QDBusXml2Cpp, "Qt D-Bus generation");
+        let named = self.qt.qml_module().is_some();
+        need(named, QmlTypeRegistrar, "Named QML modules");
+        need(self.uses_translations(), LRelease, "Qt translations");
+        let convert = self
+            .translations
+            .iter()
+            .any(translations::Input::needs_conversion);
+        need(convert, LConvert, "Qt .po catalogs");
+        let wayland = self.uses_wayland();
+        need(wayland, WaylandScanner, "Wayland protocol generation");
+        need(wayland, QtWaylandScanner, "Qt Wayland protocol generation");
         need(
             !self.kconfig.is_empty(),
-            Tool::KConfigCompiler,
+            KConfigCompiler,
             "KConfig generation",
         );
         need(
             !self.gresource.is_empty(),
-            Tool::GlibCompileResources,
+            GlibCompileResources,
             "GResource manifests",
         );
-        need(!self.gdbus.is_empty(), Tool::GdbusCodegen, "GDBus bindings");
+        need(!self.gdbus.is_empty(), GdbusCodegen, "GDBus bindings");
+
+        let protobuf_c = self.protobuf.iter().any(protobuf::Input::uses_c_plugin);
+        let grpc = self.protobuf.iter().any(protobuf::Input::uses_grpc);
         need(
             !self.protobuf.is_empty(),
-            Tool::Protoc,
+            Protoc,
             "Protocol Buffer bindings",
         );
-        need(
-            self.protobuf.iter().any(protobuf::Input::uses_c_plugin),
-            Tool::ProtocGenC,
-            "C Protocol Buffer bindings",
-        );
-        need(
-            self.protobuf.iter().any(protobuf::Input::uses_grpc),
-            Tool::GrpcCppPlugin,
-            "gRPC C++ bindings",
-        );
+        need(protobuf_c, ProtocGenC, "C Protocol Buffer bindings");
+        need(grpc, GrpcCppPlugin, "gRPC C++ bindings");
         needs.extend(self.grammar.iter().map(|input| {
             Need::new(
                 input.generator.code_generator(),
@@ -265,20 +244,14 @@ impl Inputs {
         if self.uses_qt() || !self.gresource.is_empty() {
             flags.push(format!("-I{}", gen_dir.display()));
         }
-        if !self.soap.is_empty() {
-            flags.push(format!("-I{}", gen_dir.join(soap::OUTPUT_DIR).display()));
-        }
-        if !self.protobuf.is_empty() {
-            flags.push(format!(
-                "-I{}",
-                gen_dir.join(protobuf::OUTPUT_DIR).display()
-            ));
-        }
-        if !self.gdbus.is_empty() {
-            flags.push(format!(
-                "-I{}",
-                gen_dir.join(glib::DBUS_OUTPUT_DIR).display()
-            ));
+        for (used, dir) in [
+            (!self.soap.is_empty(), soap::OUTPUT_DIR),
+            (!self.protobuf.is_empty(), protobuf::OUTPUT_DIR),
+            (!self.gdbus.is_empty(), glib::DBUS_OUTPUT_DIR),
+        ] {
+            if used {
+                flags.push(format!("-I{}", gen_dir.join(dir).display()));
+            }
         }
         flags
     }
@@ -309,7 +282,7 @@ impl Inputs {
             // qdbusxml2cpp names its generated header relative to the project root.
             flags.extend(["-iquote".into(), ".".into()]);
         }
-        if self.qt.qml.as_ref().is_some_and(|qml| qml.module.is_some()) {
+        if self.qt.qml_module().is_some() {
             flags.extend(
                 self.qt
                     .qml_header_dirs()
@@ -329,7 +302,7 @@ impl Inputs {
                 input.plan(&mut plan, ctx);
             }
             qt::plan(&mut plan, &self.qt, &self.translations, ctx);
-            let module = self.qt.qml.as_ref().and_then(|qml| qml.module.as_ref());
+            let module = self.qt.qml_module();
             shaders::plan(&mut plan, &self.shaders, module, ctx);
         }
         glib::plan(&mut plan, &self.gresource, ctx);
