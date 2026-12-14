@@ -85,13 +85,9 @@ fn defined(name: &str) -> Truth {
 /// parentheses, integer literals and macro names. Anything else (comparisons,
 /// arithmetic) makes the whole expression unknown.
 pub fn eval(expr: &str) -> Truth {
-    let tokens = tokenize(expr);
-    let mut parser = Parser {
-        tokens: &tokens,
-        pos: 0,
-    };
+    let mut parser = Parser(expr.split("//").next().unwrap_or_default());
     match parser.or() {
-        Some(value) if parser.pos == tokens.len() => value,
+        Some(value) if parser.0.trim().is_empty() => value,
         _ => Truth::Unknown,
     }
 }
@@ -102,57 +98,28 @@ pub fn ifdef(name: &str, negate: bool) -> Truth {
     if negate { value.not() } else { value }
 }
 
-fn tokenize(expr: &str) -> Vec<String> {
-    // Drop a trailing // comment; /* */ comments are rare on #if lines.
-    let expr = expr.split("//").next().unwrap_or("");
-    let mut tokens = Vec::new();
-    let mut chars = expr.chars().peekable();
-    while let Some(&c) = chars.peek() {
-        if c.is_whitespace() {
-            chars.next();
-        } else if c.is_ascii_alphanumeric() || c == '_' {
-            let mut word = String::new();
-            while let Some(&c) = chars.peek() {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    word.push(c);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            tokens.push(word);
-        } else {
-            chars.next();
-            let two = chars.peek().map(|&n| format!("{c}{n}"));
-            match two.as_deref() {
-                Some("&&" | "||" | "==" | "!=" | "<=" | ">=") => {
-                    tokens.push(two.unwrap());
-                    chars.next();
-                }
-                _ => tokens.push(c.to_string()),
-            }
-        }
-    }
-    tokens
-}
+/// Consume the supported grammar directly, leaving unsupported operators
+/// in the input so `eval` treats the whole expression as unknown.
+struct Parser<'a>(&'a str);
 
-struct Parser<'a> {
-    tokens: &'a [String],
-    pos: usize,
-}
-
-impl Parser<'_> {
-    fn peek(&self) -> Option<&str> {
-        self.tokens.get(self.pos).map(String::as_str)
-    }
-
+impl<'a> Parser<'a> {
     fn eat(&mut self, token: &str) -> bool {
-        if self.peek() == Some(token) {
-            self.pos += 1;
+        if let Some(rest) = self.0.trim_start().strip_prefix(token) {
+            self.0 = rest;
             true
         } else {
             false
         }
+    }
+
+    fn word(&mut self) -> Option<&'a str> {
+        let input = self.0.trim_start();
+        let end = input
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(input.len());
+        let (word, rest) = input.split_at(end);
+        self.0 = rest;
+        (!word.is_empty()).then_some(word)
     }
 
     fn or(&mut self) -> Option<Truth> {
@@ -179,16 +146,14 @@ impl Parser<'_> {
             let value = self.or()?;
             return self.eat(")").then_some(value);
         }
-        let token = self.peek()?.to_string();
-        self.pos += 1;
+        let token = self.word()?;
         if token == "defined" {
             let paren = self.eat("(");
-            let name = self.peek()?.to_string();
-            self.pos += 1;
+            let name = self.word()?;
             if paren && !self.eat(")") {
                 return None;
             }
-            return Some(defined(&name));
+            return Some(defined(name));
         }
         if let Ok(number) = token.trim_end_matches(['L', 'l', 'U', 'u']).parse::<i64>() {
             return Some(if number != 0 {
@@ -197,16 +162,9 @@ impl Parser<'_> {
                 Truth::False
             });
         }
-        if token.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
-            // A bare macro name: undefined counts as 0; a defined one's value
-            // is unknown to us, except that the platform macros above are 1.
-            return Some(match defined(&token) {
-                Truth::False => Truth::False,
-                Truth::True => Truth::True,
-                Truth::Unknown => Truth::Unknown,
-            });
-        }
-        None // an operator we do not evaluate
+        token
+            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            .then(|| defined(token))
     }
 }
 
@@ -290,6 +248,9 @@ mod tests {
         assert_eq!(eval("defined(_WIN32) && defined(MY_FEATURE)"), Truth::False);
         assert_eq!(eval("__cplusplus >= 202002L"), Truth::Unknown);
         assert_eq!(eval("_WIN32"), Truth::False);
+        assert_eq!(eval(" 0 || !defined ( _WIN32 ) // comment"), Truth::True);
+        assert_eq!(eval("0 != 1"), Truth::Unknown);
+        assert_eq!(eval("1 && defined()"), Truth::Unknown);
     }
 
     #[test]
