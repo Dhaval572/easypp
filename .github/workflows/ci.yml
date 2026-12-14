@@ -40,12 +40,13 @@ jobs:
       - name: Install toolchain and example dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git rust clang gcc lld lldb openmp openmpi pkgconf cmake make ninja flex bison gettext diffutils cuda fftw hdf5 xxhash \
+            git rust clang gcc lld lldb zig openmp openmpi pkgconf cmake make ninja flex bison gettext diffutils cuda fftw hdf5 xxhash \
             zlib sdl2-compat gtk4 boost boost-libs qt6-base qt6-declarative qt6-shadertools qt6-tools qt6-wayland wayland gtest catch2 \
             libkdegames kcrash kdbusaddons kiconthemes vte4 fmt pcre2 python-pipx \
             glib2-devel protobuf protobuf-c grpc \
             aarch64-linux-gnu-gcc qemu-user arm-none-eabi-gcc qemu-system-arm
           /opt/cuda/bin/nvcc --version
+          zig version
           echo /opt/cuda/bin >> "$GITHUB_PATH"
 
       - uses: actions/checkout@v4
@@ -68,7 +69,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: zed-industries/setup-zig@node24
       - uses: msys2/setup-msys2@v2
         if: runner.os == 'Windows'
         with:

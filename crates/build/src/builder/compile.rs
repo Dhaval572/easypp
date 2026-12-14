@@ -407,7 +407,7 @@ fn source_class_flags(
             "--relocatable-device-code=true".into(),
         ]);
     } else if opts.sanitizers() {
-        cmd.extend(sanitize_flags(lang).iter().map(|flag| String::from(*flag)));
+        cmd.extend(sanitize_flags().iter().map(|flag| String::from(*flag)));
     }
     cmd.extend(base_includes());
     for dir in system_includes {

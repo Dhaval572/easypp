@@ -1,5 +1,12 @@
 use super::support::*;
 
+fn have_zig() -> bool {
+    Command::new("zig")
+        .arg("version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
 fn zig_run(p: &Project, args: &[&str], cc: &str, cxx: &str) -> String {
     let out = Command::new(easypp())
         .args(args)
@@ -18,7 +25,7 @@ fn zig_run(p: &Project, args: &[&str], cc: &str, cxx: &str) -> String {
 
 #[test]
 fn zig_host_debug_builds_sanitize_with_ubsan() {
-    if !have("zig") {
+    if !have_zig() {
         return;
     }
     let p = Project::new("zig-host");
@@ -46,8 +53,27 @@ fn zig_host_debug_builds_sanitize_with_ubsan() {
 }
 
 #[test]
+fn zig_mixed_drivers_use_compatible_sanitizers() {
+    if !have_zig() || !have("clang") || !have("clang++") {
+        return;
+    }
+    let p = Project::temporary("zig-mixed");
+    p.write(
+        "src/bin/mixed/answer.c",
+        "int answer(int index) { int values[] = {41, 42}; return values[index]; }\n",
+    )
+    .write(
+        "src/bin/mixed/main.cpp",
+        "extern \"C\" int answer(int);\nint main() { return answer(1) != 42; }\n",
+    );
+
+    zig_run(&p, &["run"], "clang", "zig c++");
+    zig_run(&p, &["run"], "zig cc", "clang++");
+}
+
+#[test]
 fn zig_host_drives_cuda_builds_with_nvcc() {
-    if !have("zig") || !have("nvcc") {
+    if !have_zig() || !have("nvcc") {
         return;
     }
     let p = Project::new("zig-cuda");
@@ -81,7 +107,7 @@ fn zig_host_drives_cuda_builds_with_nvcc() {
 
 #[test]
 fn zig_driver_arguments_cross_compile() {
-    if !have("zig") {
+    if !have_zig() {
         return;
     }
     let p = Project::new("zig-cross");
@@ -100,7 +126,7 @@ fn zig_driver_arguments_cross_compile() {
     let exe = p.dir.join("build/debug/bin/cross");
     let bytes = fs::read(&exe).unwrap();
     assert!(bytes.starts_with(b"\x7fELF"));
-    assert_eq!(&bytes[16..18], [0x3e, 0x00], "expected x86-64 ELF");
+    assert_eq!(&bytes[18..20], [0x3e, 0x00], "expected x86-64 ELF");
     #[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
     {
         // The musl build is static, so it runs on any glibc host.
@@ -129,7 +155,7 @@ fn zig_driver_arguments_cross_compile() {
     assert_eq!(&bytes[0..4], [0xcf, 0xfa, 0xed, 0xfe]);
     assert_eq!(
         &bytes[4..8],
-        [0x0c, 0x00, 0x00, 0x00],
+        [0x0c, 0x00, 0x00, 0x01],
         "expected arm64 Mach-O"
     );
 }

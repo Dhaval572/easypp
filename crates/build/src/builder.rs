@@ -53,8 +53,9 @@ const ZIG_SANITIZE: [&str; 3] = [
     "-fno-omit-frame-pointer",
 ];
 
-fn sanitize_flags(lang: Lang) -> &'static [&'static str] {
-    if toolchain::is_zig(lang) {
+fn sanitize_flags() -> &'static [&'static str] {
+    // C and C++ objects can share one link, including the generated C defaults.
+    if toolchain::is_zig(Lang::C) || toolchain::is_zig(Lang::Cpp) {
         ZIG_SANITIZE.as_slice()
     } else {
         SANITIZE.as_slice()
@@ -333,8 +334,7 @@ fn build_targets(
             ]);
         }
         if opts.sanitizers() {
-            let lang = if any_cpp { Lang::Cpp } else { Lang::C };
-            cmd.extend(sanitize_flags(lang).iter().map(|flag| String::from(*flag)));
+            cmd.extend(sanitize_flags().iter().map(|flag| String::from(*flag)));
         }
         cmd.extend(["-o".into(), path_str(&exe)]);
 
@@ -445,7 +445,7 @@ fn link_shared_library(
     }
     cmd.extend(lib.link_flags.iter().cloned());
     if opts.sanitizers() {
-        cmd.extend(sanitize_flags(lang).iter().map(|flag| String::from(*flag)));
+        cmd.extend(sanitize_flags().iter().map(|flag| String::from(*flag)));
     }
     cmd.extend(["-o".into(), path_str(&output)]);
     let inputs: Vec<_> = objects.into_iter().chain(dependencies).collect();
