@@ -225,11 +225,7 @@ fn run_action(
             Some(board) => doctor::board(&invoked_from, board)?,
             None => doctor::run(&invoked_from, &opts, explain)?,
         };
-        return Ok(if ok {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        });
+        return Ok(command_status(ok));
     }
     let root = layout::find_root(&invoked_from)?;
     let selected_build = matches!(
@@ -238,6 +234,7 @@ fn run_action(
             | Actions::Build { binaries: true, .. }
             | Actions::Build { test: true, .. }
     );
+    let full_build = matches!(action, Actions::Build { .. }) && !selected_build;
     if selected_build && opts.board.is_some() {
         return Err("--board cannot be combined with --libs, --binaries, or --test".into());
     }
@@ -289,10 +286,7 @@ fn run_action(
     let write_report = environment.is_some_and(|args| args.report);
     if matches!(action, Actions::Build { .. })
         && write_report
-        && (opts.board.is_some()
-            || ![BIN_DIR, LIBS_DIR, TESTS_DIR]
-                .iter()
-                .any(|dir| root.join(dir).is_dir()))
+        && (opts.board.is_some() || !has_userspace(&root))
     {
         return Err(
             "--report requires a user-space project with src/bin, src/libs, or src/tests".into(),
@@ -300,8 +294,7 @@ fn run_action(
     }
     let expected = if let Some(path) = environment.and_then(|args| args.frozen.as_deref()) {
         let report = report::read(path)?;
-        if matches!(action, Actions::Build { .. })
-            && !selected_build
+        if full_build
             && (opts.board.is_some()
                 || root.join(firmware::SOURCE_DIR).is_dir()
                 || root.join(kernel::SOURCE_DIR).is_dir())
@@ -331,15 +324,17 @@ fn run_action(
             return Ok(exit_code(status));
         }
     }
+    let builds_project = matches!(
+        action,
+        Actions::Build { .. }
+            | Actions::Run(_)
+            | Actions::Test(_)
+            | Actions::Debug(_)
+            | Actions::Install { .. }
+    );
+    let prepare_host = builds_project && expected.is_none() && opts.cross.is_none();
     #[cfg(target_os = "linux")]
-    if expected.is_none()
-        && opts.cross.is_none()
-        && opts.board.is_none()
-        && matches!(
-            action,
-            Actions::Build { .. } | Actions::Run(_) | Actions::Test(_) | Actions::Debug(_)
-        )
-    {
+    if prepare_host && opts.board.is_none() && !matches!(action, Actions::Install { .. }) {
         hpc::resolve(&root, &executables, opts.verbose, opts.provision)?;
     }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
@@ -386,18 +381,13 @@ fn run_action(
             return Ok(ExitCode::SUCCESS);
         }
         Actions::Fmt { check } => {
-            return Ok(if tools::format(&root, &opts, check)? {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            });
+            return Ok(command_status(tools::format(&root, &opts, check)?));
         }
         _ => {}
     }
 
     #[cfg(not(target_os = "linux"))]
-    if matches!(action, Actions::Build { .. })
-        && !selected_build
+    if full_build
         && [firmware::SOURCE_DIR, kernel::SOURCE_DIR]
             .iter()
             .any(|dir| Path::new(dir).is_dir())
@@ -440,12 +430,9 @@ fn run_action(
         return Ok(ExitCode::SUCCESS);
     }
     #[cfg(target_os = "linux")]
-    if matches!(action, Actions::Build { .. })
-        && !selected_build
-        && Path::new(kernel::SOURCE_DIR).is_dir()
-    {
+    if full_build && Path::new(kernel::SOURCE_DIR).is_dir() {
         kernel::build(&root, &opts)?;
-        if !has_userspace() {
+        if !has_userspace(&root) {
             return Ok(ExitCode::SUCCESS);
         }
     }
@@ -454,17 +441,7 @@ fn run_action(
     if let Some(destination) = &destination {
         destination.recover_pending()?;
     }
-    if expected.is_none()
-        && opts.cross.is_none()
-        && matches!(
-            action,
-            Actions::Build { .. }
-                | Actions::Install { .. }
-                | Actions::Run(_)
-                | Actions::Debug(_)
-                | Actions::Test(_)
-        )
-    {
+    if prepare_host {
         dependency::ensure_installed(&root, &opts)?;
     }
     // A package can change its flags without changing its version or the
@@ -473,12 +450,7 @@ fn run_action(
         opts.cache = false;
     }
     let loader = match action {
-        Actions::Build { .. }
-        | Actions::Run(_)
-        | Actions::Test(_)
-        | Actions::Debug(_)
-        | Actions::Install { .. }
-        | Actions::Lint => project::load_for_build,
+        _ if builds_project || matches!(action, Actions::Lint) => project::load_for_build,
         Actions::ExportCmake { .. } => project::load_for_export,
         _ => project::load_selected,
     };
@@ -548,11 +520,7 @@ fn run_action(
             );
             Ok(ExitCode::SUCCESS)
         }
-        Actions::Lint => Ok(if tools::lint(&project, &opts)? {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        }),
+        Actions::Lint => Ok(command_status(tools::lint(&project, &opts)?)),
         Actions::Test(args) => run_tests(&project, &mut opts, &args, expected, results),
         Actions::CudaArch { architecture } => {
             let cuda = project
@@ -571,11 +539,10 @@ fn run_action(
     }
 }
 
-#[cfg(target_os = "linux")]
-fn has_userspace() -> bool {
+fn has_userspace(root: &Path) -> bool {
     [BIN_DIR, LIBS_DIR, TESTS_DIR]
         .iter()
-        .any(|dir| Path::new(dir).is_dir())
+        .any(|dir| root.join(dir).is_dir())
 }
 
 fn build_project(
@@ -862,11 +829,15 @@ fn run_tests(
     if let Some(file) = results.take() {
         file.write_suite(&suite)?;
     }
-    Ok(if suite.passed() {
+    Ok(command_status(suite.passed()))
+}
+
+fn command_status(success: bool) -> ExitCode {
+    if success {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
-    })
+    }
 }
 
 fn exit_code(status: std::process::ExitStatus) -> ExitCode {
