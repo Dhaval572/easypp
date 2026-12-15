@@ -9,7 +9,6 @@ use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A compilation or code generator with one primary output.
 pub(super) struct Job {
@@ -43,7 +42,7 @@ pub(super) fn run_jobs(
     parallel::for_each_while(
         jobs.into_iter(),
         opts.jobs,
-        || runner.ok(),
+        || runner.failures.lock().unwrap().count == 0,
         |job| {
             runner.run(job);
         },
@@ -55,9 +54,14 @@ pub(super) struct JobRunner<'a> {
     opts: &'a Options,
     /// Compiler batches use the project for diagnostic hints.
     compiling: Option<&'a Project>,
-    failures: AtomicUsize,
-    job_error: Mutex<Option<String>>,
-    failed_output: Mutex<String>,
+    failures: Mutex<Failures>,
+}
+
+#[derive(Default)]
+struct Failures {
+    count: usize,
+    error: Option<String>,
+    diagnostics: String,
 }
 
 impl<'a> JobRunner<'a> {
@@ -65,28 +69,19 @@ impl<'a> JobRunner<'a> {
         Self {
             opts,
             compiling,
-            failures: AtomicUsize::new(0),
-            job_error: Mutex::new(None),
-            failed_output: Mutex::new(String::new()),
+            failures: Mutex::default(),
         }
-    }
-
-    pub(super) fn ok(&self) -> bool {
-        self.failures.load(Ordering::Relaxed) == 0
     }
 
     pub(super) fn run(&self, job: Job) -> bool {
         ui::status(job.verb, &job.label);
-        match self.execute(job) {
-            Ok(true) => true,
-            Ok(false) => false,
-            Err(error) => self.fail(error),
-        }
+        self.execute(job).unwrap_or_else(|error| self.fail(error))
     }
 
     pub(super) fn fail(&self, error: String) -> bool {
-        self.failures.fetch_add(1, Ordering::Relaxed);
-        self.job_error.lock().unwrap().get_or_insert(error);
+        let mut failures = self.failures.lock().unwrap();
+        failures.count += 1;
+        failures.error.get_or_insert(error);
         false
     }
 
@@ -108,11 +103,13 @@ impl<'a> JobRunner<'a> {
         let _ = err.write_all(&out.stderr);
         drop(err);
         if !out.status.success() {
-            self.failures.fetch_add(1, Ordering::Relaxed);
-            self.failed_output
-                .lock()
-                .unwrap()
-                .push_str(&String::from_utf8_lossy(&out.stderr));
+            let mut failures = self.failures.lock().unwrap();
+            failures.count += 1;
+            if self.compiling.is_some() {
+                failures
+                    .diagnostics
+                    .push_str(&String::from_utf8_lossy(&out.stderr));
+            }
             return Ok(false);
         }
         if job.stdout {
@@ -133,15 +130,15 @@ impl<'a> JobRunner<'a> {
     }
 
     pub(super) fn finish(self) -> Result<(), String> {
-        if let Some(error) = self.job_error.into_inner().unwrap() {
+        let failures = self.failures.into_inner().unwrap();
+        if let Some(error) = failures.error {
             return Err(error);
         }
-        let failures = self.failures.into_inner();
-        if failures == 0 {
+        if failures.count == 0 {
             return Ok(());
         }
         let what = if let Some(project) = self.compiling {
-            let diagnostics = self.failed_output.into_inner().unwrap();
+            let diagnostics = failures.diagnostics;
             if project.cuda.is_some()
                 && let Some(hint) = crate::cuda::host_compiler_hint(&diagnostics)
             {
@@ -154,7 +151,7 @@ impl<'a> JobRunner<'a> {
         } else {
             "be generated"
         };
-        match failures {
+        match failures.count {
             1 => Err(format!("a file failed to {what}; fix the errors above")),
             n => Err(format!("{n} files failed to {what}; fix the errors above")),
         }
