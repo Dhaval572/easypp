@@ -1,9 +1,7 @@
 //! GLib resource and GDBus binding generation.
 
-use crate::codegen::{Context, Plan, Role, Stage, Step, Tool, arg};
-use easypp_core::depfile;
+use crate::codegen::{Context, Plan, Role, Stage, Step, Tool};
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const TOOL: &str = "glib-compile-resources";
@@ -73,25 +71,19 @@ pub fn symbol(component: &str, index: usize) -> String {
     format!("easypp_{component}_gresource_{index}")
 }
 
-pub fn arguments<'a>(
-    symbol: &'a str,
-    directory: &'a str,
-    output: &'a str,
-    depfile: &'a str,
-    input: &'a str,
-) -> [&'a str; 10] {
-    [
-        "--generate-source",
-        "--c-name",
-        symbol,
-        "--sourcedir",
-        directory,
-        "--target",
-        output,
-        "--dependency-file",
-        depfile,
-        input,
-    ]
+pub fn resource(program: &Path, manifest: &Path, output: &Path, symbol: &str) -> Step {
+    let depfile = output.with_extension("d");
+    Step::new(TOOL, program, manifest, output)
+        .stage(Stage::Generate)
+        .role(Role::Resource)
+        .args(["--generate-source", "--c-name", symbol, "--sourcedir"])
+        .arg(manifest.parent().unwrap())
+        .arg("--target")
+        .arg(output)
+        .arg("--dependency-file")
+        .arg(&depfile)
+        .arg(manifest)
+        .writes_depfile(depfile)
 }
 
 pub fn manifests(files: &[PathBuf]) -> Vec<PathBuf> {
@@ -107,22 +99,12 @@ pub fn plan(plan: &mut Plan, manifests: &[PathBuf], ctx: &Context) {
     let dir = ctx.gen_dir;
     for (i, manifest) in manifests.iter().enumerate() {
         let output = dir.join(format!("gresource_{i}.c"));
-        let depfile = output.with_extension("d");
-        let listed = fs::read_to_string(&depfile)
-            .map(|text| depfile::paths(&text))
-            .unwrap_or_default();
         let symbol = symbol(&dir.to_string_lossy(), i);
-        let [source_dir, target, dependency_file, input] =
-            [manifest.parent().unwrap(), &output, &depfile, manifest].map(arg);
-        let arguments = arguments(&symbol, &source_dir, &target, &dependency_file, &input);
-        let program = ctx.tools.path(Tool::GlibCompileResources);
-        plan.push(
-            Step::new(TOOL, program, manifest, &output)
-                .stage(Stage::Generate)
-                .role(Role::Resource)
-                .args(arguments)
-                .dependencies(std::iter::once(manifest.clone()).chain(listed))
-                .also_writes(depfile),
-        );
+        plan.push(resource(
+            ctx.tools.path(Tool::GlibCompileResources),
+            manifest,
+            &output,
+            &symbol,
+        ));
     }
 }

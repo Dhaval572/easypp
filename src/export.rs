@@ -1053,7 +1053,7 @@ fn soap_sources(
     Some(dir)
 }
 
-fn emit_binding_command(w: &mut String, step: &codegen::Step) {
+fn emit_command(w: &mut String, step: &codegen::Step) {
     let files = |paths: &[PathBuf]| cmake_arguments(paths.iter().map(|p| p.to_string_lossy()));
     let dir = step.output.parent().unwrap().display();
     let output = step.output.display();
@@ -1095,7 +1095,7 @@ fn emit_binding_command(w: &mut String, step: &codegen::Step) {
 
 fn emit_binding_sources(w: &mut String, plan: &codegen::Plan, sources: &mut Vec<String>) {
     for step in &plan.steps {
-        emit_binding_command(w, step);
+        emit_command(w, step);
     }
     emit_generated_files(w, plan);
     let compiled = cmake_arguments(plan.sources().map(Path::to_string_lossy));
@@ -1180,7 +1180,7 @@ fn qt_resource_sources<'a>(
         }
         emit_generated_files(w, &plan);
         for step in &plan.steps {
-            emit_binding_command(w, step);
+            emit_command(w, step);
         }
         sources.extend(
             plan.resources()
@@ -1208,7 +1208,7 @@ fn binding_sources(
                 |path| PathBuf::from(build_source_body(project, path)),
                 |path| build_source_body(project, path),
             );
-            emit_binding_command(w, &step);
+            emit_command(w, &step);
             let outputs = std::iter::once(&step.output).chain(&step.additional_outputs);
             sources.extend(outputs.map(|p| format!("\"{}\"", p.display())));
         }
@@ -1284,7 +1284,7 @@ fn wayland_sources(
             })
         });
         for step in &plan.steps {
-            emit_binding_command(w, step);
+            emit_command(w, step);
             sources.push(format!("\"{}\"", step.output.display()));
             if Lang::of(&step.output) == Some(Lang::C) {
                 let _ = writeln!(
@@ -1648,16 +1648,13 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
     for (i, manifest) in manifests.enumerate() {
         let name = glib::symbol(&target.name, i);
         let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
-        let depfile = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.d");
-        let input = build_source_body(project, manifest);
-        let directory = build_source_body(project, manifest.parent().unwrap());
-        let args = cmake_arguments(glib::arguments(
-            &name, &directory, &output, &depfile, &input,
-        ));
-        let _ = writeln!(
-            w,
-            "add_custom_command(OUTPUT \"{output}\" COMMAND \"${{EASYPP_GLIB_COMPILE_RESOURCES}}\" {args} DEPENDS \"{input}\" DEPFILE \"{depfile}\" VERBATIM)"
+        let step = glib::resource(
+            Path::new(&program_reference(Tool::GlibCompileResources)),
+            Path::new(&build_source_body(project, manifest)),
+            Path::new(&output),
+            &name,
         );
+        emit_command(w, &step);
         let _ = writeln!(
             w,
             "set_source_files_properties(\"{output}\" PROPERTIES COMPILE_OPTIONS -Wno-overlength-strings)"
