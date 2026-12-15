@@ -393,14 +393,11 @@ fn cmake(
     if deps.needs_qt_core {
         deps.qt.insert("Core");
     }
-    if project
-        .codegen_inputs()
-        .any(codegen::Inputs::uses_translations)
-    {
+    let uses = |tool| project.tools.find(tool).is_some();
+    if uses(Tool::LRelease) {
         deps.qt.insert("LinguistTools");
     }
-    let shaders = project.codegen_inputs().any(codegen::Inputs::uses_shaders);
-    if shaders {
+    if uses(Tool::Qsb) {
         deps.qt.insert("ShaderTools");
     }
     let mut out = GENERATED.to_string();
@@ -462,33 +459,18 @@ endif()
 "#
         );
     }
-    let _ = writeln!(
-        w,
-        "set(CMAKE_CXX_STANDARD 23)\nset(CMAKE_CXX_STANDARD_REQUIRED ON)\nset(CMAKE_CXX_EXTENSIONS OFF)"
-    );
-    let _ = writeln!(
-        w,
-        "set(CMAKE_C_STANDARD 17)\nset(CMAKE_C_STANDARD_REQUIRED ON)\nset(CMAKE_C_EXTENSIONS OFF)"
-    );
-    let _ = writeln!(
-        w,
-        "# Keep the exported programs and libraries in the build directory."
-    );
+    for (lang, standard) in [("CXX", 23), ("C", 17)] {
+        let _ = writeln!(w, "set(CMAKE_{lang}_STANDARD {standard})");
+        let _ = writeln!(w, "set(CMAKE_{lang}_STANDARD_REQUIRED ON)");
+        let _ = writeln!(w, "set(CMAKE_{lang}_EXTENSIONS OFF)");
+    }
     for kind in ["RUNTIME", "LIBRARY", "ARCHIVE"] {
         let _ = writeln!(
             w,
-            "set(CMAKE_{kind}_OUTPUT_DIRECTORY \"${{PROJECT_BINARY_DIR}}\")"
+            r#"set(CMAKE_{kind}_OUTPUT_DIRECTORY "${{PROJECT_BINARY_DIR}}")"#
         );
     }
-    let _ = writeln!(w, "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)");
-    let _ = writeln!(
-        w,
-        "if(NOT CMAKE_BUILD_TYPE)\n  set(CMAKE_BUILD_TYPE Debug)\nendif()\n"
-    );
-    let _ = writeln!(
-        w,
-        "# The project's own code: every warning is an error. Third-party code: no warnings."
-    );
+    w.push_str("set(CMAKE_EXPORT_COMPILE_COMMANDS ON)\nif(NOT CMAKE_BUILD_TYPE)\n  set(CMAKE_BUILD_TYPE Debug)\nendif()\n\n");
     if project.cuda.is_some() {
         let _ = writeln!(
             w,
@@ -554,6 +536,14 @@ endif()
 
     find_generators(w, &project.tools);
     let mut files = Vec::new();
+    // Each helper is shipped only when its associated generator is active.
+    let helper = |path: &str, body: &str| {
+        let prelude = match path {
+            SHADER_DEPFILE | PROTOBUF_DEPFILE => DEPFILE_PATHS,
+            _ => "",
+        };
+        (PathBuf::from(path), format!("{GENERATED}{prelude}{body}"))
+    };
     if let Some(generator) = project.generator_export() {
         let mut layout = DefaultHasher::new();
         generator.jobs.hash(&mut layout);
@@ -578,45 +568,37 @@ endif()
         }))
         .map_err(|error| error.to_string())?;
         files.push((GENERATOR_PLAN.into(), format!("{snapshot}\n")));
-        files.push((
-            RUN_GENERATOR.into(),
-            format!("{GENERATED}{}", include_str!("export/generate.py")),
+        files.push(helper(RUN_GENERATOR, include_str!("export/generate.py")));
+    }
+    if uses(Tool::Qsb) {
+        w.push_str("find_program(EASYPP_SPIRV_OPT spirv-opt PATHS ENV PATH NO_DEFAULT_PATH)\n\n");
+        files.push(helper(
+            SHADER_DEPFILE,
+            include_str!("export/shader_depfile.cmake"),
         ));
     }
-    if shaders {
-        let _ = writeln!(
-            w,
-            "find_program(EASYPP_SPIRV_OPT spirv-opt PATHS ENV PATH NO_DEFAULT_PATH)\n"
-        );
-        files.push((
-            SHADER_DEPFILE.into(),
-            format!(
-                "{GENERATED}{DEPFILE_PATHS}{}",
-                include_str!("export/shader_depfile.cmake")
-            ),
+    if uses(Tool::Protoc) {
+        files.push(helper(
+            PROTOBUF_DEPFILE,
+            include_str!("export/protobuf_depfile.cmake"),
         ));
     }
-    if project.codegen_inputs().any(codegen::Inputs::uses_wayland) {
+    if uses(Tool::WaylandScanner) {
         let _ = writeln!(w, "include({WAYLAND})\n");
-        files.extend([
-            (
-                WAYLAND.into(),
-                format!("{GENERATED}{}", include_str!("export/wayland.cmake")),
-            ),
-            (
-                CAPTURE_STDOUT.into(),
-                format!("{GENERATED}{}", include_str!("export/capture_output.cmake")),
-            ),
-        ]);
+        files.push(helper(WAYLAND, include_str!("export/wayland.cmake")));
+        files.push(helper(
+            CAPTURE_STDOUT,
+            include_str!("export/capture_output.cmake"),
+        ));
     }
     if project
         .codegen_inputs()
-        .flat_map(|codegen| &codegen.grammar)
+        .flat_map(|inputs| &inputs.grammar)
         .any(grammar::Input::tracks_auxiliary)
     {
-        files.push((
-            BISON_OUTPUTS.into(),
-            format!("{GENERATED}{}", include_str!("export/bison_outputs.cmake")),
+        files.push(helper(
+            BISON_OUTPUTS,
+            include_str!("export/bison_outputs.cmake"),
         ));
     }
     let gettext_target = if project.gettext.is_empty() {
@@ -635,26 +617,11 @@ endif()
         add_subdirectory(w, Path::new(""), Path::new("po"));
         Some(target)
     };
-    if project
-        .codegen_inputs()
-        .any(|inputs| !inputs.protobuf.is_empty())
-    {
-        files.push((
-            PROTOBUF_DEPFILE.into(),
-            format!(
-                "{GENERATED}{DEPFILE_PATHS}{}",
-                include_str!("export/protobuf_depfile.cmake")
-            ),
-        ));
-    }
-    let install_system = package::native_system(project, &packages, None);
     if !packages.is_empty() || !project.bins.is_empty() {
         let _ = writeln!(w, "include({INSTALL})\n");
-        files.push((
-            INSTALL.into(),
-            format!("{GENERATED}{}", include_str!("export/install.cmake")),
-        ));
+        files.push(helper(INSTALL, include_str!("export/install.cmake")));
     }
+    let install_system = package::native_system(project, &packages, None);
     let mut src = GENERATED.to_string();
     let mut has_compiled_targets = !targets.is_empty();
     let mut installed_compiled = Vec::new();
