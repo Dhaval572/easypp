@@ -781,6 +781,7 @@ fn sanitizers(has_programs: bool, flags: &[&str]) -> String {
     out
 }
 
+#[derive(Default)]
 struct Sources {
     files: Vec<String>,
     modules: Vec<String>,
@@ -816,28 +817,21 @@ fn component_sources(
     build: &BuildInputs,
     bison_prefix: &str,
 ) -> Sources {
-    let mut files = Vec::new();
-    let mut modules = Vec::new();
+    let mut sources = Sources::default();
     let inputs = &build.codegen;
     for src in &build.sources {
         let path = source_path(project, dir, src);
         let flags = list(project.compile_options(src).map(|flag| quoted(flag)));
         source_options(w, &path, flags);
         if project.modules.provides(src) {
-            modules.push(path);
+            sources.modules.push(path);
         } else {
-            files.push(path);
+            sources.files.push(path);
         }
     }
-    let mut include_dirs = grammar_sources(
-        w,
-        project,
-        &inputs.grammar,
-        target,
-        &mut files,
-        bison_prefix,
-    );
-    include_dirs.extend(binding_sources(w, project, inputs, target, &mut files));
+    grammar_sources(w, project, inputs, target, &mut sources, bison_prefix);
+    binding_sources(w, project, inputs, target, &mut sources);
+    let files = &mut sources.files;
     if !inputs.kconfig.is_empty() {
         let var = format!("EASYPP_KCONFIG_{}", pkg_var(target));
         let configs = list(inputs.kconfig.iter().map(|p| source_path(project, dir, p)));
@@ -855,11 +849,7 @@ fn component_sources(
             .chain(inputs.qt.ui.iter().map(PathBuf::as_path))
             .map(|p| source_path(project, dir, p)),
     );
-    Sources {
-        files,
-        modules,
-        include_dirs,
-    }
+    sources
 }
 
 // These arguments already escape literal paths and may contain CMake variables.
@@ -1016,10 +1006,12 @@ fn binding_sources(
     project: &Project,
     inputs: &codegen::Inputs,
     target: &str,
-    sources: &mut Vec<String>,
-) -> Vec<String> {
+    sources: &mut Sources,
+) {
     let directory = |name: &str| binding_directory(name, target);
-    let mut dirs: Vec<_> = inputs.binding_dirs().map(directory).collect();
+    let dirs = &mut sources.include_dirs;
+    dirs.extend(inputs.binding_dirs().map(directory));
+    let files = &mut sources.files;
     let mut plan = codegen::Plan::default();
     let headers = inputs.plan_bindings(
         &mut plan,
@@ -1031,14 +1023,14 @@ fn binding_sources(
             imports: Some("${EASYPP_GSOAP_IMPORTS}".into()),
         },
     );
-    sources.extend(headers.iter().map(|p| format!("\"{}\"", p.display())));
+    files.extend(headers.iter().map(|p| format!("\"{}\"", p.display())));
     emit_plan(w, &plan);
     for source in plan.sources() {
         generated_options(w, source, &["-w"]);
-        sources.push(format!("\"{}\"", source.display()));
+        files.push(format!("\"{}\"", source.display()));
     }
     if inputs.uses_dbus() {
-        let dir = binding_directory("qt-dbus", target);
+        let dir = directory("qt-dbus");
         for input in &inputs.dbus {
             let step = input.bindings(
                 &Path::new(&dir).join("dbus"),
@@ -1048,7 +1040,7 @@ fn binding_sources(
             );
             emit_command(w, &step);
             let outputs = step.outputs();
-            sources.extend(outputs.map(|p| format!("\"{}\"", p.display())));
+            files.extend(outputs.map(|p| format!("\"{}\"", p.display())));
         }
         dirs.push(dir);
     }
@@ -1075,29 +1067,28 @@ fn binding_sources(
             );
             emit_plan(w, &plan);
             for step in &plan.steps {
-                sources.push(format!("\"{}\"", step.output.display()));
+                files.push(format!("\"{}\"", step.output.display()));
                 generated_options(w, &step.output, builder::generated_c_flags(&step.output));
             }
         }
         dirs.push(dir);
     }
-    dirs
 }
 
 fn grammar_sources(
     w: &mut String,
     project: &Project,
-    inputs: &[grammar::Input],
+    inputs: &codegen::Inputs,
     target: &str,
-    sources: &mut Vec<String>,
+    sources: &mut Sources,
     bison_prefix: &str,
-) -> Vec<String> {
-    if inputs.is_empty() {
-        return Vec::new();
+) {
+    if inputs.grammar.is_empty() {
+        return;
     }
     let dir = binding_directory("grammar", target);
-    let mut include_dirs = vec![dir.clone()];
-    for (index, input) in inputs.iter().enumerate() {
+    sources.include_dirs.push(dir.clone());
+    for (index, input) in inputs.grammar.iter().enumerate() {
         let program = program_reference(input.generator.code_generator());
         let input_path = build_source_body(project, &input.path);
         let step = input.step(
@@ -1119,14 +1110,13 @@ fn grammar_sources(
                 w,
                 "set_property(DIRECTORY APPEND PROPERTY ADDITIONAL_CLEAN_FILES \"{output_dir}\")"
             );
-            include_dirs.push(output_dir);
+            sources.include_dirs.push(output_dir);
         } else {
             emit_command(w, &step);
         }
         generated_options(w, &step.output, grammar::flags(input.lang));
-        sources.extend(outputs());
+        sources.files.extend(outputs());
     }
-    include_dirs
 }
 
 fn generator_commands(
