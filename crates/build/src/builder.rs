@@ -806,9 +806,11 @@ fn path_str(p: &Path) -> String {
 fn prepare_outputs(output: &Path, additional_outputs: &[PathBuf]) -> Result<(), String> {
     let stamp = stamp_path(output);
     // Validate every directory before removing any previous outputs.
-    let parents = std::iter::once(stamp.as_path())
-        .chain(std::iter::once(output))
-        .chain(additional_outputs.iter().map(PathBuf::as_path))
+    let paths = [stamp.as_path(), output]
+        .into_iter()
+        .chain(additional_outputs.iter().map(PathBuf::as_path));
+    let parents = paths
+        .clone()
         .map(|path| path.parent().unwrap())
         .collect::<BTreeSet<_>>();
     for parent in parents {
@@ -817,10 +819,7 @@ fn prepare_outputs(output: &Path, additional_outputs: &[PathBuf]) -> Result<(), 
     }
     // Invalidate the stamp first. Remove old outputs so they cannot mask a missing
     // file on success, and so `ar r` starts with an empty archive.
-    for path in std::iter::once(stamp.as_path())
-        .chain(std::iter::once(output))
-        .chain(additional_outputs.iter().map(PathBuf::as_path))
-    {
+    for path in paths {
         match generated::remove_file(path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -835,23 +834,15 @@ fn record_outputs(
     additional_outputs: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
 ) -> Result<(), String> {
+    let tool = cmd[0].as_ref().to_string_lossy();
     for path in std::iter::once(output).chain(additional_outputs.iter().map(PathBuf::as_path)) {
-        match fs::symlink_metadata(path) {
-            Ok(info) if info.is_file() => (),
-            Ok(_) => {
-                return Err(format!(
-                    "`{}` produced an irregular file at {}",
-                    cmd[0].as_ref().to_string_lossy(),
-                    path.display()
-                ));
-            }
-            Err(e) => {
-                return Err(format!(
-                    "`{}` did not produce {}: {e}",
-                    cmd[0].as_ref().to_string_lossy(),
-                    path.display()
-                ));
-            }
+        let info = fs::symlink_metadata(path)
+            .map_err(|e| format!("`{tool}` did not produce {}: {e}", path.display()))?;
+        if !info.is_file() {
+            return Err(format!(
+                "`{tool}` produced an irregular file at {}",
+                path.display()
+            ));
         }
     }
     let stamp = stamp_path(output);
