@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// Help for `fatal error: 'x' file not found`.
 pub fn compile(project: &Project, output: &str) -> Vec<String> {
-    let mut missing: Vec<String> = output
+    let missing: BTreeSet<String> = output
         .lines()
         .filter_map(|line| {
             let line = without_color(line);
@@ -28,8 +28,6 @@ pub fn compile(project: &Project, output: &str) -> Vec<String> {
             Some(name.to_string())
         })
         .collect();
-    missing.sort();
-    missing.dedup();
     missing
         .iter()
         .map(|name| missing_header(project, name))
@@ -60,10 +58,12 @@ fn missing_header(project: &Project, name: &str) -> String {
             lib.name, lib.name
         );
     }
-    if Path::new("/usr/include/qt").join(name).exists()
-        || Path::new("/usr/include/qt")
-            .join(qt_module_path(name))
-            .exists()
+    // A bare class header can live under any Qt 5 module.
+    let qt = Path::new("/usr/include/qt");
+    if qt.join(name).exists()
+        || fs::read_dir(qt).is_ok_and(|mut entries| {
+            entries.any(|e| e.is_ok_and(|module| module.path().join(name).exists()))
+        })
     {
         return format!("'{name}' is a Qt 5 header; easypp supports Qt 6 only");
     }
@@ -72,19 +72,6 @@ fn missing_header(project: &Project, name: &str) -> String {
          development package{}. Run `easypp doctor` to check project dependencies.",
         package_search(name)
     )
-}
-
-/// `QDesktopWidget` -> `QtWidgets/QDesktopWidget` is unknown; only used to
-/// also catch bare Qt class headers, which live in module folders.
-fn qt_module_path(name: &str) -> PathBuf {
-    let Ok(entries) = fs::read_dir("/usr/include/qt") else {
-        return PathBuf::from(name);
-    };
-    entries
-        .flatten()
-        .map(|e| e.path().join(name))
-        .find(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// How to find the package that ships a file, on this distribution.
@@ -129,12 +116,11 @@ pub fn link(
         .lines()
         .filter_map(|line| {
             let line = without_color(line);
-            if let Some(i) = line.find("undefined reference to `") {
-                let rest = &line[i + "undefined reference to `".len()..];
-                return rest.rfind('\'').map(|end| rest[..end].to_string());
+            if let Some((_, rest)) = line.split_once("undefined reference to `") {
+                return rest.rsplit_once('\'').map(|(name, _)| name.to_owned());
             }
-            line.find("undefined symbol: ")
-                .map(|i| line[i + "undefined symbol: ".len()..].trim().to_string())
+            line.split_once("undefined symbol: ")
+                .map(|(_, name)| name.trim().to_owned())
         })
         .collect();
     if symbols.is_empty() {
@@ -159,35 +145,20 @@ pub fn link(
             without_library.insert(format!("<{header}>"));
         }
     }
+    let summary = |items: BTreeSet<String>| {
+        let suffix = if items.len() > 6 { ", …" } else { "" };
+        items.into_iter().take(6).collect::<Vec<_>>().join(", ") + suffix
+    };
     if inferred.is_empty() {
         hints.push("easypp inferred no system libraries from this target's headers.".into());
     } else {
-        let mut summary = inferred
-            .iter()
-            .take(6)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        if inferred.len() > 6 {
-            summary.push_str(", …");
-        }
         hints.push(format!(
-            "System libraries inferred for this target: {summary}."
+            "System libraries inferred for this target: {}.",
+            summary(inferred)
         ));
     }
     if !without_library.is_empty() {
-        let summary = without_library
-            .iter()
-            .take(6)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        let suffix = if without_library.len() > 6 {
-            ", …"
-        } else {
-            ""
-        };
-        hints.push(format!("Headers found without an inferred library: {summary}{suffix}. These may be header-only or supplied by the compiler runtime."));
+        hints.push(format!("Headers found without an inferred library: {}. These may be header-only or supplied by the compiler runtime.", summary(without_library)));
     }
     if !libraries.is_empty() {
         hints.push(format!(
@@ -235,36 +206,31 @@ fn undefined(symbol: &str, files: &[(PathBuf, String)]) -> String {
     }
 
     // A member of a class declared in the project (in a header or a .cpp).
-    if let Some(class) = class_name(symbol) {
-        let declared: Vec<&Path> = files
+    if let Some(class) = class_name(symbol)
+        && let Some((file, _)) = files.iter().find(|(_, text)| declares_class(text, class))
+    {
+        let file = file.display();
+        let defined = files
             .iter()
-            .filter(|(_, text)| declares_class(text, &class))
-            .map(|(p, _)| p.as_path())
-            .collect();
-        if let Some(file) = declared.first() {
-            let file = file.display();
-            let defined = files
-                .iter()
-                .any(|(p, text)| !is_header(p) && text.contains(&format!("{class}::{name}")));
-            return if name.starts_with('~') {
-                format!(
-                    "the destructor of '{class}' (declared in {file}) is never defined: \
+            .any(|(p, text)| !is_header(p) && text.contains(&format!("{class}::{name}")));
+        return if name.starts_with('~') {
+            format!(
+                "the destructor of '{class}' (declared in {file}) is never defined: \
                      write `{class}::{name}() {{ }}` in a .cpp file, or declare it \
                      `= default` in the class"
-                )
-            } else if defined {
-                format!(
-                    "`{symbol}` is needed, and a .cpp file defines {class}::{name}, but not \
+            )
+        } else if defined {
+            format!(
+                "`{symbol}` is needed, and a .cpp file defines {class}::{name}, but not \
                      with exactly these parameter types or qualifiers (const, ...); make the \
                      definition match the declaration in {file}"
-                )
-            } else {
-                format!(
-                    "`{symbol}` is declared in class '{class}' ({file}) but never defined: \
+            )
+        } else {
+            format!(
+                "`{symbol}` is declared in class '{class}' ({file}) but never defined: \
                      write `{class}::{name}(...) {{ ... }}` in a .cpp file"
-                )
-            };
-        }
+            )
+        };
     }
 
     let declared: Vec<&Path> = files
@@ -337,13 +303,10 @@ fn base_name(symbol: &str) -> String {
 }
 
 /// `ns::Shape::area() const` -> `Shape`; `twice(int)` -> None.
-fn class_name(symbol: &str) -> Option<String> {
-    let without_args = symbol.split('(').next().unwrap_or(symbol);
-    let mut parts: Vec<&str> = without_args.split("::").collect();
-    parts.pop()?;
-    let class = parts.pop()?.trim();
-    let class = class.split('<').next().unwrap_or(class);
-    (!class.is_empty()).then(|| class.to_string())
+fn class_name(symbol: &str) -> Option<&str> {
+    let owner = symbol.split('(').next()?.rsplit("::").nth(1)?;
+    let class = owner.trim().split('<').next()?;
+    (!class.is_empty()).then_some(class)
 }
 
 /// `class Shape` or `struct Shape` followed by a body or a base list.
@@ -357,34 +320,29 @@ fn declares_class(text: &str, class: &str) -> bool {
     })
 }
 
-fn mentions(text: &str, name: &str) -> bool {
-    text.match_indices(name).any(|(i, _)| {
-        let before = text[..i].chars().next_back();
-        let after = text[i + name.len()..].trim_start().chars().next();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && after == Some('(')
+fn parameter_lists<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    text.match_indices(name).filter_map(move |(i, _)| {
+        if text[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        text[i + name.len()..].trim_start().strip_prefix('(')
     })
+}
+
+fn mentions(text: &str, name: &str) -> bool {
+    parameter_lists(text, name).next().is_some()
 }
 
 /// `name(...) {` somewhere: a definition rather than a call.
 fn defines(text: &str, name: &str) -> bool {
-    text.match_indices(name).any(|(i, _)| {
-        let before = text[..i].chars().next_back();
-        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-            return false;
-        }
-        let rest = &text[i + name.len()..];
-        let Some(open) = rest.trim_start().strip_prefix('(') else {
+    parameter_lists(text, name).any(|open| {
+        let Some((_, tail)) = open.split_once(')') else {
             return false;
         };
-        let Some(close) = open.find(')') else {
-            return false;
-        };
-        let after = open[close + 1..].trim_start();
-        after.starts_with('{')
-            || after.starts_with("const")
-            || after.starts_with("noexcept")
-            || after.starts_with("override")
-            || after.starts_with(':')
+        let tail = tail.trim_start();
+        ["{", "const", "noexcept", "override", ":"]
+            .iter()
+            .any(|prefix| tail.starts_with(prefix))
     })
 }
 
@@ -460,10 +418,7 @@ mod tests {
         )];
         assert!(undefined("Shape::~Shape()", &classes).contains("destructor of 'Shape'"));
         assert!(undefined("Shape::area() const", &classes).contains("declared in class 'Shape'"));
-        assert_eq!(
-            class_name("ns::Shape::area() const").as_deref(),
-            Some("Shape")
-        );
+        assert_eq!(class_name("ns::Shape::area() const"), Some("Shape"));
         assert_eq!(class_name("twice(int)"), None);
     }
 }
