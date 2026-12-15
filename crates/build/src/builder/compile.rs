@@ -79,24 +79,34 @@ fn module_compiler_stamp(opts: &Options) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn header_job(
-    header: &crate::modules::HeaderUnit,
-    src: &Path,
+fn compiler_job(
     output: PathBuf,
     cmd: Vec<String>,
-    compiler: &Path,
+    module_inputs: impl IntoIterator<Item = PathBuf>,
+    bmi: Option<PathBuf>,
+    freshness: Option<&mut super::Freshness>,
+    describe: impl FnOnce() -> (&'static str, String),
 ) -> Option<Job> {
     let depfile = depfile_path(&output);
-    let fresh = fs::read_to_string(&depfile).ok().is_some_and(|text| {
+    if bmi.as_ref().is_none_or(|path| path.is_file())
+        && let Ok(text) = fs::read_to_string(&depfile)
+    {
         let mut inputs = depfile::paths(&text);
-        inputs.push(compiler.to_path_buf());
-        up_to_date(&output, &cmd, &inputs)
-    });
-    (!fresh).then(|| Job {
-        verb: "Precompiling",
-        label: format!("header unit {} for {}", header.name, src.display()),
+        inputs.extend(module_inputs);
+        let fresh = match freshness {
+            Some(cache) => cache.up_to_date(&output, &cmd, &inputs),
+            None => up_to_date(&output, &cmd, &inputs),
+        };
+        if fresh {
+            return None;
+        }
+    }
+    let (verb, label) = describe();
+    Some(Job {
+        verb,
+        label,
         output,
-        additional_outputs: vec![depfile],
+        additional_outputs: std::iter::once(depfile).chain(bmi).collect(),
         cmd: cmd.into_iter().map(Into::into).collect(),
         stdout: false,
         track_auxiliary: false,
@@ -112,29 +122,13 @@ fn source_job(
     freshness: Option<&mut super::Freshness>,
 ) -> Option<Job> {
     let obj = object_path(opts, src);
-    let (cmd, imports) = compile_command(project, opts, src, &obj, cflags);
-    let depfile = depfile_path(&obj);
+    let (cmd, mut imports) = compile_command(project, opts, src, &obj, cflags);
+    if project.modules.plan(src).is_some() {
+        imports.extend(compiler.map(Path::to_path_buf));
+    }
     let bmi = project.modules.provides(src).then(|| bmi_path(opts, src));
-    let fresh = bmi.as_ref().is_none_or(|path| path.is_file())
-        && depfile_inputs(&depfile).is_some_and(|mut inputs| {
-            if project.modules.plan(src).is_some() {
-                inputs.extend(compiler.map(Path::to_path_buf));
-            }
-            inputs.extend(imports);
-            if let Some(freshness) = freshness {
-                freshness.up_to_date(&obj, &cmd, &inputs)
-            } else {
-                up_to_date(&obj, &cmd, &inputs)
-            }
-        });
-    (!fresh).then(|| Job {
-        verb: "Compiling",
-        label: src.display().to_string(),
-        output: obj,
-        additional_outputs: std::iter::once(depfile).chain(bmi).collect(),
-        cmd: cmd.into_iter().map(Into::into).collect(),
-        stdout: false,
-        track_auxiliary: false,
+    compiler_job(obj, cmd, imports, bmi, freshness, || {
+        ("Compiling", src.display().to_string())
     })
 }
 
@@ -194,11 +188,15 @@ pub(super) fn compile_units<'a>(
         for header in project.modules.headers(src) {
             let (output, cmd) = header_unit(project, opts, src, flags, header);
             let id = header_ids.entry(output.clone()).or_insert_with(|| {
-                header_job(header, src, output, cmd, &compiler).map(|job| {
-                    let id = tasks.len();
-                    tasks.push((Task::Precompile(job), Vec::new()));
-                    id
-                })
+                let job = compiler_job(output, cmd, [compiler.clone()], None, None, || {
+                    (
+                        "Precompiling",
+                        format!("header unit {} for {}", header.name, src.display()),
+                    )
+                })?;
+                let id = tasks.len();
+                tasks.push((Task::Precompile(job), Vec::new()));
+                Some(id)
             });
             if index < units.len()
                 && let Some(id) = *id
@@ -442,9 +440,4 @@ pub(super) fn compile_command(
     ]);
     cmd.extend(["-c".into(), path_str(src), "-o".into(), path_str(obj)]);
     (cmd, imports)
-}
-
-fn depfile_inputs(path: &Path) -> Option<Vec<PathBuf>> {
-    let text = fs::read_to_string(path).ok()?;
-    Some(depfile::paths(&text))
 }
