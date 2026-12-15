@@ -130,17 +130,14 @@ struct TestResult {
 pub struct Suite {
     results: Vec<TestResult>,
     selected: usize,
+    failed: usize,
     interrupted: bool,
     took: Duration,
 }
 
 impl Suite {
     pub fn passed(&self) -> bool {
-        !self.interrupted
-            && self
-                .results
-                .iter()
-                .all(|result| matches!(result.outcome, Outcome::Passed))
+        !self.interrupted && self.failed == 0
     }
 
     fn markdown(&self) -> String {
@@ -373,7 +370,7 @@ pub fn run(
 
     let mut results = results.into_inner().unwrap();
     results.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut failed_count = 0;
+    let mut failed = 0;
     for r in &results {
         let why = match &r.outcome {
             Outcome::Failed(status) => describe(*status),
@@ -382,13 +379,14 @@ pub fn run(
             Outcome::Interrupted => "test run interrupted".into(),
             Outcome::Passed => continue,
         };
-        failed_count += 1;
+        failed += 1;
         eprintln!("\n---- {} ({why}) ----", r.name);
         eprint!("{}", String::from_utf8_lossy(&r.output));
     }
 
     let suite = Suite {
         selected: tests.len(),
+        failed,
         interrupted: interrupted(),
         took: start.elapsed(),
         results,
@@ -400,8 +398,8 @@ pub fn run(
     };
     eprintln!(
         "\ntest result: {result}. {} passed; {} failed; finished in {:.2}s",
-        suite.results.len() - failed_count,
-        failed_count,
+        suite.results.len() - suite.failed,
+        suite.failed,
         suite.took.as_secs_f64()
     );
     Ok(suite)
