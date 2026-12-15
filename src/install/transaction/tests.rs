@@ -64,11 +64,7 @@ fn collisions_require_ownership_and_override_for_every_artifact() {
     }
 }
 
-#[test]
-#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
-fn interruption_removes_new_files_and_restores_replaced_files() {
-    let (temp, owner) = fixture();
-    let prefix = temp.path();
+fn upgrade(prefix: &Path, owner: u32, interrupt: impl Fn() -> bool) -> io::Result<PathBuf> {
     let original = prefix.join("lib/libapp.so");
     fs::copy(prefix.join("old"), &original).unwrap();
     fs::set_permissions(&original, fs::Permissions::from_mode(0o640)).unwrap();
@@ -77,10 +73,11 @@ fn interruption_removes_new_files_and_restores_replaced_files() {
         (Path::new("lib/libapp.so"), Payload::File(&source)),
         (Path::new("bin/added"), Payload::File(&source)),
     ];
-    let interrupted = || prefix.join("bin/added").is_file();
-    let error =
-        install_into(prefix, Managed(prefix), files, owner, true, &interrupted).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    install_into(prefix, Managed(prefix), files, owner, true, &interrupt)
+}
+
+fn assert_rolled_back(prefix: &Path) {
+    let original = prefix.join("lib/libapp.so");
     assert_eq!(fs::read_to_string(&original).unwrap(), "previous build");
     assert_eq!(
         fs::metadata(&original).unwrap().permissions().mode() & 0o777,
@@ -93,36 +90,37 @@ fn interruption_removes_new_files_and_restores_replaced_files() {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn interruption_removes_new_files_and_restores_replaced_files() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let error = upgrade(prefix, owner, || prefix.join("bin/added").is_file()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_rolled_back(prefix);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
 fn next_install_recovers_a_partially_published_transaction() {
     let (temp, owner) = fixture();
     let prefix = temp.path();
-    let original = prefix.join("lib/libapp.so");
-    fs::copy(prefix.join("old"), &original).unwrap();
-    let source = prefix.join("new");
-    let files = [
-        (Path::new("lib/libapp.so"), Payload::File(&source)),
-        (Path::new("bin/added"), Payload::File(&source)),
-    ];
-    // Abruptly leave the operation without invoking its normal rollback.
+    let added = prefix.join("bin/added");
     let result = std::panic::catch_unwind(|| {
-        let interrupted = || {
-            assert!(
-                !prefix.join("bin/added").is_file(),
-                "simulated process loss"
-            );
+        upgrade(prefix, owner, || {
+            assert!(!added.is_file(), "simulated process loss");
             false
-        };
-        install_into(prefix, Managed(prefix), files, owner, true, &interrupted).unwrap();
+        })
+        .unwrap();
     });
     assert!(result.is_err());
     assert!(prefix.join(JOURNAL).is_dir());
-    assert_eq!(fs::read_to_string(&original).unwrap(), "updated build");
-    assert!(prefix.join("bin/added").is_file());
+    assert_eq!(
+        fs::read_to_string(prefix.join("lib/libapp.so")).unwrap(),
+        "updated build"
+    );
+    assert!(added.is_file());
 
     recover_pending(prefix).unwrap();
-    assert_eq!(fs::read_to_string(&original).unwrap(), "previous build");
-    assert!(!prefix.join("bin/added").exists());
-    assert!(!prefix.join(JOURNAL).exists());
+    assert_rolled_back(prefix);
 }
 
 #[test]
