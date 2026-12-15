@@ -502,16 +502,11 @@ endif()
                 installed_compiled.push(name.as_str());
             }
             install_library(&mut content, project, lib, &libraries)?;
-            let link = if lib.build.codegen.qt.qml_module().is_some() {
-                "@EASYPP_PC_LIBRARY@".into()
-            } else {
-                format!("-l{name}")
-            };
             let pc = package::pkg_config(
                 project,
                 lib,
                 "prefix=${pcfiledir}/@EASYPP_PC_PREFIX@\nlibdir=${pcfiledir}/..\nincludedir=${pcfiledir}/@EASYPP_PC_INCLUDE@",
-                compiled.then_some(link.as_str()),
+                compiled.then_some("@EASYPP_PC_LIBRARY@"),
                 if compiled { &pkg_config_sanitizers } else { "" },
             );
             files.push((Path::new("cmake").join(format!("{name}.pc.in")), pc));
@@ -617,21 +612,7 @@ fn install_package(
     compiled: &[&str],
     targets: &LibraryTargets<'_>,
 ) -> Result<String, String> {
-    let has_modules = packages.iter().any(|&name| {
-        package::module_sources(project, &project.libs[name])
-            .next()
-            .is_some()
-    });
-    let modules = if has_modules {
-        " CXX_MODULES_DIRECTORY modules"
-    } else {
-        ""
-    };
-    let _ = writeln!(
-        w,
-        "\ninstall(EXPORT {name}Targets NAMESPACE {name}:: DESTINATION \"${{CMAKE_INSTALL_LIBDIR}}/cmake/{name}\"{modules})\n\
-         easypp_install_cmake_package({name})"
-    );
+    let _ = writeln!(w, "\neasypp_install_cmake_package({name})");
     let mut config =
         format!("{GENERATED}@PACKAGE_INIT@\n\nif(TARGET {name}::{first})\n  return()\nendif()\n");
     package::cmake_dependencies(&mut config, project, packages)?;
@@ -665,7 +646,6 @@ fn install_library(
     let name = &lib.name;
     let target = &targets.build[name.as_str()];
     let public = targets.link(name);
-    let has_modules = package::module_sources(project, lib).next().is_some();
     let bindings = lib.build.codegen.install_headers().map(|(output, header)| {
         let dir = binding_directory(output, target);
         let source = format!("\"{dir}/{}\"", quoted_body(&header.to_string_lossy()));
@@ -681,27 +661,16 @@ fn install_library(
         },
         bindings,
     )?;
-    let _ = writeln!(w);
-    let _ = writeln!(w, "add_library(${{PROJECT_NAME}}::{name} ALIAS {public})");
-    if let Some(interface) = targets.qml_interfaces.get(name.as_str()) {
-        let _ = writeln!(
-            w,
-            "set_property(TARGET {target} PROPERTY EXPORT_NAME {interface})\nset_property(TARGET {interface} PROPERTY EXPORT_NAME {name})\ninstall(TARGETS {interface} EXPORT ${{PROJECT_NAME}}Targets)\nif(_easypp_qml_resources)\n  install(TARGETS ${{_easypp_qml_resources}} EXPORT ${{PROJECT_NAME}}Targets OBJECTS DESTINATION \"${{CMAKE_INSTALL_LIBDIR}}/easypp/qml/{name}\")\nendif()"
-        );
-    } else if target != name {
-        let _ = writeln!(
-            w,
-            "set_property(TARGET {target} PROPERTY EXPORT_NAME {name})"
-        );
-    }
-    if !headers.is_empty() {
-        for include in package::include_dirs(lib, "${CMAKE_INSTALL_INCLUDEDIR}") {
-            let _ = writeln!(
-                w,
-                "target_include_directories({target} INTERFACE \"$<INSTALL_INTERFACE:{include}>\")"
-            );
-        }
-    }
+    let qml = lib.build.codegen.qt.qml_module().is_some();
+    let includes = if headers.is_empty() {
+        String::new()
+    } else {
+        cmake_arguments(package::include_dirs(lib, "${CMAKE_INSTALL_INCLUDEDIR}"))
+    };
+    let _ = writeln!(
+        w,
+        "\neasypp_install_library({name} {target} {public} {qml} {includes})"
+    );
     for (destination, source) in headers {
         check_path(&destination)?;
         let dir = quoted_body(&destination.parent().unwrap().to_string_lossy());
@@ -710,29 +679,6 @@ fn install_library(
             "install(FILES {source} DESTINATION \"${{CMAKE_INSTALL_INCLUDEDIR}}/{dir}\")"
         );
     }
-    if has_modules {
-        let _ = writeln!(
-            w,
-            "install(TARGETS {target} EXPORT ${{PROJECT_NAME}}Targets FILE_SET CXX_MODULES DESTINATION \"${{CMAKE_INSTALL_INCLUDEDIR}}/{name}\")"
-        );
-    } else {
-        let _ = writeln!(
-            w,
-            "install(TARGETS {target} EXPORT ${{PROJECT_NAME}}Targets)"
-        );
-    }
-    if lib.build.codegen.qt.qml_module().is_some() {
-        let keep = if targets.qml_interfaces.contains_key(name.as_str()) {
-            "--whole-archive"
-        } else {
-            "--no-as-needed"
-        };
-        let _ = writeln!(
-            w,
-            "if(CMAKE_SYSTEM_NAME STREQUAL \"Linux\")\n  set(EASYPP_PC_LIBRARY \"-Wl,--push-state,{keep},-l{name},--pop-state\")\nelse()\n  set(EASYPP_PC_LIBRARY \"-l{name}\")\nendif()"
-        );
-    }
-    let _ = writeln!(w, "easypp_install_pkg_config({name})");
     Ok(())
 }
 
@@ -1425,17 +1371,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
             );
         }
     } else {
-        let _ = writeln!(
-            w,
-            "install(TARGETS {name} RUNTIME DESTINATION \"${{CMAKE_INSTALL_BINDIR}}\")"
-        );
-        if cfg!(target_os = "linux") {
-            let _ = writeln!(
-                w,
-                "file(RELATIVE_PATH _easypp_libdir \"${{CMAKE_INSTALL_FULL_BINDIR}}\" \"${{CMAKE_INSTALL_FULL_LIBDIR}}\")\n\
-                 set_property(TARGET {name} PROPERTY INSTALL_RPATH \"$ORIGIN/${{_easypp_libdir}}\")"
-            );
-        }
+        let _ = writeln!(w, "easypp_install_program({name})");
     }
     let _ = writeln!(w);
 }
