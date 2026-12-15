@@ -1024,32 +1024,26 @@ fn declared_library_names(flags: &[String]) -> Vec<String> {
 /// in order, as successive `-Wl` or `-Xlinker` arguments can form a pair.
 fn dedup_link_flags(flags: Vec<String>) -> Vec<String> {
     let takes_operand = |flag: &str| matches!(flag, "-Xlinker" | "-L" | "-l" | "-T" | "-u" | "-R");
-    let library = |(i, flag): (usize, &String)| {
-        (i == 0 || !takes_operand(&flags[i - 1]))
+    let mut keep = vec![true; flags.len()];
+    let mut last = HashMap::new();
+    for (i, flag) in flags.iter().enumerate() {
+        let operand = i > 0 && takes_operand(&flags[i - 1]);
+        if flag.starts_with("-L") && flag.len() > 2 || flag == "-fopenmp" {
+            keep[i] = last.insert(flag, i).is_none() || operand;
+        } else if !operand
             && (flag.starts_with("-l") && flag.len() > 2
                 || !flag.starts_with('-')
                     && (flag.ends_with(".a") || flag.ends_with(".so") || flag.contains(".so.")))
-    };
-    let mut last = HashMap::new();
-    for (i, flag) in flags.iter().enumerate().filter(|&entry| library(entry)) {
-        last.insert(flag, i);
-    }
-    let mut out: Vec<String> = Vec::new();
-    for (i, flag) in flags.iter().enumerate() {
-        let keep = if library((i, flag)) {
-            last[flag] == i
-        } else if (i == 0 || !takes_operand(&flags[i - 1]))
-            && (flag.starts_with("-L") && flag.len() > 2 || flag == "-fopenmp")
+            && let Some(previous) = last.insert(flag, i)
         {
-            !out.contains(flag)
-        } else {
-            true
-        };
-        if keep {
-            out.push(flag.clone());
+            keep[previous] = false;
         }
     }
-    out
+    flags
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(flag, keep)| keep.then_some(flag))
+        .collect()
 }
 
 fn push_unique(out: &mut Vec<String>, flag: String) {
@@ -1276,13 +1270,14 @@ mod tests {
 
     #[test]
     fn link_flags_are_deduplicated() {
-        let paired = ["-Wl,-rpath", "-Wl,/a", "-Wl,-rpath", "-Wl,/b"];
-        assert_eq!(dedup_link_flags(paired.map(String::from).into()), paired);
+        for paired in [
+            ["-Wl,-rpath", "-Wl,/a", "-Wl,-rpath", "-Wl,/b"],
+            ["-L/a", "-Xlinker", "-L/a", "-lm"],
+            ["-Xlinker", "-lm", "-la", "-lm"],
+        ] {
+            assert_eq!(dedup_link_flags(paired.map(String::from).into()), paired);
+        }
         let system = Snapshot::default().system();
-        let m = SysDep::Lib {
-            name: "m".into(),
-            dir: None,
-        };
         let local = SysDep::Lib {
             name: "foo".into(),
             dir: Some("/usr/local/lib".into()),
@@ -1312,7 +1307,7 @@ mod tests {
             vec!["-L/x", "-lfoo", "-lbaz", "/p/libbar.a"]
         );
         assert_eq!(
-            system.link_flags(&[local, m.clone(), m]),
+            system.link_flags(&[local, lib("m"), lib("m")]),
             vec![
                 "-Wl,--as-needed",
                 "-L/usr/local/lib",
