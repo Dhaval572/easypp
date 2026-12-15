@@ -258,32 +258,29 @@ impl ResultFile {
             return self.write(&suite.markdown());
         }
         let mut errors = Vec::new();
-        let tests: Vec<_> = suite
-            .results
-            .iter()
-            .map(|result| {
-                let (outcome, exit_code, signal) = match &result.outcome {
-                    Outcome::Passed => ("passed", Some(0), None),
-                    Outcome::Failed(status) => ("failed", status.code(), exit_signal(*status)),
-                    Outcome::TimedOut => ("timed_out", None, None),
-                    Outcome::Interrupted => ("interrupted", None, None),
-                    Outcome::Error(_) => ("error", None, None),
-                };
-                let mut test = serde_json::json!({
-                    "name": result.name,
-                    "outcome": outcome,
-                    "exit_code": exit_code,
-                    "signal": signal,
-                    "duration_ms": result.took.as_millis(),
-                    "output": String::from_utf8_lossy(&result.output),
-                });
-                if let Outcome::Error(message) = &result.outcome {
-                    errors.push(format!("{}: {message}", result.name));
-                    test["error"] = serde_json::json!(message);
-                }
-                test
-            })
-            .collect();
+        let mut tests = Vec::with_capacity(suite.results.len());
+        for result in &suite.results {
+            let (outcome, exit_code, signal) = match &result.outcome {
+                Outcome::Passed => ("passed", Some(0), None),
+                Outcome::Failed(status) => ("failed", status.code(), exit_signal(*status)),
+                Outcome::TimedOut => ("timed_out", None, None),
+                Outcome::Interrupted => ("interrupted", None, None),
+                Outcome::Error(_) => ("error", None, None),
+            };
+            let mut test = serde_json::json!({
+                "name": result.name,
+                "outcome": outcome,
+                "exit_code": exit_code,
+                "signal": signal,
+                "duration_ms": result.took.as_millis(),
+                "output": String::from_utf8_lossy(&result.output),
+            });
+            if let Outcome::Error(message) = &result.outcome {
+                errors.push(format!("{}: {message}", result.name));
+                test["error"] = serde_json::json!(message);
+            }
+            tests.push(test);
+        }
         let mut report = serde_json::json!({
             "schema_version": RESULTS_SCHEMA_VERSION,
             "status": "completed",
@@ -291,8 +288,8 @@ impl ResultFile {
             "interrupted": suite.interrupted,
             "not_run": suite.selected - tests.len(),
             "duration_ms": suite.took.as_millis(),
-            "tests": tests,
         });
+        report["tests"] = serde_json::Value::Array(tests);
         if !errors.is_empty() {
             report["status"] = serde_json::json!("error");
             report["error"] = serde_json::json!({ "phase": "run", "message": errors.join("\n") });
