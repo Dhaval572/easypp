@@ -547,23 +547,18 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
 
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
-        let colon = line.find(':');
-        let equals = line.find('=');
-        match (colon, equals) {
-            (Some(c), e) if e.is_none_or(|e| c < e) => {
-                let value = expand(line[c + 1..].trim(), &vars);
-                match line[..c].trim() {
-                    "Cflags" | "CFlags" => cflags = value,
-                    "Libs" => libs = value,
-                    "Version" => version = value,
-                    _ => {}
-                }
-            }
-            (_, Some(e)) => {
-                let value = expand(line[e + 1..].trim(), &vars);
-                vars.insert(line[..e].trim().to_string(), value);
-            }
-            _ => {}
+        if let Some((key, value)) = line.split_once('=')
+            && !key.contains(':')
+        {
+            vars.insert(key.trim().to_owned(), expand(value.trim(), &vars));
+        } else if let Some((key, value)) = line.split_once(':') {
+            let field = match key.trim() {
+                "Cflags" | "CFlags" => &mut cflags,
+                "Libs" => &mut libs,
+                "Version" => &mut version,
+                _ => continue,
+            };
+            *field = expand(value.trim(), &vars);
         }
     }
 
