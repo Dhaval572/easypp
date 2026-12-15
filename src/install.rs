@@ -5,7 +5,7 @@ use easypp_build::{
     project::{Library, Project},
 };
 use easypp_core::{options::Options, source::Lang, ui};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -114,9 +114,7 @@ pub fn run(
             files.insert(Path::new("lib").join(path.file_name().unwrap()), path);
         }
     }
-    let packages = package::libraries(project);
-    library_headers(project, opts, &packages, &mut files)?;
-    let metadata = library_metadata(project, opts, &plan, &packages, &mut files)?;
+    let metadata = library_metadata(project, opts, &plan, &mut files)?;
     let data = Path::new("data");
     let mut add_data = |source: PathBuf, destination: PathBuf| {
         if let Some(other) = files.insert(destination.clone(), source.clone()) {
@@ -256,36 +254,20 @@ fn canonical_project(root: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("cannot resolve project directory {}: {e}", root.display()))
 }
 
-fn library_headers(
-    project: &Project,
-    opts: &Options,
-    packages: &BTreeSet<&str>,
-    files: &mut BTreeMap<PathBuf, PathBuf>,
-) -> Result<(), String> {
-    for &name in packages {
-        let library = &project.libs[name];
-        let bindings = builder::generated_binding_headers(opts, library);
-        for (relative, path) in package::headers(project, library, Ok, bindings)? {
-            files.insert(Path::new("include").join(relative), path);
-        }
-    }
-    Ok(())
-}
-
 fn library_metadata(
     project: &Project,
     opts: &Options,
     plan: &builder::BuildPlan<'_>,
-    packages: &BTreeSet<&str>,
     files: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<BTreeMap<PathBuf, String>, String> {
     let mut metadata = BTreeMap::new();
+    let packages = package::libraries(project);
     let Some(first) = packages.first() else {
         return Ok(metadata);
     };
     let namespace = package::project_name(project);
     let mut config = format!("if(TARGET {namespace}::{first})\n  return()\nendif()\n");
-    package::cmake_dependencies(&mut config, project, packages)?;
+    package::cmake_dependencies(&mut config, project, &packages)?;
     let _ = writeln!(
         config,
         "get_filename_component(_easypp_prefix \"${{CMAKE_CURRENT_LIST_DIR}}/../../..\" ABSOLUTE)"
@@ -308,8 +290,7 @@ fn library_metadata(
                 (artifact, if cpp { "CXX" } else { "C" })
             });
         let include = Path::new("include").join(package::header_dir(lib));
-        let has_headers = files.keys().any(|path| path.starts_with(&include));
-        let modules = install_modules(project, lib, &include, files)?;
+        let (has_headers, modules) = install_headers(project, opts, lib, &include, files)?;
         let sanitizer = if artifact.is_some() && opts.sanitizers() {
             builder::native_sanitizer_flags(project.cuda.is_some())[0]
         } else {
@@ -352,33 +333,39 @@ fn library_metadata(
     Ok(metadata)
 }
 
-fn install_modules(
+fn install_headers(
     project: &Project,
+    opts: &Options,
     lib: &Library,
     include: &Path,
     files: &mut BTreeMap<PathBuf, PathBuf>,
-) -> Result<Vec<PathBuf>, String> {
-    let mut modules = Vec::new();
-    for source in lib
-        .build
-        .sources
-        .iter()
-        .filter(|source| project.modules.provides(source))
-    {
-        let relative = source
-            .strip_prefix(&lib.dir)
-            .unwrap_or_else(|_| Path::new(source.file_name().unwrap()));
-        let dest = include.join(relative);
-        package::check_path(&dest)?;
-        if files.insert(dest.clone(), source.clone()).is_some() {
+) -> Result<(bool, Vec<PathBuf>), String> {
+    let mut add = |dest: PathBuf, path| {
+        if files.insert(dest.clone(), path).is_some() {
             return Err(format!(
                 "multiple library files would install to {}",
                 dest.display()
             ));
         }
+        Ok(())
+    };
+    let bindings = builder::generated_binding_headers(opts, lib);
+    let headers = package::headers(project, lib, Ok, bindings)?;
+    let has_headers = !headers.is_empty();
+    for (relative, path) in headers {
+        add(Path::new("include").join(relative), path)?;
+    }
+    let mut modules = Vec::new();
+    for source in package::module_sources(project, lib) {
+        let relative = source
+            .strip_prefix(&lib.dir)
+            .unwrap_or_else(|_| Path::new(source.file_name().unwrap()));
+        let dest = include.join(relative);
+        package::check_path(&dest)?;
+        add(dest.clone(), source.clone())?;
         modules.push(dest);
     }
-    Ok(modules)
+    Ok((has_headers, modules))
 }
 
 fn installed_target(

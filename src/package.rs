@@ -46,6 +46,16 @@ pub(crate) fn libraries(project: &Project) -> BTreeSet<&str> {
         .collect()
 }
 
+pub(crate) fn module_sources<'a>(
+    project: &'a Project,
+    lib: &'a Library,
+) -> impl Iterator<Item = &'a PathBuf> {
+    lib.build
+        .sources
+        .iter()
+        .filter(|src| project.modules.provides(src))
+}
+
 pub(crate) fn header_dir(lib: &Library) -> PathBuf {
     if lib.third_party {
         Path::new("easypp/thirdparty").join(&lib.name)

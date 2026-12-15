@@ -628,10 +628,11 @@ fn install_package(
     compiled: &[&str],
     targets: &LibraryTargets<'_>,
 ) -> Result<String, String> {
-    let has_modules = packages
-        .iter()
-        .flat_map(|&name| &project.libs[name].build.sources)
-        .any(|source| project.modules.provides(source));
+    let has_modules = packages.iter().any(|&name| {
+        package::module_sources(project, &project.libs[name])
+            .next()
+            .is_some()
+    });
     let modules = if has_modules {
         " CXX_MODULES_DIRECTORY modules"
     } else {
@@ -675,11 +676,7 @@ fn install_library(
     let name = &lib.name;
     let target = &targets.build[name.as_str()];
     let public = targets.link(name);
-    let has_modules = lib
-        .build
-        .sources
-        .iter()
-        .any(|source| project.modules.provides(source));
+    let has_modules = package::module_sources(project, lib).next().is_some();
     let bindings = lib.build.codegen.install_headers().map(|(output, header)| {
         let dir = binding_directory(output, target);
         let source = format!("\"{dir}/{}\"", quoted_body(&header.to_string_lossy()));
