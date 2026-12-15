@@ -1,6 +1,6 @@
 //! Compiler search paths, pkg-config metadata, and the discovery cache snapshot.
 
-use super::{Flags, declared_library_names};
+use super::{Flags, declared_library_names, flag_dirs};
 use crate::dependency::pc_paths;
 use easypp_core::{cross, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -178,10 +178,8 @@ impl Snapshot {
             else {
                 continue;
             };
-            let include_dirs = cflags
-                .iter()
-                .filter_map(|flag| flag.strip_prefix("-I"))
-                .map(PathBuf::from)
+            let include_dirs = flag_dirs(&cflags, "-I")
+                .map(Path::to_owned)
                 .filter(|path| !self.include_dirs.contains(path))
                 .collect();
             self.packages.push(Package {
@@ -570,12 +568,7 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
     }
 
     let cflags = split_flags(&cflags);
-    let include_dirs = existing(
-        cflags
-            .iter()
-            .filter_map(|f| f.strip_prefix("-I"))
-            .map(PathBuf::from),
-    );
+    let include_dirs = existing(flag_dirs(&cflags, "-I").map(Path::to_owned));
     let libs = split_flags(&libs);
     Some((
         Package {

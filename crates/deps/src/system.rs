@@ -184,10 +184,10 @@ fn has_library(dir: &Path, name: &str) -> bool {
         .any(|ext| dir.join(format!("lib{name}.{ext}")).is_file())
 }
 
-fn library_dirs(flags: &[String]) -> impl Iterator<Item = &Path> {
+fn flag_dirs<'a>(flags: &'a [String], prefix: &'a str) -> impl Iterator<Item = &'a Path> {
     flags
         .iter()
-        .filter_map(|arg| arg.strip_prefix("-L"))
+        .filter_map(move |arg| arg.strip_prefix(prefix))
         .map(Path::new)
 }
 
@@ -699,11 +699,8 @@ impl System {
     }
 
     fn pinned_header(&self, include: &str, name: &str) -> Option<PathBuf> {
-        self.flags_for(name)
-            .0
-            .iter()
-            .filter_map(|flag| flag.strip_prefix("-I"))
-            .map(|dir| Path::new(dir).join(include))
+        flag_dirs(&self.flags_for(name).0, "-I")
+            .map(|dir| dir.join(include))
             .find(|path| path.is_file())
     }
 
@@ -746,7 +743,7 @@ impl System {
                         } else {
                             "-Wl,-rpath"
                         };
-                        for dir in library_dirs(&flags).filter(|dir| dir.is_absolute()) {
+                        for dir in flag_dirs(&flags, "-L").filter(|dir| dir.is_absolute()) {
                             all.push(format!("{option},{}", dir.display()));
                         }
                     } else {
@@ -814,7 +811,7 @@ impl System {
                     && expanded
                         .iter()
                         .all(|arg| arg == &flag || libs.contains(arg))
-                    && library_dirs(libs)
+                    && flag_dirs(libs, "-L")
                         .chain(self.snapshot.lib_dirs.iter().map(PathBuf::as_path))
                         .any(|dir| has_library(dir, library))
                 {
@@ -837,10 +834,8 @@ impl System {
         let flags = if let Some(module) = crate::qt::private_module(name) {
             let (mut cflags, libs) = self.flags_for(&format!("Qt6{module}"));
             let version = package.include_dirs[0].file_name().unwrap();
-            let private_includes: Vec<_> = cflags
-                .iter()
-                .filter_map(|flag| flag.strip_prefix("-I"))
-                .filter_map(|dir| discovery::qt_private_dir(Path::new(dir), version))
+            let private_includes: Vec<_> = flag_dirs(&cflags, "-I")
+                .filter_map(|dir| discovery::qt_private_dir(dir, version))
                 .flat_map(|dir| {
                     let module = dir.parent().unwrap().file_name().unwrap();
                     let legacy = dir.join(module);
