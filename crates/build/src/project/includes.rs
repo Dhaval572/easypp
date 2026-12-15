@@ -1,6 +1,6 @@
 //! Lightweight include discovery with compiler expansion for macro includes.
 
-use super::{HeaderCheck, Library};
+use super::{BuildInputs, Discovery, Library};
 use crate::{cache::IncludeIndex, modules::Modules};
 use easypp_core::{
     layout::LIBS_DIR,
@@ -188,20 +188,24 @@ impl Resolver {
         }
         Ok(libraries)
     }
+}
 
+impl Discovery<'_> {
     /// Returns the internal libraries `files` include from, and the includes
     /// not found in the project (left for the system). Follows includes
     /// through non-library headers, e.g. one next to an executable, or a
     /// third-party header.
     pub(super) fn scan(
         &self,
-        files: &[PathBuf],
-        own_lib: Option<&str>,
+        entry: &Path,
         modules: &Modules,
-        check_header: Option<(&System, HeaderCheck<'_>)>,
-        probe_sources: Option<&[PathBuf]>,
-        generated: Option<&Path>,
+        own_lib: Option<&str>,
+        build: Option<&BuildInputs>,
     ) -> Scan {
+        let resolver = self.resolver;
+        let check_header = build.and(self.check_header);
+        let files = &self.inventory[entry];
+        let generated = self.generated.include_dir(entry);
         let mut found = BTreeSet::new();
         let mut external = BTreeSet::new();
         let mut visited: HashSet<PathBuf> = HashSet::new();
@@ -218,7 +222,7 @@ impl Resolver {
         let mut library_headers = Vec::new();
 
         while let Some(file) = work.pop() {
-            let file_includes = self.file_includes(&file);
+            let file_includes = resolver.file_includes(&file);
             let headers = own
                 .get(&file)
                 .into_iter()
@@ -243,26 +247,27 @@ impl Resolver {
                     macro_include = true;
                     continue;
                 }
-                let Some(header) = self.resolve(&file, include, search_here, generated) else {
-                    if let Some(lib) = self.library_with_file(include) {
+                let Some(header) = resolver.resolve(&file, include, search_here, generated) else {
+                    if let Some(lib) = resolver.library_with_file(include) {
                         ui::warn(&format!(
                             "{} includes \"{include}\", which is in library '{lib}': \
                              write #include \"{lib}/{include}\"",
-                            self.display(&file)
+                            resolver.display(&file)
                         ));
                     }
-                    if let Some((system, check)) = check_header {
-                        check(system, include, own.get(&file).copied().unwrap_or(&file));
+                    if let Some(check) = check_header {
+                        let source = own.get(&file).copied().unwrap_or(&file);
+                        check(self.system, include, source);
                     }
                     external.insert(include.to_string());
                     continue;
                 };
-                match self.owner(&header) {
+                match resolver.owner(&header) {
                     Some(lib) => {
                         if Some(lib) != own_lib {
                             found.insert(lib.to_string());
                         }
-                        if probe_sources.is_some() && visited.insert(header.clone()) {
+                        if build.is_some() && visited.insert(header.clone()) {
                             library_headers.push(header);
                         }
                     }
@@ -274,14 +279,16 @@ impl Resolver {
                 }
             }
         }
-        let macro_sources = if let Some(sources) = probe_sources
-            && (macro_include || self.has_macro_include(library_headers, &mut visited))
+        let macro_sources = if let Some(build) = build
+            && (macro_include || resolver.has_macro_include(library_headers, &mut visited))
         {
-            sources
+            build
+                .sources
                 .iter()
                 .filter(|src| {
                     let canonical = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
-                    self.has_macro_include(vec![canonical.clone()], &mut HashSet::from([canonical]))
+                    resolver
+                        .has_macro_include(vec![canonical.clone()], &mut HashSet::from([canonical]))
                 })
                 .cloned()
                 .collect()

@@ -407,75 +407,15 @@ fn discover(
         generated: &generated,
         config: &configuration,
         resolver: &resolver,
+        check_header,
         inventory,
         cache: cache.is_some().then(OnceCell::new),
     };
-    let mut scan_flags = HashMap::new();
-    use crate::modules::Source;
-    let library_sources = libs.values().flat_map(|lib| {
-        lib.build.sources.iter().map(|path| Source {
-            path,
-            component: &lib.dir,
-            library: Some(&lib.name),
-        })
-    });
-    let program_sources = bins.iter().chain(&tests).flat_map(|target| {
-        target.build.sources.iter().map(|path| Source {
-            path,
-            component: &target.entry,
-            library: None,
-        })
-    });
-    let modules = crate::modules::Modules::discover(
-        library_sources.chain(program_sources),
-        opts,
-        system.snapshot(),
-        cache.is_some(),
-        |Source {
-             path: src,
-             component,
-             library,
-         }| {
-            let flags = scan_flags.entry(component).or_insert_with(|| {
-                // Resolve ordinary includes first so the scanner sees installed
-                // package headers and any defines those packages supply.
-                let empty = crate::modules::Modules::default();
-                let mut pending = vec![component];
-                let mut visited = HashSet::new();
-                let mut dependencies = BTreeSet::new();
-                while let Some(path) = pending.pop() {
-                    if !visited.insert(path) {
-                        continue;
-                    }
-                    let files = &discovery.inventory[path];
-                    let scan =
-                        resolver.scan(files, None, &empty, None, None, generated.include_dir(path));
-                    dependencies.extend(
-                        scan.external
-                            .iter()
-                            .filter_map(|header| system.resolve(header)),
-                    );
-                    pending.extend(scan.libs.iter().map(|name| libs[name].dir.as_path()));
-                }
-                discovery.compile_flags(component, &dependencies, library)
-            });
-            discovery.source_flags(src, flags)
-        },
-    )?;
-    let scan = |entry: &Path, library: Option<&str>, build: &BuildInputs| {
-        resolver.scan(
-            &discovery.inventory[entry],
-            library,
-            &modules,
-            check_header.map(|check| (&system, check)),
-            Some(&build.sources),
-            generated.include_dir(entry),
-        )
-    };
+    let modules = discovery.modules(&libs, bins.iter().chain(&tests))?;
     let mut scans: Vec<_> = libs
         .values_mut()
         .map(|lib| {
-            let scan = scan(&lib.dir, Some(&lib.name), &lib.build);
+            let scan = discovery.scan(&lib.dir, &modules, Some(&lib.name), Some(&lib.build));
             (lib, scan)
         })
         .collect();
@@ -509,7 +449,7 @@ fn discover(
         .iter_mut()
         .chain(&mut tests)
         .map(|target| {
-            let scan = scan(&target.entry, None, &target.build);
+            let scan = discovery.scan(&target.entry, &modules, None, Some(&target.build));
             (target, scan)
         })
         .collect();
@@ -675,11 +615,67 @@ struct Discovery<'a> {
     generated: &'a Generated,
     config: &'a project_config::Configuration,
     resolver: &'a Resolver,
+    check_header: Option<HeaderCheck<'a>>,
     inventory: Inventory,
     cache: Option<OnceCell<RefCell<include_probe::ProbeCache>>>,
 }
 
 impl Discovery<'_> {
+    fn modules<'a>(
+        &self,
+        libs: &'a BTreeMap<String, Library>,
+        programs: impl Iterator<Item = &'a Target>,
+    ) -> Result<crate::modules::Modules, String> {
+        use crate::modules::{Modules, Source};
+        let libraries = libs
+            .values()
+            .map(|l| (&l.dir, Some(l.name.as_str()), &l.build));
+        let programs = programs.map(|t| (&t.entry, None, &t.build));
+        let sources = libraries
+            .chain(programs)
+            .flat_map(|(component, library, build)| {
+                build.sources.iter().map(move |path| Source {
+                    path,
+                    component,
+                    library,
+                })
+            });
+        // The module scanner needs the defines and include directories of reachable
+        // packages. Scan each component only once, even for shared dependencies.
+        let empty = Modules::default();
+        let mut scans = HashMap::new();
+        let mut flags = HashMap::new();
+        Modules::discover(
+            sources,
+            self.opts,
+            self.system.snapshot(),
+            self.cache.is_some(),
+            |src| {
+                let flags = flags.entry(src.component).or_insert_with(|| {
+                    let mut pending = vec![src.component];
+                    let mut visited = HashSet::new();
+                    let mut dependencies = BTreeSet::new();
+                    while let Some(path) = pending.pop() {
+                        if !visited.insert(path) {
+                            continue;
+                        }
+                        let scan = scans
+                            .entry(path)
+                            .or_insert_with(|| self.scan(path, &empty, None, None));
+                        dependencies.extend(
+                            scan.external
+                                .iter()
+                                .filter_map(|header| self.system.resolve(header)),
+                        );
+                        pending.extend(scan.libs.iter().map(|name| libs[name].dir.as_path()));
+                    }
+                    self.compile_flags(src.component, &dependencies, src.library)
+                });
+                self.source_flags(src.path, flags)
+            },
+        )
+    }
+
     fn resolve(
         &self,
         entry: &Path,
