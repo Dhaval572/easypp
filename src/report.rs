@@ -173,8 +173,7 @@ pub fn write(
     let report = snapshot(project, opts, targets, kind)?;
     let path = opts.dir().join(kind.filename());
     let error = |error| format!("cannot write {}: {error}", path.display());
-    let mut content = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
-    content.push('\n');
+    let content = format!("{report:#}\n");
     fs::create_dir_all(opts.dir()).map_err(error)?;
     generated::publish(&path, &content, true).map_err(error)?;
     ui::status("Wrote", &path.display().to_string());

@@ -304,10 +304,7 @@ impl ResultFile {
     }
 
     fn write_json(self, report: serde_json::Value) -> Result<(), String> {
-        let mut content =
-            serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
-        content.push('\n');
-        self.write(&content)
+        self.write(&format!("{report:#}\n"))
     }
 
     fn write(mut self, content: &str) -> Result<(), String> {
