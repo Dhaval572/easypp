@@ -28,7 +28,7 @@ use easypp_core::{
 };
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -81,15 +81,16 @@ fn pinned_provider(header: &str) -> Option<&'static str> {
         .map(String::as_str)
 }
 
+fn pinned_package(name: &str) -> bool {
+    HEADER_PROVIDERS
+        .as_ref()
+        .is_ok_and(|pins| pins.values().any(|pin| pin == name))
+}
+
 fn pinned_first<'a>(
     deps: impl Iterator<Item = &'a SysDep> + Clone,
 ) -> impl Iterator<Item = &'a SysDep> {
-    let is_pinned = |dep: &&SysDep| match dep {
-        SysDep::Pkg(name) => HEADER_PROVIDERS
-            .as_ref()
-            .is_ok_and(|pins| pins.values().any(|pin| pin == name)),
-        _ => false,
-    };
+    let is_pinned = |dep: &&SysDep| matches!(dep, SysDep::Pkg(name) if pinned_package(name));
     deps.clone()
         .filter(is_pinned)
         .chain(deps.filter(move |dep| !is_pinned(dep)))
@@ -168,7 +169,6 @@ pub type Answers = (HashMap<String, Option<SysDep>>, HashMap<String, Flags>);
 
 pub struct System {
     snapshot: Snapshot,
-    default_lib_dirs: HashSet<PathBuf>,
     by_name: HashMap<String, usize>,
     by_exact_name: HashMap<String, usize>,
     versioned_packages: HashMap<String, (Vec<u32>, usize)>,
@@ -176,6 +176,19 @@ pub struct System {
     resolved: RefCell<HashMap<String, Option<SysDep>>>,
     pkg_flags: RefCell<HashMap<String, Flags>>,
     component_flags: RefCell<HashMap<String, Vec<String>>>,
+}
+
+fn has_library(dir: &Path, name: &str) -> bool {
+    ["so", "a"]
+        .iter()
+        .any(|ext| dir.join(format!("lib{name}.{ext}")).is_file())
+}
+
+fn library_dirs(flags: &[String]) -> impl Iterator<Item = &Path> {
+    flags
+        .iter()
+        .filter_map(|arg| arg.strip_prefix("-L"))
+        .map(Path::new)
 }
 
 impl Package {
@@ -230,7 +243,6 @@ impl System {
             .filter_map(|name| by_exact_name.get(name).copied())
             .collect();
         System {
-            default_lib_dirs: snapshot.default_lib_dirs.iter().cloned().collect(),
             snapshot,
             by_name,
             by_exact_name,
@@ -635,11 +647,8 @@ impl System {
             .chain(candidates(include));
         for name in names {
             for dir in &self.snapshot.lib_dirs {
-                let found = ["so", "a"]
-                    .iter()
-                    .any(|ext| dir.join(format!("lib{name}.{ext}")).is_file());
-                if found {
-                    let dir = (!self.default_lib_dirs.contains(dir)).then(|| dir.clone());
+                if has_library(dir, &name) {
+                    let dir = (!self.snapshot.default_lib_dirs.contains(dir)).then(|| dir.clone());
                     return Some(SysDep::Lib { name, dir });
                 }
             }
@@ -732,21 +741,17 @@ impl System {
                     let flags = self.flags_for(name).1;
                     if !cfg!(windows) && crate::dependency::provider(name).is_some() {
                         // RPATH also covers indirect shared libraries in manager prefixes.
-                        all.extend(
-                            flags
-                                .iter()
-                                .filter_map(|f| f.strip_prefix("-L"))
-                                .filter(|d| Path::new(d).is_absolute())
-                                .map(|d| {
-                                    if cfg!(target_os = "linux") {
-                                        format!("-Wl,--disable-new-dtags,-rpath,{d}")
-                                    } else {
-                                        format!("-Wl,-rpath,{d}")
-                                    }
-                                }),
-                        );
+                        let option = if cfg!(target_os = "linux") {
+                            "-Wl,--disable-new-dtags,-rpath"
+                        } else {
+                            "-Wl,-rpath"
+                        };
+                        for dir in library_dirs(&flags).filter(|dir| dir.is_absolute()) {
+                            all.push(format!("{option},{}", dir.display()));
+                        }
+                    } else {
+                        all.extend(self.component_link_flags(name, &flags));
                     }
-                    all.extend(self.component_link_flags(name, &flags));
                     all.extend(flags);
                 }
                 SysDep::Lib { name, dir } => {
@@ -769,13 +774,7 @@ impl System {
     /// split their symbols across several pkg-config packages. Offer those
     /// libraries to the linker as candidates; --as-needed drops unused ones.
     fn component_link_flags(&self, name: &str, libs: &[String]) -> Vec<String> {
-        if !cfg!(target_os = "linux")
-            || !self.snapshot.pkg_config
-            || crate::dependency::provider(name).is_some()
-            || HEADER_PROVIDERS
-                .as_ref()
-                .is_ok_and(|pins| pins.values().any(|pin| pin == name))
-        {
+        if !cfg!(target_os = "linux") || !self.snapshot.pkg_config || pinned_package(name) {
             return Vec::new();
         }
         if let Some(flags) = self.component_flags.borrow().get(name) {
@@ -786,10 +785,10 @@ impl System {
         if let [base_library] = base.declared_libraries.as_slice() {
             let base_flag = format!("-l{base_library}");
             for package in &self.snapshot.packages {
-                if crate::dependency::provider(&package.name).is_some()
-                    || package.name.len() <= name.len()
+                if package.name.len() <= name.len()
                     || !package.name.starts_with(name)
                     || package.cflags != base.cflags
+                    || crate::dependency::provider(&package.name).is_some()
                 {
                     continue;
                 }
@@ -818,16 +817,9 @@ impl System {
                         .1
                         .iter()
                         .all(|arg| arg == &flag || libs.contains(arg))
-                    && libs
-                        .iter()
-                        .filter_map(|arg| arg.strip_prefix("-L"))
-                        .map(Path::new)
+                    && library_dirs(libs)
                         .chain(self.snapshot.lib_dirs.iter().map(PathBuf::as_path))
-                        .any(|dir| {
-                            ["so", "a"]
-                                .iter()
-                                .any(|ext| dir.join(format!("lib{library}.{ext}")).is_file())
-                        })
+                        .any(|dir| has_library(dir, library))
                 {
                     flags.push(flag);
                 }
