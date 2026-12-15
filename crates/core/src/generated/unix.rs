@@ -159,20 +159,13 @@ pub fn create_output(path: &Path) -> io::Result<File> {
 
 pub fn open_lockfile(path: &Path) -> io::Result<File> {
     let (directory, name) = open_parent(path, false)?;
-    let file = File::from(openat(
+    let fd = openat(
         &directory,
         name,
         OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::from_raw_mode(0o666),
-    )?);
-    if file.metadata()?.is_file() {
-        Ok(file)
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected a regular lock file",
-        ))
-    }
+    )?;
+    regular_file(fd, "expected a regular lock file")
 }
 
 pub fn create_directory(path: &Path) -> io::Result<()> {
@@ -193,15 +186,15 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::empty(),
     )?;
+    regular_file(fd, "expected a regular file")
+}
+
+fn regular_file(fd: OwnedFd, error: &'static str) -> io::Result<File> {
     let file = File::from(fd);
-    if file.metadata()?.is_file() {
-        Ok(file)
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected a regular file",
-        ))
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, error));
     }
+    Ok(file)
 }
 
 #[cfg(test)]
