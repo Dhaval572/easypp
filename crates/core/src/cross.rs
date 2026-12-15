@@ -1,4 +1,5 @@
 //! Linux cross toolchains driven by clang `--target`, run under QEMU user mode.
+use crate::toolchain;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
@@ -60,15 +61,18 @@ pub struct Target {
     pub sysroot: PathBuf,
 }
 
+/// A basic spelling check only. The selected compiler validates the target
+/// itself, so each toolchain family keeps its own target grammar; easypp
+/// forwards the string unchanged.
 fn validate_triple(triple: &str) -> Result<(), String> {
     let valid_chars = triple
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
     let mut parts = triple.split('-');
     let arch = parts.next().unwrap_or_default();
-    if !valid_chars || arch.is_empty() || !parts.any(|part| part == "linux") {
+    if !valid_chars || arch.is_empty() || parts.next().is_none() {
         return Err(format!(
-            "unsupported target {triple:?}. Use a Linux GNU triple such as aarch64-linux-gnu, arm-linux-gnueabihf, or riscv64-linux-gnu."
+            "unsupported target {triple:?}. Use a target triple such as aarch64-linux-gnu, x86_64-windows-gnu, or aarch64-apple-darwin."
         ));
     }
     Ok(())
@@ -77,7 +81,9 @@ fn validate_triple(triple: &str) -> Result<(), String> {
 impl Target {
     pub fn new(triple: String, path: Option<PathBuf>, kernel_build: bool) -> Result<Self, String> {
         validate_triple(&triple)?;
-        let allow_missing = kernel_build && path.is_none();
+        // Zig carries its own libc and headers, so a zig cross build has no
+        // sysroot to check even when the user passes --sysroot.
+        let allow_missing = (kernel_build && path.is_none()) || toolchain::zig_cross();
         let requested = path.unwrap_or_else(|| Path::new("/usr").join(&triple));
         let sysroot = requested.canonicalize().unwrap_or(requested);
         if sysroot == Path::new("/") {
@@ -162,13 +168,17 @@ impl Target {
             .collect()
     }
 
-    pub fn link_flags(&self) -> impl Iterator<Item = String> + '_ {
-        let search_dirs = self
-            .lib_dirs()
+    /// `-L` entries for the sysroot library directories that exist.
+    pub fn search_dirs(&self) -> Vec<String> {
+        self.lib_dirs()
             .map(|dir| self.sysroot.join(dir))
             .filter(|dir| dir.is_dir())
-            .map(|dir| format!("-L{}", dir.display()));
-        self.flags().into_iter().chain(search_dirs)
+            .map(|dir| format!("-L{}", dir.display()))
+            .collect()
+    }
+
+    pub fn link_flags(&self) -> impl Iterator<Item = String> + '_ {
+        self.flags().into_iter().chain(self.search_dirs())
     }
 
     pub fn pkg_config(&self, dirs: &[PathBuf]) -> Command {
@@ -220,22 +230,18 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_linux_triples() {
+    fn accepts_well_spelled_triples() {
         for triple in [
             "aarch64-linux-gnu",
             "arm-linux-gnueabihf",
             "riscv64-unknown-linux-gnu",
             "x86_64-linux-musl",
+            "x86_64-windows-gnu",
+            "aarch64-apple-darwin",
         ] {
             assert!(validate_triple(triple).is_ok(), "{triple}");
         }
-        for triple in [
-            "",
-            "aarch64",
-            "aarch64-apple-darwin",
-            "x86_64-linux gnu",
-            "../linux",
-        ] {
+        for triple in ["", "aarch64", "x86_64-linux gnu", "../linux"] {
             assert!(validate_triple(triple).is_err(), "{triple}");
         }
     }

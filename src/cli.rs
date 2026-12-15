@@ -51,8 +51,9 @@ pub struct BuildArgs {
     /// Build project libraries as static archives or shared objects.
     #[arg(long, global = true, default_value = "static", value_enum)]
     linkage: Linkage,
-    /// Cross-compile for a Linux GNU triple (for example aarch64-linux-gnu,
-    /// arm-linux-gnueabihf, riscv64-linux-gnu) and use QEMU for run and test.
+    /// Cross-compile for a target triple (for example aarch64-linux-gnu,
+    /// x86_64-windows-gnu, or aarch64-apple-darwin); the selected compiler
+    /// validates it. Linux targets run and test under QEMU.
     #[arg(long, global = true, value_name = "TRIPLE")]
     pub(crate) target: Option<String>,
     /// Target Linux SDK and QEMU runtime root (default: /usr/TRIPLE).

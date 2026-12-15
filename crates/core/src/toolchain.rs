@@ -1,4 +1,4 @@
-use crate::{options::Options, process, source::Lang};
+use crate::{cross, options::Options, process, source::Lang};
 use std::fmt;
 use std::process::Command;
 use std::sync::LazyLock;
@@ -116,13 +116,17 @@ fn select(variable: &str, clang: &str, gcc: &str) -> Result<Compiler, String> {
     Ok(Compiler { program, args })
 }
 
-/// Whether the selected driver for `lang` is zig, which links only its own
-/// UBSan and TSan runtimes.
-pub fn is_zig(lang: Lang) -> bool {
-    std::path::Path::new(host(lang).program())
+fn program_is_zig(program: &str) -> bool {
+    std::path::Path::new(program)
         .file_stem()
         .unwrap_or_default()
         == "zig"
+}
+
+/// Whether the selected driver for `lang` is zig, which links only its own
+/// UBSan and TSan runtimes.
+pub fn is_zig(lang: Lang) -> bool {
+    program_is_zig(host(lang).program())
 }
 
 pub fn host(lang: Lang) -> &'static Compiler {
@@ -141,12 +145,54 @@ pub fn cross_driver(lang: Lang) -> &'static Compiler {
     }
 }
 
-pub fn driver(opts: &Options, lang: Lang) -> &'static Compiler {
-    if opts.cross.is_some() {
-        cross_driver(lang)
-    } else {
-        host(lang)
+fn explicit(variable: &str) -> bool {
+    std::env::var(variable)
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+/// Whether an explicit `CC` or `CXX` names zig. Zig carries its own libc and
+/// headers for every target it supports, so a cross build through it needs
+/// no target sysroot.
+pub fn zig_cross() -> bool {
+    (explicit("CC") && is_zig(Lang::C)) || (explicit("CXX") && is_zig(Lang::Cpp))
+}
+
+/// An explicit `CC` or `CXX` wins over the built-in cross driver, so a
+/// toolchain named there (such as zig) can serve the target itself.
+pub fn selected(opts: &Options, lang: Lang) -> &'static Compiler {
+    match lang {
+        Lang::Cuda => &NVCC,
+        _ if opts.cross.is_some() && !explicit(if lang == Lang::C { "CC" } else { "CXX" }) => {
+            cross_driver(lang)
+        }
+        _ => host(lang),
     }
+}
+
+pub fn driver(opts: &Options, lang: Lang) -> &'static Compiler {
+    selected(opts, lang)
+}
+
+/// Flags that select a cross target for the resolved driver. Zig spells the
+/// target with its own `-target` and carries its own libc, so it needs no
+/// sysroot; clang-family drivers keep `--target` plus `--sysroot`.
+pub fn target_flags(opts: &Options, target: &cross::Target, lang: Lang) -> Vec<String> {
+    if program_is_zig(selected(opts, lang).program()) {
+        vec!["-target".into(), target.triple.clone()]
+    } else {
+        target.flags().into_iter().collect()
+    }
+}
+
+/// Link-time flags for a cross target: target selection plus the sysroot
+/// library search paths, which only the clang-family drivers consume.
+pub fn target_link_flags(opts: &Options, target: &cross::Target, lang: Lang) -> Vec<String> {
+    let mut args = target_flags(opts, target, lang);
+    if !args.first().is_some_and(|arg| arg == "-target") {
+        args.extend(target.search_dirs());
+    }
+    args
 }
 
 pub fn validate_flags() -> Result<(), String> {
