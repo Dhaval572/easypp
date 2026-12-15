@@ -332,22 +332,23 @@ impl ResultFile {
 
 /// Runs every test from `root`, `jobs` at a time.
 pub fn run(
-    tests: &[Test],
+    tests: Vec<Test>,
     args: &[String],
     root: &Path,
     jobs: usize,
     timeout: Duration,
     cross: Option<&cross::Target>,
 ) -> Result<Suite, String> {
-    let s = if tests.len() == 1 { "" } else { "s" };
-    eprintln!("\nrunning {} test{s}", tests.len());
+    let selected = tests.len();
+    let s = if selected == 1 { "" } else { "s" };
+    eprintln!("\nrunning {selected} test{s}");
 
     let start = Instant::now();
-    let results: Mutex<Vec<TestResult>> = Mutex::new(Vec::new());
+    let results = Mutex::new(Vec::with_capacity(selected));
     let interrupted = crate::interrupt_handler("test")?;
 
     parallel::for_each_while(
-        tests.iter(),
+        tests.into_iter(),
         jobs,
         || !interrupted(),
         |test| {
@@ -385,7 +386,7 @@ pub fn run(
     }
 
     let suite = Suite {
-        selected: tests.len(),
+        selected,
         failed,
         interrupted: interrupted(),
         took: start.elapsed(),
@@ -406,7 +407,7 @@ pub fn run(
 }
 
 fn run_one(
-    test: &Test,
+    test: Test,
     args: &[String],
     root: &Path,
     timeout: Duration,
@@ -427,7 +428,7 @@ fn run_one(
     let outcome = cross::command(cross, &test.exe)
         .and_then(|mut command| {
             crate::runtime_data(&mut command, root, &test.exe);
-            test_environment(&mut command, test);
+            test_environment(&mut command, &test);
             #[cfg(unix)]
             command.process_group(0);
             let child = command
@@ -448,7 +449,7 @@ fn run_one(
         err.append_to(&mut output, "stderr");
     }
     TestResult {
-        name: test.name.clone(),
+        name: test.name,
         outcome,
         output,
         took: start.elapsed(),
@@ -677,23 +678,16 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
         let tests = [
-            Test {
-                name: "missing-b".into(),
-                exe: root.join("missing-b"),
-                qt: false,
-            },
-            Test {
-                name: "pass".into(),
-                exe: PathBuf::from("/bin/true"),
-                qt: false,
-            },
-            Test {
-                name: "missing-a".into(),
-                exe: root.join("missing-a"),
-                qt: false,
-            },
-        ];
-        let suite = run(&tests, &[], root, 3, Duration::from_secs(10), None).unwrap();
+            ("missing-b", root.join("missing-b")),
+            ("pass", PathBuf::from("/bin/true")),
+            ("missing-a", root.join("missing-a")),
+        ]
+        .map(|(name, exe)| Test {
+            name: name.into(),
+            exe,
+            qt: false,
+        });
+        let suite = run(tests.into(), &[], root, 3, Duration::from_secs(10), None).unwrap();
         assert!(!suite.passed());
         assert!(suite.markdown().contains("### pass\n\nPassed"));
         assert!(suite.markdown().contains(&format!(

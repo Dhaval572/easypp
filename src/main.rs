@@ -786,7 +786,7 @@ fn run_tests(
         file.phase = testrun::Phase::Run;
     }
     let suite = testrun::run(
-        &tests,
+        tests,
         &args.args,
         &project.root,
         opts.jobs,
