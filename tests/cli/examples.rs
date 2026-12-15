@@ -1,5 +1,61 @@
 use super::support::*;
 
+const GBA_EXAMPLE: &str = "embedded/arm/gba-tiles";
+
+#[test]
+#[ignore = "fetches libgba from GitHub and needs LLVM, CMake and Python Pillow"]
+fn gba_example_builds_with_installed_libgba() {
+    let project = Project::copy_example(&example_path(GBA_EXAMPLE));
+    let work = project.dir.parent().unwrap();
+    let sdk = work.join("sdk");
+    let llvm = std::env::var_os("GBA_LLVM").unwrap_or_else(|| "/usr".into());
+    let path = std::env::join_paths(
+        [Path::new(&llvm).join("bin"), work.join("libgba/tools")]
+            .into_iter()
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let install = Command::new("sh")
+        .current_dir(work)
+        .env("GBA_LLVM", llvm)
+        .env("PATH", &path)
+        .args(["-ec", r#"
+git init -q libgba
+git -C libgba fetch --depth=1 https://github.com/tarcisiofischer/libgba.git 9e635189abe495ccce5b0bafc13b3f436dde0408
+git -C libgba checkout --detach FETCH_HEAD
+cmake -S libgba -B sdk-build -DLIBGBA_BUILD_TXT=OFF \
+    --toolchain "$PWD/libgba/cmake/gba-toolchain.cmake" --install-prefix "$PWD/sdk"
+cmake --build sdk-build
+cmake --install sdk-build
+"#])
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "libgba: {}", text(&install));
+
+    // Relocate only the temporary copy. The example uses a system SDK by default.
+    let board = "src/firmware/gba/board.toml";
+    let config = fs::read_to_string(project.dir.join(board)).unwrap();
+    project.write(
+        board,
+        &config.replace("/usr/", &format!("{}/", sdk.display())),
+    );
+    let build = || {
+        let out = Command::new(easypp())
+            .current_dir(&project.dir)
+            .env("PATH", &path)
+            .args(["build", "--board", "gba"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    build();
+    assert!(project.exists("build/debug/gen/project/src/firmware/gba/spritesheet_wave.inc"));
+    let rom = project.dir.join("build/firmware/gba/debug/firmware.gba");
+    assert!(fs::metadata(rom).unwrap().len() > 0);
+    assert!(!build().contains("Generating"));
+}
+
 #[test]
 fn examples_build_and_pass_their_tests() {
     fn directories(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
@@ -16,6 +72,8 @@ fn examples_build_and_pass_their_tests() {
     let mut examples: Vec<_> = directories(&example_path(""))
         .flat_map(|kind| directories(&kind))
         .flat_map(|library| directories(&library))
+        // The GBA example has its own test with a locally installed SDK.
+        .filter(|path| path != &example_path(GBA_EXAMPLE))
         .filter(|path| path.join("src").is_dir() && path != &example_path("default/cli/hello"))
         .collect();
     examples.sort();

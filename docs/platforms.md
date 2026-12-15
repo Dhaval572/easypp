@@ -107,6 +107,18 @@ Set `toolchain = "clang"` to pass the triple to Clang and Clang++ using
 `--target`. This selects LLD and `llvm-objcopy`. Put the desired LLVM
 `bin` directory first on `PATH` for both `doctor` and `build`.
 
+The [GBA tiles example](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/arm/gba-tiles)
+uses a custom board and a Python generator to convert an image into tile
+data. To test it from the easypp checkout with the example catalog available,
+run the following command. It fetches a pinned libgba revision, installs it
+in a temporary directory, and builds a copy of the example. It requires Git,
+CMake, LLVM with ARM support, LLD, Python 3 and Pillow. Set `GBA_LLVM` to
+the LLVM installation prefix if it differs from `/usr`.
+
+```sh
+cargo test --locked --test cli gba_example_builds_with_installed_libgba -- --ignored
+```
+
 For example, with [libgba](https://github.com/tarcisiofischer/libgba)
 installed under `/usr`, use the following board configuration.
 
