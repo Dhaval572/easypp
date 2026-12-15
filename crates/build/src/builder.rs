@@ -298,9 +298,10 @@ fn build_targets(
             .chain(used.iter().flat_map(|l| l.sources.iter()));
         let any_cuda = target.system.contains(&SysDep::CudaRuntime);
         let any_cpp = any_cuda || sources.any(|s| Lang::of(s) == Some(Lang::Cpp));
-        let mut cmd = toolchain::driver(opts, if any_cpp { Lang::Cpp } else { Lang::C }).argv();
+        let link_lang = if any_cpp { Lang::Cpp } else { Lang::C };
+        let mut cmd = toolchain::driver(opts, link_lang).argv();
         if let Some(target) = &opts.cross {
-            cmd.extend(target.link_flags());
+            cmd.extend(toolchain::target_link_flags(opts, target, link_lang));
         }
         if guest_exe.is_some() {
             cmd.push("-static".into());
@@ -445,7 +446,7 @@ fn link_shared_library(plan: &BuildPlan<'_>, name: &str) -> Result<(), String> {
     let mut cmd = toolchain::driver(opts, lang).argv();
     cmd.push("-shared".into());
     if let Some(target) = &opts.cross {
-        cmd.extend(target.link_flags());
+        cmd.extend(toolchain::target_link_flags(opts, target, lang));
     }
     cmd.extend([
         "-Xlinker".into(),

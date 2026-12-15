@@ -383,7 +383,7 @@ fn source_class_flags(
     let mut cmd = toolchain::driver(opts, lang).argv();
     cmd.push(std.into());
     if let Some(target) = &opts.cross {
-        cmd.extend(target.flags());
+        cmd.extend(toolchain::target_flags(opts, target, lang));
     }
     if opts.shared {
         cmd.push("-fPIC".into());
