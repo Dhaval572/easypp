@@ -17,7 +17,12 @@ pub fn vcpkg_program() -> Option<PathBuf> {
 }
 
 pub(super) fn vcpkg_dirs(root: &Path, release: bool) -> Result<Vec<PathBuf>, String> {
-    Ok(vcpkg_metadata_dirs(root, &triplet()?, release))
+    let [lib, debug_lib, debug_share, share] = vcpkg_metadata_dirs(root, &triplet()?);
+    Ok(if release {
+        vec![lib, share]
+    } else {
+        vec![debug_lib, debug_share, share]
+    })
 }
 
 pub(super) fn install_vcpkg(
@@ -86,26 +91,18 @@ fn vcpkg_install_root(root: &Path) -> PathBuf {
     root.join(BUILD_DIR).join("vcpkg")
 }
 
-fn vcpkg_metadata_dirs(root: &Path, triplet: &str, release: bool) -> Vec<PathBuf> {
+fn vcpkg_metadata_dirs(root: &Path, triplet: &str) -> [PathBuf; 4] {
     let prefix = vcpkg_install_root(root).join(triplet);
-    let variant = if release {
-        prefix.clone()
-    } else {
-        prefix.join("debug")
-    };
-    let mut dirs = vec![
-        variant.join("lib/pkgconfig"),
-        variant.join("share/pkgconfig"),
-    ];
-    if !release {
-        dirs.push(prefix.join("share/pkgconfig"));
-    }
-    dirs
+    [
+        "lib/pkgconfig",
+        "debug/lib/pkgconfig",
+        "debug/share/pkgconfig",
+        "share/pkgconfig",
+    ]
+    .map(|dir| prefix.join(dir))
 }
 
 fn vcpkg_snapshot(root: &Path, triplet: &str) -> Result<String, String> {
-    let mut dirs = vcpkg_metadata_dirs(root, triplet, true);
-    dirs.extend(vcpkg_metadata_dirs(root, triplet, false));
     snapshot(
         root,
         &[
@@ -113,7 +110,7 @@ fn vcpkg_snapshot(root: &Path, triplet: &str) -> Result<String, String> {
             "vcpkg-configuration.json",
             "build/vcpkg/vcpkg/status",
         ],
-        &dirs,
+        &vcpkg_metadata_dirs(root, triplet),
         triplet,
     )
 }
