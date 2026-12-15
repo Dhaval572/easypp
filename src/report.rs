@@ -83,11 +83,9 @@ pub fn check(
 fn comparable(mut report: Value, fallback_root: &str) -> Value {
     let root = report
         .as_object_mut()
-        .and_then(|fields| fields.remove("project_root"));
-    let root = root
-        .as_ref()
-        .and_then(Value::as_str)
-        .unwrap_or(fallback_root);
+        .and_then(|fields| fields.remove("project_root"))
+        .unwrap_or_default();
+    let root = root.as_str().unwrap_or(fallback_root);
     if Path::new(root).is_absolute() && root != "/" {
         normalize_checkout(&mut report, root, &format!("{root}/"));
     }
@@ -95,24 +93,12 @@ fn comparable(mut report: Value, fallback_root: &str) -> Value {
 }
 
 fn normalize_checkout(value: &mut Value, root: &str, prefix: &str) {
+    let normalize = |child: &mut Value| normalize_checkout(child, root, prefix);
     match value {
-        Value::Array(values) => {
-            for value in values {
-                normalize_checkout(value, root, prefix);
-            }
-        }
-        Value::Object(fields) => {
-            for value in fields.values_mut() {
-                normalize_checkout(value, root, prefix);
-            }
-        }
-        Value::String(value) => {
-            *value = if value == root {
-                "<checkout>".to_owned()
-            } else {
-                value.replace(prefix, "<checkout>/")
-            };
-        }
+        Value::Array(values) => values.iter_mut().for_each(normalize),
+        Value::Object(fields) => fields.values_mut().for_each(normalize),
+        Value::String(text) if text == root => *text = "<checkout>".into(),
+        Value::String(text) if text.contains(prefix) => *text = text.replace(prefix, "<checkout>/"),
         _ => {}
     }
 }
