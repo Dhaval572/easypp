@@ -472,16 +472,12 @@ endif()
     }
     let mut src = GENERATED.to_string();
     let mut has_compiled_targets = has_programs;
-    let mut installed_compiled = Vec::new();
     for name in &project.lib_order {
         let lib = &project.libs[name];
         let mut content = GENERATED.to_string();
         let compiled = library(&mut content, project, lib, &libraries);
         has_compiled_targets |= compiled;
         if packages.contains(name.as_str()) {
-            if compiled {
-                installed_compiled.push(name.as_str());
-            }
             install_library(&mut content, project, lib, &libraries)?;
             let pc = package::pkg_config(
                 project,
@@ -531,15 +527,15 @@ endif()
         }
     }
     if let Some(first) = packages.first() {
-        let config = install_package(
-            w,
-            &name,
-            first,
-            project,
-            &packages,
-            &installed_compiled,
-            &libraries,
-        )?;
+        let _ = writeln!(w, "\neasypp_install_cmake_package({name})");
+        let mut config = format!(
+            "{GENERATED}@PACKAGE_INIT@\n\nif(TARGET {name}::{first})\n  return()\nendif()\n"
+        );
+        package::cmake_dependencies(&mut config, project, &packages)?;
+        let _ = writeln!(
+            config,
+            "include(\"${{CMAKE_CURRENT_LIST_DIR}}/{name}Targets.cmake\")"
+        );
         files.push((
             Path::new("cmake").join(format!("{name}Config.cmake.in")),
             config,
@@ -582,40 +578,6 @@ fn gettext_catalogs(catalogs: &[gettext::Catalog], target: &str) -> String {
         list(outputs)
     );
     out
-}
-
-fn install_package(
-    w: &mut String,
-    name: &str,
-    first: &str,
-    project: &Project,
-    packages: &BTreeSet<&str>,
-    compiled: &[&str],
-    targets: &LibraryTargets<'_>,
-) -> Result<String, String> {
-    let _ = writeln!(w, "\neasypp_install_cmake_package({name})");
-    let mut config =
-        format!("{GENERATED}@PACKAGE_INIT@\n\nif(TARGET {name}::{first})\n  return()\nendif()\n");
-    package::cmake_dependencies(&mut config, project, packages)?;
-    let _ = writeln!(
-        config,
-        "include(\"${{CMAKE_CURRENT_LIST_DIR}}/{name}Targets.cmake\")"
-    );
-    for lib in compiled {
-        let backing = targets.qml_interfaces.get(lib).map_or(*lib, String::as_str);
-        let _ = writeln!(
-            config,
-            "get_target_property(_easypp_configs {name}::{backing} IMPORTED_CONFIGURATIONS)\n\
-             if(\"DEBUG\" IN_LIST _easypp_configs)\n  \
-             target_link_options({name}::{lib} INTERFACE {})\n\
-             endif()",
-            builder::sanitizer_flags(project.cuda.is_some())[0]
-        );
-    }
-    if !compiled.is_empty() {
-        let _ = writeln!(config, "unset(_easypp_configs)");
-    }
-    Ok(config)
 }
 
 fn install_library(
@@ -673,6 +635,7 @@ fn add_subdirectory(w: &mut String, parent: &Path, dir: &Path) {
 
 fn sanitizers(has_programs: bool, flags: &[&str]) -> String {
     let mut out = GENERATED.to_string();
+    let _ = writeln!(out, "set(EASYPP_SANITIZER_LINK {})", flags[0]);
     let sanitize = format!("$<$<CONFIG:Debug>:{}>", flags.join(";"));
     let _ = writeln!(
         out,
