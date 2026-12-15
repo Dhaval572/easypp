@@ -628,3 +628,58 @@ else:
     }
     assert!(!p.ok(&["build"]).contains("Generating"));
 }
+
+#[test]
+fn clang_firmware_targets_armv4t_and_records_the_driver() {
+    if !["clang", "clang++", "ld.lld", "llvm-objcopy"]
+        .into_iter()
+        .all(have)
+    {
+        return;
+    }
+    let p = Project::temporary("clang-gba");
+    p.write("src/firmware/gba/board.toml", r#"toolchain = "clang"
+triple = "armv4t-none-unknown-eabi"
+startup = "external"
+linker_script = "sdk/cart.ld"
+cflags = ["-mthumb", "-mfpu=none"]
+outputs = ["bin", { format = "binary", extension = "rom" }, { format = "ihex", extension = "flash" }]
+run = { command = ["test", "-s", "{rom}"] }
+"#)
+    .write("src/firmware/gba/sdk/cart.ld", "ENTRY(main)\nSECTIONS { . = 0x08000000; .text : { *(.text*) } }\n")
+    .write("src/firmware/gba/main.cc", "static_assert(__cplusplus == 202002L);\nint main() { for (;;) {} }\n")
+    .write("easypp.conf", "[[compile]]\npath = \"src/firmware/gba/main.cc\"\nflags = [\"-std=gnu++20\", \"-fhosted\", \"-nostdlib\"]\n")
+    .write("src/bin/app.c", "int main(void) { return 0; }\n");
+    let doctor = p.ok(&["doctor", "--board", "gba"]);
+    assert!(
+        doctor.contains("llvm-objcopy") && doctor.contains("external runtime"),
+        "{doctor}"
+    );
+    p.ok(&["build"]);
+    let rom = "build/firmware/gba/debug/firmware.rom";
+    let read = |extension: &str| fs::read(p.dir.join(rom).with_extension(extension)).unwrap();
+    assert_eq!(read("rom"), read("bin"));
+    assert_eq!(read("flash")[0], b':');
+    p.remove("compile_commands.json");
+    p.ok(&["build", "--binaries"]);
+    let run = p.ok(&["run", "--board", "gba"]);
+    assert!(!run.contains("Compiling"), "{run}");
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(p.dir.join("compile_commands.json")).unwrap()).unwrap();
+    assert!(entries.iter().any(|e| e["file"] == "src/bin/app.c"));
+    let entry = entries
+        .iter()
+        .find(|e| e["file"] == "src/firmware/gba/main.cc")
+        .unwrap();
+    let args = entry["arguments"].as_array().unwrap();
+    assert!(args[0].as_str().unwrap().ends_with("clang++"));
+    for flag in [
+        "--target=armv4t-none-unknown-eabi",
+        "-std=gnu++20",
+        "-mthumb",
+        "-nostdlib",
+    ] {
+        assert!(args.iter().any(|arg| arg == flag), "{args:?}");
+    }
+    assert!(p.exists(entry["output"].as_str().unwrap()));
+}

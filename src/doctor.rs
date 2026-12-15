@@ -407,7 +407,7 @@ fn expected_package(header: &str) -> Option<String> {
 
 /// Show how a firmware board resolves and check the tools it needs.
 pub fn board(start: &Path, name: &str) -> Result<bool, String> {
-    use easypp_platforms::firmware::{self, Origin, Run};
+    use easypp_platforms::firmware::{self, Origin, Run, Toolchain};
     let root = layout::find_root(start).unwrap_or_else(|_| start.to_path_buf());
     let board = firmware::board(&root, name)?;
     let dir = firmware::board_dir(&root, &board);
@@ -435,7 +435,7 @@ pub fn board(start: &Path, name: &str) -> Result<bool, String> {
     println!("  cflags:     {}", list(&board.cflags));
     println!("  ldflags:    {}", list(&board.ldflags));
     let mut ok = true;
-    let linker = dir.join("startup/link.ld");
+    let linker = &board.linker_path;
     let linker = if linker.is_file() {
         linker.display().to_string()
     } else if board.linker_script.is_some() {
@@ -446,7 +446,9 @@ pub fn board(start: &Path, name: &str) -> Result<bool, String> {
     };
     println!("  linker:     {linker}");
     let startup = dir.join("startup");
-    let startup = if startup.is_dir() {
+    let startup = if board.external_startup {
+        "external runtime".into()
+    } else if startup.is_dir() {
         format!("{}/", startup.display())
     } else if board.startup.is_some() {
         "built-in default".into()
@@ -458,11 +460,7 @@ pub fn board(start: &Path, name: &str) -> Result<bool, String> {
         )
     };
     println!("  startup:    {startup}");
-    let outputs: Vec<_> = board
-        .outputs
-        .iter()
-        .map(|o| o.extension().to_owned())
-        .collect();
+    let outputs: Vec<_> = board.outputs.iter().map(|o| o.extension.clone()).collect();
     println!("  outputs:    elf {}", list(&outputs));
     let run = match &board.run {
         Some(Run::Qemu(args)) => format!("QEMU: {}", args.join(" ")),
@@ -471,14 +469,17 @@ pub fn board(start: &Path, name: &str) -> Result<bool, String> {
     };
     println!("  run:        {run}");
 
-    let toolchain = format!("Install the {} GCC toolchain.", board.triple);
-    ok &= tool(&board.tool("gcc"), &toolchain);
-    ok &= tool(&board.tool("g++"), &toolchain);
+    let hint = match board.toolchain {
+        Toolchain::Gcc => format!("Install the {} GCC toolchain and binutils.", board.triple),
+        Toolchain::Clang => "Install Clang, LLD and LLVM tools on PATH.".into(),
+    };
+    ok &= tool(&board.compiler(false), &hint);
+    ok &= tool(&board.compiler(true), &hint);
+    if board.toolchain == Toolchain::Clang {
+        ok &= tool("ld.lld", &hint);
+    }
     if !board.outputs.is_empty() {
-        ok &= tool(
-            &board.tool("objcopy"),
-            &format!("Install the {} binutils.", board.triple),
-        );
+        ok &= tool(&board.objcopy(), &hint);
     }
     match &board.run {
         Some(Run::Qemu(args)) => ok &= tool(&args[0], "Install the QEMU system emulators."),

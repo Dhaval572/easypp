@@ -1,7 +1,7 @@
 //! Board-specific builds for bare-metal firmware.
 mod board;
 
-pub use board::{Board, Origin, Output, Run};
+pub use board::{Board, Origin, Output, Run, Toolchain};
 use easypp_build::{builder, project::Project};
 use easypp_core::{
     depfile, generated,
@@ -119,7 +119,10 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     };
     let mut sources: Vec<_> = sources_for(&source).collect();
     let startup = source.join("startup");
-    if startup.exists() && !sources.iter().any(|path| path.starts_with(&startup)) {
+    if !board.external_startup
+        && startup.exists()
+        && !sources.iter().any(|path| path.starts_with(&startup))
+    {
         return Err(format!(
             "{} needs a C, C++ or assembly startup source",
             startup.display()
@@ -130,7 +133,7 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     }
     generated::ensure_directory(&output)
         .map_err(|e| format!("cannot create {}: {e}", output.display()))?;
-    if !startup.exists() {
+    if !board.external_startup && !startup.exists() {
         let contents = board.startup.ok_or_else(|| {
             format!(
                 "board '{}' has no default startup code; add a reset handler and vector table in {}",
@@ -142,13 +145,13 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
         write_if_changed(&default, contents)?;
         sources.push(default);
     }
-    let linker = startup.join("link.ld");
+    let linker = board.linker_path.clone();
     let linker = if linker.is_file() {
         linker
     } else {
         let contents = board.linker_script.ok_or_else(|| {
             format!(
-                "board '{}' has no default linker script; add {}",
+                "board '{}' needs a linker script at {}",
                 board.name,
                 linker.display()
             )
@@ -161,6 +164,7 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     let libs = Path::new(LIBS_DIR);
     let mut seen = BTreeSet::new();
     let mut objects = Vec::new();
+    let mut commands = builder::FirmwareCommands::default();
     let mut pending = VecDeque::from([(source.clone(), sources)]);
     while let Some((component, sources)) = pending.pop_front() {
         let mut flags = vec![format!("-I{LIBS_DIR}"), format!("-I{}", source.display())];
@@ -176,7 +180,7 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
             let mut name = relative.as_os_str().to_owned();
             name.push(".o");
             let object = output.join("obj").join(name);
-            let dependencies = compile(project, board, &src, &object, &flags, opts)?;
+            let dependencies = compile(project, board, &src, &object, &flags, opts, &mut commands)?;
             objects.push(object);
             for header in dependencies {
                 let header = header.strip_prefix(&project.root).unwrap_or(&header);
@@ -196,27 +200,43 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
         }
     }
 
-    let mut cmd = vec![
-        board.tool("gcc"),
-        "-nostdlib".into(),
-        "-Wl,--gc-sections".into(),
-    ];
-    cmd.extend(board.cflags.iter().cloned());
+    commands.write(&project.root, output.parent().unwrap())?;
+    let mut cmd = board.driver(false);
+    cmd.extend(["-nostdlib".into(), "-Wl,--gc-sections".into()]);
+    if board.toolchain == Toolchain::Clang {
+        cmd.push("-fuse-ld=lld".into());
+    }
     cmd.extend(["-T".into(), path_string(&linker)]);
     cmd.extend(objects.iter().map(|path| path_string(path)));
-    cmd.extend(board.ldflags.iter().cloned());
-    cmd.extend(["-lgcc".into(), "-o".into(), path_string(&image)]);
+    for flag in &board.ldflags {
+        if board.toolchain == Toolchain::Clang
+            && flag == "-lclang_rt.builtins"
+            && let Some(runtime) = compiler_runtime(board)
+        {
+            cmd.push(path_string(&runtime));
+            objects.push(runtime);
+        } else {
+            cmd.push(flag.clone());
+            if !flag.starts_with('-') && flag.ends_with(".a") {
+                objects.push(PathBuf::from(flag));
+            }
+        }
+    }
+    if board.toolchain == Toolchain::Gcc {
+        cmd.push("-lgcc".into());
+    }
+    cmd.extend(["-o".into(), path_string(&image)]);
     objects.push(linker);
     if !builder::up_to_date(&image, &cmd, &objects) {
         ui::status("Linking", &image.display().to_string());
         builder::run_step(&image, &[], &cmd, opts, builder::Step::Link(None))?;
     }
-    for format in &board.outputs {
-        let converted = image.with_extension(format.extension());
+    for output in &board.outputs {
+        let converted = image.with_extension(&output.extension);
         let cmd = vec![
-            board.tool("objcopy"),
+            board.objcopy(),
             "-O".into(),
-            format.objcopy_format().into(),
+            output.format.clone(),
             path_string(&image),
             path_string(&converted),
         ];
@@ -229,6 +249,19 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     Ok(image)
 }
 
+/// Ask the selected Clang for its target-specific archive. If unavailable,
+/// leave the original -l flag for any library paths supplied by the board.
+fn compiler_runtime(board: &Board) -> Option<PathBuf> {
+    let driver = board.driver(false);
+    let output = Command::new(&driver[0])
+        .args(&driver[1..])
+        .args(["--rtlib=compiler-rt", "-print-libgcc-file-name"])
+        .output()
+        .ok()?;
+    let path = PathBuf::from(std::str::from_utf8(&output.stdout).ok()?.trim());
+    (output.status.success() && path.is_absolute() && path.is_file()).then_some(path)
+}
+
 fn compile(
     project: &Project,
     board: &Board,
@@ -236,17 +269,23 @@ fn compile(
     object: &Path,
     include_flags: &[String],
     opts: &Options,
+    commands: &mut builder::FirmwareCommands,
 ) -> Result<Vec<PathBuf>, String> {
     let depfile = object.with_extension("d");
     let cpp = Lang::of(source) == Some(Lang::Cpp);
-    let mut cmd = vec![board.tool(if cpp { "g++" } else { "gcc" })];
-    cmd.extend(board.cflags.iter().cloned());
+    let mut cmd = board.driver(cpp);
+    let flags = || board.cflags.iter().chain(project.compile_options(source));
     if cpp {
-        cmd.extend(["-std=c++23", "-fno-exceptions", "-fno-rtti"].map(str::to_owned));
+        if !flags().any(|flag| flag.starts_with("-std=")) {
+            cmd.push("-std=c++23".into());
+        }
+        cmd.extend(["-fno-exceptions", "-fno-rtti"].map(str::to_owned));
+    }
+    if !flags().any(|flag| flag == "-fhosted") {
+        cmd.push("-ffreestanding".into());
     }
     cmd.extend(
         [
-            "-ffreestanding",
             "-ffunction-sections",
             "-fdata-sections",
             "-fno-unwind-tables",
@@ -256,14 +295,18 @@ fn compile(
         ]
         .map(str::to_owned),
     );
-    if source.extension().is_some_and(|ext| ext == "s") {
+    let assembly = source.extension().is_some_and(|ext| ext == "s");
+    // Clang's integrated assembler has no GNU as --MD. Rebuild raw assembly
+    // so edits to .include files cannot leave stale objects.
+    let raw_clang = assembly && board.toolchain == Toolchain::Clang;
+    if assembly && !raw_clang {
         cmd.extend([
             "-Xassembler".into(),
             "--MD".into(),
             "-Xassembler".into(),
             path_string(&depfile),
         ]);
-    } else {
+    } else if !assembly {
         cmd.extend([
             "-MMD".into(),
             "-MP".into(),
@@ -279,6 +322,12 @@ fn compile(
         "-o".into(),
         path_string(object),
     ]);
+    commands.record(source, object, &cmd);
+    if raw_clang {
+        ui::status("Compiling", &source.display().to_string());
+        builder::run_step(object, &[], &cmd, opts, builder::Step::Compile)?;
+        return Ok(Vec::new());
+    }
     let dependencies = || fs::read_to_string(&depfile).map(|text| depfile::paths(&text));
     if let Ok(inputs) = dependencies()
         && builder::up_to_date(object, &cmd, &inputs)

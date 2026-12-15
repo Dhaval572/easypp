@@ -289,7 +289,6 @@ impl<'a> BuildPlan<'a> {
     pub fn write_compile_commands(&self) -> Result<Option<usize>, String> {
         let (project, opts) = (self.project, self.opts);
         let directory = path_str(&project.root);
-        let path = Path::new(COMPILE_DB);
         let active = (!project.modules.is_empty()).then(|| self.editor_entries(&directory));
         let stamp = opts.cache_dir().join("compile-db-v1.json");
         let mut key = DefaultHasher::new();
@@ -309,43 +308,83 @@ impl<'a> BuildPlan<'a> {
             return Ok(None);
         }
 
-        let previous = fs::read_to_string(path).ok();
-        let mut entries: Vec<_> = active
-            .unwrap_or_else(|| self.editor_entries(&directory))
-            .into_iter()
-            .map(serde_json::to_value)
-            .collect::<Result<_, _>>()
-            .map_err(|e| format!("cannot serialize {COMPILE_DB}: {e}"))?;
-        let mut preserved = Vec::new();
-        if project.executables != ExecutableSelection::ALL
-            && let Some(previous) = &previous
-            && let Ok(previous) = serde_json::from_str::<Vec<serde_json::Value>>(previous)
-        {
-            for entry in previous {
-                if entry["directory"] == directory
-                    && let Some(file) = entry["file"].as_str().map(Path::new)
-                    && !project.executables.includes(&project.root, file)
-                    && project.root.join(file).is_file()
-                {
-                    preserved.push(file.to_path_buf());
-                    entries.push(entry);
-                }
-            }
-        }
-        let mut content = serde_json::to_string_pretty(&entries)
-            .map_err(|e| format!("cannot serialize {COMPILE_DB}: {e}"))?;
-        content.push('\n');
-
-        let changed = previous.as_deref() != Some(content.as_str());
-        if changed {
-            generated::publish(path, &content, true)
-                .map_err(|e| format!("cannot write {COMPILE_DB}: {e}"))?;
-        }
+        let entries = active.unwrap_or_else(|| self.editor_entries(&directory));
+        let (changed, preserved) = write_database(&project.root, entries, |file, output| {
+            output.starts_with("build/firmware")
+                || (project.executables != ExecutableSelection::ALL
+                    && !project.executables.includes(&project.root, file))
+        })?;
         if opts.cache {
             DatabaseStamp::record(&stamp, key, preserved);
         }
-        Ok(changed.then_some(entries.len()))
+        Ok(changed)
     }
+}
+
+/// Record the same arguments used for the build, including cached objects.
+#[derive(Default)]
+pub struct FirmwareCommands(Vec<(PathBuf, PathBuf, Vec<String>)>);
+
+impl FirmwareCommands {
+    pub fn record(&mut self, source: &Path, object: &Path, cmd: &[String]) {
+        self.0.push((source.into(), object.into(), cmd.to_vec()));
+    }
+
+    pub fn write(self, root: &Path, board_dir: &Path) -> Result<(), String> {
+        let directory = path_str(root);
+        let entries = self
+            .0
+            .into_iter()
+            .map(|(source, output, arguments)| CompileEntry {
+                directory: &directory,
+                file: path_str(&source),
+                output: path_str(&output),
+                arguments,
+            })
+            .collect();
+        write_database(root, entries, |_, output| !output.starts_with(board_dir))?;
+        Ok(())
+    }
+}
+
+fn write_database(
+    root: &Path,
+    active: Vec<CompileEntry<'_>>,
+    preserve: impl Fn(&Path, &Path) -> bool,
+) -> Result<(Option<usize>, Vec<PathBuf>), String> {
+    let path = Path::new(COMPILE_DB);
+    let previous = fs::read_to_string(path).ok();
+    let mut entries = active
+        .into_iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("cannot serialize {COMPILE_DB}: {e}"))?;
+    let mut preserved = Vec::new();
+    if let Some(previous) = &previous
+        && let Ok(previous) = serde_json::from_str::<Vec<serde_json::Value>>(previous)
+    {
+        for entry in previous {
+            if entry["directory"] == root.to_string_lossy().as_ref()
+                && let Some(file) = entry["file"].as_str().map(Path::new)
+                && let Some(output) = entry["output"].as_str().map(Path::new)
+                && preserve(file, output)
+                && root.join(file).is_file()
+            {
+                preserved.push(file.to_path_buf());
+                entries.push(entry);
+            }
+        }
+    }
+    let mut content = serde_json::to_string_pretty(&entries)
+        .map_err(|e| format!("cannot serialize {COMPILE_DB}: {e}"))?;
+    content.push('\n');
+
+    let changed = previous.as_deref() != Some(content.as_str());
+    if changed {
+        generated::publish(path, &content, true)
+            .map_err(|e| format!("cannot write {COMPILE_DB}: {e}"))?;
+    }
+    Ok((changed.then_some(entries.len()), preserved))
 }
 
 /// The step that records the compiler's predefined macros for moc.

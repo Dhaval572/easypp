@@ -15,7 +15,7 @@ mod plan;
 pub(crate) use self::compile::source_flags;
 pub use self::compile::{CPP_STD, WARNINGS, generated_c_flags};
 use self::compile::{CompileMode, compile_units, header_unit};
-pub use self::plan::{BuildPlan, COMPILE_DB, qml_typeinfo_path};
+pub use self::plan::{BuildPlan, COMPILE_DB, FirmwareCommands, qml_typeinfo_path};
 use self::plan::{Component, moc_predefines_path, run_codegen};
 pub(crate) use self::plan::{gen_dir, lib_key, target_key};
 

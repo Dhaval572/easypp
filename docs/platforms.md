@@ -60,8 +60,12 @@ outputs = ["bin", "hex"]             # also write firmware.bin and firmware.hex
 run = { command = ["probe-rs", "run", "--chip", "STM32F407VG", "{elf}"] }
 ```
 
-A board written from scratch supplies its reset handler and vector table in
-`startup/` and its memory layout in `startup/link.ld`. To start from a
+By default, a custom board supplies its reset handler and vector table in
+`startup/` and its memory layout in `startup/link.ld`. Use `linker_script`
+to select a different script by absolute path or a path relative to
+`board.toml`. Use `startup = "external"` when a linked runtime supplies the
+entry point. With both settings, no `startup/` directory is required.
+To start from a
 built-in board instead, set `extends`. Keys in the file replace the base
 board's keys; lists replace the whole list rather than adding to it:
 
@@ -74,8 +78,20 @@ outputs = ["bin"]
 `run` takes one of two forms. `run = { qemu = ["qemu-system-arm", "-machine",
 "NAME"] }` boots the image in QEMU with the serial console on standard
 output. `run = { command = [...] }` runs any program, such as a flasher or
-debug probe; `{elf}`, `{bin}` and `{hex}` expand to the built images. Without
-`run`, the board is build-only.
+debug probe. Use `{elf}` for the executable and the extension of each
+declared output as its placeholder. Without `run`, the board is build-only.
+
+Each output can specify the format passed to `objcopy -O` and the extension
+used for the file. The shorthands `"bin"` and `"hex"` select `binary` and
+`ihex` respectively. You can mix both forms in the same list.
+
+```toml
+outputs = ["hex", { format = "binary", extension = "rom" }]
+run = { command = ["my-emulator", "{rom}"] }
+```
+
+This produces `firmware.hex` and `firmware.rom` alongside `firmware.elf`.
+The extension `elf` is reserved for the linker output.
 
 `easypp doctor --board NAME` prints the resolved definition, including
 inherited keys and which linker script and startup code apply, and checks
@@ -83,6 +99,56 @@ for the board's toolchain and runner.
 
 See [the firmware ticker example](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/arm/firmware-ticker/README.md) for
 direct UART register access and a timer interrupt.
+
+### Clang firmware and Game Boy Advance
+
+By default, easypp prefixes GCC and binutils commands with `triple`.
+Set `toolchain = "clang"` to pass the triple to Clang and Clang++ using
+`--target`. This selects LLD and `llvm-objcopy`. Put the desired LLVM
+`bin` directory first on `PATH` for both `doctor` and `build`.
+
+For example, with [libgba](https://github.com/tarcisiofischer/libgba)
+installed under `/usr`, use the following board configuration.
+
+```toml
+# src/firmware/gba/board.toml
+toolchain = "clang"
+triple = "armv4t-none-unknown-eabi"
+startup = "external"
+linker_script = "/usr/lib/libgba/rt/gba_cart.ld"
+cflags = ["-mthumb", "-mfpu=none", "-idirafter", "/usr/include"]
+ldflags = [
+  "/usr/lib/liblibgba-rt.a",
+  "/usr/lib/liblibgba-libc.a",
+  "-lclang_rt.builtins",
+]
+outputs = [{ format = "binary", extension = "gba" }]
+# Optional, if mGBA is installed
+# run = { command = ["mgba", "{gba}"] }
+```
+
+For `-lclang_rt.builtins`, easypp asks the selected Clang for the target
+archive. If the reported file is missing, the linker searches its library
+paths. Install ARMv4T compiler-rt or provide a compatible runtime archive
+directly in `ldflags`. Changes to direct archive paths trigger relinking.
+If a generator uses libgba's `img2bytes`, put the tool on `PATH` and install
+Python 3 and Pillow. The upstream CMake install omits the tool.
+
+Clang mangles C++ `main` in freestanding mode. If the startup code calls
+`main` with C linkage, declare it as `extern "C"` or use scoped flags to
+compile the original source with hosted language semantics.
+
+```toml
+# easypp.conf
+[[compile]]
+path = "src/firmware/gba/main.cc"
+flags = ["-std=gnu++20", "-fhosted", "-nostdlib"]
+```
+
+`easypp build --board gba` records the compiler arguments in
+`compile_commands.json` and emits `build/firmware/gba/debug/firmware.gba`.
+This is a raw binary. The runtime or a separate packaging tool must supply
+any cartridge header data required by the device.
 
 ## Linux kernel modules
 
