@@ -4,7 +4,7 @@ mod board;
 pub use board::{Board, Origin, Output, Run};
 use easypp_build::builder;
 use easypp_core::{
-    cross, depfile, generated,
+    depfile, generated,
     layout::{BUILD_DIR, LIBS_DIR},
     options::Options,
     source::Lang,
@@ -62,28 +62,13 @@ pub fn run(opts: &mut Options) -> Result<ExitCode, String> {
                 .display()
         ));
     };
+    let image = image_path(&board, opts);
     let mut command = match method {
-        Run::Qemu(args) => {
-            let mut command = cross::system_command(&args[0]);
-            command
-                .args(&args[1..])
-                .args([
-                    "-display",
-                    "none",
-                    "-serial",
-                    "stdio",
-                    "-monitor",
-                    "none",
-                    "-no-reboot",
-                    "-kernel",
-                ])
-                .arg(image_path(&board, opts));
-            command
-        }
+        Run::Qemu(args) => crate::qemu(&args[0], &args[1..], &image),
         Run::Command(args) => {
             let mut command = Command::new(&args[0]);
             for arg in &args[1..] {
-                command.arg(board.expand(arg, &image_path(&board, opts))?);
+                command.arg(board.expand(arg, &image)?);
             }
             command
         }
@@ -107,7 +92,7 @@ fn boards(opts: &Options) -> Result<Vec<String>, String> {
         return Ok(vec![board.clone()]);
     }
     let root = Path::new(SOURCE_DIR);
-    let boards: Vec<_> = entries(root)?
+    let boards: Vec<_> = crate::entries(root)?
         .into_iter()
         .filter(|path| path.is_dir())
         .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
@@ -296,21 +281,8 @@ fn compile(
     dependencies().map_err(|e| format!("cannot read {}: {e}", depfile.display()))
 }
 
-fn entries(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut files = fs::read_dir(path)
-        .and_then(|entries| {
-            entries
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect::<std::io::Result<Vec<_>>>()
-        })
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    files.retain(|file| !file.file_name().unwrap().to_string_lossy().starts_with('.'));
-    files.sort();
-    Ok(files)
-}
-
 fn collect_sources(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    for entry in entries(path)? {
+    for entry in crate::entries(path)? {
         if fs::symlink_metadata(&entry).is_ok_and(|meta| meta.is_dir()) {
             collect_sources(&entry, out)?;
         } else if matches!(Lang::of(&entry), Some(Lang::C | Lang::Cpp))

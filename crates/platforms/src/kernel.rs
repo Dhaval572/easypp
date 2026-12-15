@@ -37,19 +37,6 @@ fn is_entry(text: &str) -> bool {
     markers.into_iter().all(|found| found)
 }
 
-fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut entries = fs::read_dir(dir)
-        .and_then(|entries| {
-            entries
-                .map(|entry| entry.map(|e| e.path()))
-                .collect::<std::io::Result<Vec<_>>>()
-        })
-        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-    entries.retain(|path| !path.file_name().unwrap().to_string_lossy().starts_with('.'));
-    entries.sort();
-    Ok(entries)
-}
-
 fn name(path: &Path) -> Result<&str, String> {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -75,12 +62,12 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
     let mut kbuild = String::new();
     let mut modules = Vec::new();
     let mut files = Vec::new();
-    for path in entries(&source)? {
+    for path in crate::entries(&source)? {
         let file = name(&path)?;
         let module = if path.is_dir() {
             let mut objects = Vec::new();
             let mut marked_count = 0;
-            for input in entries(&path)?.into_iter().filter(|p| p.is_file()) {
+            for input in crate::entries(&path)?.into_iter().filter(|p| p.is_file()) {
                 let filename = name(&input)?;
                 if is_c(&input) {
                     marked_count += usize::from(marked(&input)?);
@@ -440,21 +427,9 @@ fn boot(
         "Booting",
         &format!("{} in QEMU (log: {})", image.display(), log.display()),
     );
-    let mut qemu = cross::system_command(&arch.qemu)
-        .args(&arch.machine)
-        .args([
-            "-m",
-            "512M",
-            "-display",
-            "none",
-            "-serial",
-            "stdio",
-            "-monitor",
-            "none",
-            "-no-reboot",
-        ])
-        .arg("-kernel")
-        .arg(image)
+    let mut machine = arch.machine.clone();
+    machine.extend(["-m".into(), "512M".into()]);
+    let mut qemu = crate::qemu(&arch.qemu, &machine, image)
         .arg("-initrd")
         .arg(archive)
         .arg("-append")

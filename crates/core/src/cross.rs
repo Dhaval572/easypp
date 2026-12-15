@@ -208,14 +208,6 @@ pub fn command(target: Option<&Target>, exe: &Path) -> Result<Command, String> {
     }
 }
 
-/// Firmware and kernel smoke tests need a serial console only. QEMU would
-/// otherwise attach its user-mode networking backend to the virtual board.
-pub fn system_command(emulator: &str) -> Command {
-    let mut command = Command::new(emulator);
-    command.args(["-nic", "none"]);
-    command
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
