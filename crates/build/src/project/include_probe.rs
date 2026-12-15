@@ -132,7 +132,7 @@ impl Discovery<'_> {
             scan.libs.extend(
                 paths
                     .iter()
-                    .filter_map(|path| self.resolver.owner(path))
+                    .filter_map(|path| self.owner(path))
                     .filter(|&name| Some(name) != own)
                     .map(str::to_owned),
             );

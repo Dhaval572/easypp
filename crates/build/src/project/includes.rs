@@ -1,58 +1,26 @@
 //! Lightweight include discovery with compiler expansion for macro includes.
 
-use super::{BuildInputs, Discovery, Library};
-use crate::{cache::IncludeIndex, modules::Modules};
+use super::{BuildInputs, Discovery};
+use crate::modules::Modules;
 use easypp_core::{
     layout::LIBS_DIR,
     source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, include_target, include_tokens},
     ui,
 };
-use easypp_deps::system::{SysDep, System};
-use std::cell::RefCell;
+use easypp_deps::system::SysDep;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Maps `#include` directives to the internal library that provides the header.
-pub(super) struct Resolver {
-    generated_root: Option<PathBuf>,
-    canonical_generated_root: Option<PathBuf>,
-    /// Library name to its relative and canonical directories.
-    libs: BTreeMap<String, (PathBuf, PathBuf)>,
-    thirdparty: Vec<PathBuf>,
-    configured_includes: Vec<PathBuf>,
-    index: RefCell<IncludeIndex>,
-}
-
-fn canonical(path: &Path) -> PathBuf {
+pub(super) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-impl Resolver {
-    pub(super) fn new(
-        libs: &BTreeMap<String, Library>,
-        thirdparty: &[PathBuf],
-        index: IncludeIndex,
-        generated_root: Option<&Path>,
-        configured_includes: Vec<PathBuf>,
-    ) -> Self {
-        Resolver {
-            generated_root: generated_root.map(Path::to_path_buf),
-            canonical_generated_root: generated_root.and_then(|path| path.canonicalize().ok()),
-            libs: libs
-                .values()
-                .map(|l| (l.name.clone(), (l.dir.clone(), canonical(&l.dir))))
-                .collect(),
-            thirdparty: thirdparty.to_vec(),
-            configured_includes,
-            index: RefCell::new(index),
-        }
-    }
-
+impl Discovery<'_> {
     /// Finds the header the same way the compiler will: next to the including
     /// file, then under src/libs (so `"mylib/header.hpp"`), then in
     /// src/thirdparty. Anything else is left to the system.
-    fn resolve(
+    fn resolve_include(
         &self,
         from: &Path,
         include: &str,
@@ -82,15 +50,11 @@ impl Resolver {
                 return self.owner(&canonical).is_some().then_some(canonical);
             }
         }
-        self.thirdparty
+        self.system_includes
             .iter()
             .map(|dir| dir.join(include))
             .find(|candidate| candidate.is_file())
             .and_then(|candidate| fs::canonicalize(candidate).ok())
-    }
-
-    pub(super) fn take_index(&self) -> IncludeIndex {
-        self.index.take()
     }
 
     /// Check reachable library headers for macro includes without expanding
@@ -105,7 +69,7 @@ impl Resolver {
                     continue;
                 }
                 let (include, search_here) = include_target(&token);
-                if let Some(next) = self.resolve(&header, include, search_here, None)
+                if let Some(next) = self.resolve_include(&header, include, search_here, None)
                     && visited.insert(next.clone())
                 {
                     headers.push(next);
@@ -129,7 +93,7 @@ impl Resolver {
     /// The library that has `include` as a file, when it was written without
     /// the library's folder.
     fn library_with_file(&self, include: &str) -> Option<&str> {
-        self.libs
+        self.library_dirs
             .iter()
             .find(|(_, (dir, _))| dir.join(include).is_file())
             .map(|(name, _)| name.as_str())
@@ -151,7 +115,7 @@ impl Resolver {
             .as_ref()
             .and_then(|root| canonical.strip_prefix(root).ok())
             .and_then(|path| path.iter().next());
-        self.libs
+        self.library_dirs
             .iter()
             .find(|(name, (_, dir))| {
                 canonical.starts_with(dir)
@@ -162,19 +126,19 @@ impl Resolver {
 
     pub(super) fn header_libraries(
         &self,
-        system: &System,
         headers: BTreeSet<String>,
         component: &str,
     ) -> Result<BTreeMap<String, Option<SysDep>>, String> {
         let mut libraries = BTreeMap::new();
         for header in headers {
-            system.check_header_provider(&header)?;
-            let dependency = system.resolve(&header);
+            self.system.check_header_provider(&header)?;
+            let dependency = self.system.resolve(&header);
             if let Some(installed) = &dependency
-                && let Some((name, (dir, _))) = system
+                && let Some((name, (dir, _))) = self
+                    .system
                     .inferred_library_names(&header, installed)
                     .iter()
-                    .find_map(|name| self.libs.get_key_value(name))
+                    .find_map(|name| self.library_dirs.get_key_value(name))
             {
                 return Err(format!(
                     "{component} needs <{header}>, but provider {} links an installed library with the same name as '{name}'. Use a header from {} or generate it as part of this build.",
@@ -182,15 +146,13 @@ impl Resolver {
                     dir.display()
                 ));
             }
-            if dependency.is_some() || system.is_system_header(&header) {
+            if dependency.is_some() || self.system.is_system_header(&header) {
                 libraries.insert(header, dependency);
             }
         }
         Ok(libraries)
     }
-}
 
-impl Discovery<'_> {
     /// Returns the internal libraries `files` include from, and the includes
     /// not found in the project (left for the system). Follows includes
     /// through non-library headers, e.g. one next to an executable, or a
@@ -202,7 +164,6 @@ impl Discovery<'_> {
         own_lib: Option<&str>,
         build: Option<&BuildInputs>,
     ) -> Scan {
-        let resolver = self.resolver;
         let check_header = build.and(self.check_header);
         let files = &self.inventory[entry];
         let generated = self.generated.include_dir(entry);
@@ -216,7 +177,7 @@ impl Discovery<'_> {
         let mut library_headers = Vec::new();
 
         while let Some(file) = work.pop() {
-            let file_includes = resolver.file_includes(&file);
+            let file_includes = self.file_includes(&file);
             let headers = own
                 .get(&file)
                 .into_iter()
@@ -241,12 +202,13 @@ impl Discovery<'_> {
                     macro_include = true;
                     continue;
                 }
-                let Some(header) = resolver.resolve(&file, include, search_here, generated) else {
-                    if let Some(lib) = resolver.library_with_file(include) {
+                let Some(header) = self.resolve_include(&file, include, search_here, generated)
+                else {
+                    if let Some(lib) = self.library_with_file(include) {
                         ui::warn(&format!(
                             "{} includes \"{include}\", which is in library '{lib}': \
                              write #include \"{lib}/{include}\"",
-                            resolver.display(&file)
+                            self.display(&file)
                         ));
                     }
                     if let Some(check) = check_header {
@@ -256,7 +218,7 @@ impl Discovery<'_> {
                     scan.external.insert(include.to_string());
                     continue;
                 };
-                match resolver.owner(&header) {
+                match self.owner(&header) {
                     Some(lib) => {
                         if Some(lib) != own_lib {
                             scan.libs.insert(lib.to_string());
@@ -274,12 +236,12 @@ impl Discovery<'_> {
             }
         }
         if let Some(build) = build
-            && (macro_include || resolver.has_macro_include(library_headers, &mut visited))
+            && (macro_include || self.has_macro_include(library_headers, &mut visited))
         {
             for src in &build.sources {
                 if matches!(Lang::of(src), Some(Lang::C | Lang::Cpp)) {
                     let path = canonical(src);
-                    if resolver.has_macro_include(vec![path.clone()], &mut HashSet::from([path])) {
+                    if self.has_macro_include(vec![path.clone()], &mut HashSet::from([path])) {
                         scan.macro_sources.push(src.clone());
                     }
                 }

@@ -14,10 +14,9 @@
 mod include_probe;
 mod includes;
 
-use self::includes::Resolver;
 use crate::{
     builder::generator_hook::{self, Generated},
-    cache::Cache,
+    cache::{Cache, IncludeIndex},
 };
 use easypp_core::{
     layout::{
@@ -368,22 +367,11 @@ fn discover(
     } else {
         Vec::new()
     };
-    let resolver = Resolver::new(
-        &libs,
-        &system_includes,
-        index,
-        generated.library_root(),
-        configured_includes,
-    );
     let system = match cache.as_mut() {
         Some(c) => c.system(opts.cross.as_ref()),
         None => System::detect(opts.cross.as_ref()),
     };
 
-    for lib in libs.values_mut().filter(|lib| lib.third_party) {
-        // Vendored example programs are not part of the library.
-        lib.build.sources.retain(|s| !resolver.defines_main(s));
-    }
     let mut collect = |enabled, kind| {
         if enabled {
             collect_targets(
@@ -400,17 +388,29 @@ fn discover(
     };
     let mut bins = collect(executables.binaries, Kind::Bin)?;
     let mut tests = collect(executables.tests, Kind::Test)?;
+    let generated_root = generated.library_root();
     let discovery = Discovery {
         opts,
         system: &system,
         system_includes: &system_includes,
         generated: &generated,
         config: &configuration,
-        resolver: &resolver,
+        generated_root,
+        canonical_generated_root: generated_root.and_then(|path| path.canonicalize().ok()),
+        library_dirs: libs
+            .values()
+            .map(|l| (l.name.clone(), (l.dir.clone(), includes::canonical(&l.dir))))
+            .collect(),
+        configured_includes,
+        index: RefCell::new(index),
         check_header,
         inventory,
         cache: cache.is_some().then(OnceCell::new),
     };
+    for lib in libs.values_mut().filter(|lib| lib.third_party) {
+        // Vendored example programs are not part of the library.
+        lib.build.sources.retain(|s| !discovery.defines_main(s));
+    }
     let modules = discovery.modules(&libs, bins.iter().chain(&tests))?;
     let mut scans: Vec<_> = libs
         .values_mut()
@@ -489,7 +489,7 @@ fn discover(
 
     discovery.save();
     if let Some(c) = cache
-        && let Err(e) = c.save(&system, resolver.take_index())
+        && let Err(e) = c.save(&system, discovery.index.take())
     {
         ui::warn(&format!("could not update the build cache: {e}"));
     }
@@ -614,7 +614,12 @@ struct Discovery<'a> {
     system_includes: &'a [PathBuf],
     generated: &'a Generated,
     config: &'a project_config::Configuration,
-    resolver: &'a Resolver,
+    generated_root: Option<&'a Path>,
+    canonical_generated_root: Option<PathBuf>,
+    /// Library name to its relative and canonical directories.
+    library_dirs: BTreeMap<String, (PathBuf, PathBuf)>,
+    configured_includes: Vec<PathBuf>,
+    index: RefCell<IncludeIndex>,
     check_header: Option<HeaderCheck<'a>>,
     inventory: Inventory,
     cache: Option<OnceCell<RefCell<include_probe::ProbeCache>>>,
@@ -691,9 +696,7 @@ impl Discovery<'_> {
             self.system,
             &self.config.soap,
         )?;
-        build.header_libraries =
-            self.resolver
-                .header_libraries(self.system, scan.external, name)?;
+        build.header_libraries = self.header_libraries(scan.external, name)?;
         let mut packages = build.codegen.packages(self.system)?;
         if crate::cuda::contains_sources(&build.sources) {
             packages.push(SysDep::CudaRuntime);
