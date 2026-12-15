@@ -174,7 +174,7 @@ fn build_targets(
     let dependencies = only_dependencies.then(|| {
         targets
             .iter()
-            .flat_map(|target| target.libs.iter().map(String::as_str))
+            .flat_map(|target| target.build.libs.iter().map(String::as_str))
             .collect::<HashSet<_>>()
     });
     let libraries: Vec<_> = project
@@ -188,8 +188,8 @@ fn build_targets(
             libraries
                 .iter()
                 .map(|&name| &project.libs[name])
-                .flat_map(|lib| &lib.sources)
-                .chain(targets.iter().flat_map(|target| &target.sources)),
+                .flat_map(|lib| &lib.build.sources)
+                .chain(targets.iter().flat_map(|target| &target.build.sources)),
         )
     {
         cuda.configure()?;
@@ -246,7 +246,7 @@ fn build_targets(
     //    plus the Qt resources of those libraries.
     for (target, own) in &programs {
         let exe = guest_exe.map_or_else(|| exe_path(opts, target), Path::to_path_buf);
-        let used = target.libs.iter().map(|n| &libs[n.as_str()]);
+        let used = target.build.libs.iter().map(|n| &libs[n.as_str()]);
         let archived = used.clone().filter(|_| !opts.shared);
         let mut objects: Vec<PathBuf> = own
             .all_sources()
@@ -273,7 +273,7 @@ fn build_targets(
         objects.extend(standard_modules.iter().map(|path| object_path(opts, path)));
 
         let mut sources = own.sources().chain(used.flat_map(Component::sources));
-        let any_cuda = target.system.contains(&SysDep::CudaRuntime);
+        let any_cuda = target.build.system.contains(&SysDep::CudaRuntime);
         let any_cpp = any_cuda || sources.any(|s| Lang::of(s) == Some(Lang::Cpp));
         let link_lang = if any_cpp { Lang::Cpp } else { Lang::C };
         let mut cmd = toolchain::driver(opts, link_lang).argv();
@@ -332,12 +332,13 @@ fn link(
 ) -> Result<(), String> {
     let opts = plan.opts;
     let project = plan.project;
-    let (libraries, flags, headers) = match &target {
-        LinkTarget::Program(t, _) => (&t.libs, &t.link_flags, &t.header_libraries),
-        LinkTarget::Shared(lib) => (&lib.closure, &lib.link_flags, &lib.header_libraries),
+    let build = match &target {
+        LinkTarget::Program(t, _) => &t.build,
+        LinkTarget::Shared(lib) => &lib.build,
     };
     cmd.extend(inputs.iter().map(|path| path_str(path)));
-    let mut paths = libraries
+    let mut paths = build
+        .libs
         .iter()
         .filter(|name| plan.libs[name.as_str()].produces_library(opts))
         .map(|name| library_path(opts, name))
@@ -360,13 +361,13 @@ fn link(
     if opts.cross.is_none() {
         cmd.extend_from_slice(toolchain::link_flags());
     }
-    cmd.extend_from_slice(flags);
+    cmd.extend_from_slice(&build.link_flags);
     if let LinkTarget::Program(program, runtime) = target {
         if let Some(runtime) = runtime {
             cmd.push(path_str(&runtime));
             inputs.push(runtime);
         }
-        if program.system.contains(&SysDep::CudaRuntime) {
+        if program.build.system.contains(&SysDep::CudaRuntime) {
             let dir = &project.cuda.as_ref().expect("discovered CUDA toolkit").lib;
             cmd.extend([
                 format!("-L{}", dir.display()),
@@ -391,8 +392,8 @@ fn link(
         ui::status("Linking", &output.display().to_string());
         let context = LinkContext {
             project,
-            libraries,
-            headers,
+            libraries: &build.libs,
+            headers: &build.header_libraries,
         };
         run_step(output, &[], &cmd, opts, Step::Link(Some(context)))?;
     }
@@ -448,15 +449,17 @@ fn link_cuda_device_code(
 ) -> Result<PathBuf, String> {
     let output = cuda_device_object(opts, target);
     let mut inputs: Vec<_> = target
+        .build
         .sources
         .iter()
         .filter(|path| Lang::of(path) == Some(Lang::Cuda))
         .map(|path| object_path(opts, path))
         .chain(
             target
+                .build
                 .libs
                 .iter()
-                .filter(|lib| crate::cuda::contains_sources(&project.libs[*lib].sources))
+                .filter(|lib| crate::cuda::contains_sources(&project.libs[*lib].build.sources))
                 .map(|lib| archive_path(opts, lib)),
         )
         .collect();
@@ -973,7 +976,8 @@ pub fn generated_binding_headers<'a>(
     lib: &'a Library,
 ) -> impl Iterator<Item = (PathBuf, PathBuf)> + 'a {
     let dir = plan::gen_dir(opts, &plan::lib_key(&lib.name));
-    lib.codegen
+    lib.build
+        .codegen
         .install_headers()
         .map(move |(output, relative)| (relative.clone(), dir.join(output).join(relative)))
 }

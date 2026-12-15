@@ -2,7 +2,7 @@
 
 use easypp_build::{
     cuda,
-    project::{Kind, Project, Target},
+    project::{BuildInputs, Kind, Project, Target},
 };
 use easypp_core::{generated, layout, options::Options, process, source::Lang, toolchain, ui};
 use easypp_deps::{
@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 const SCHEMA_VERSION: u64 = 1;
@@ -63,8 +63,8 @@ pub fn check(
             project
                 .libs
                 .values()
-                .flat_map(|lib| &lib.sources)
-                .chain(targets.iter().flat_map(|target| &target.sources)),
+                .flat_map(|lib| &lib.build.sources)
+                .chain(targets.iter().flat_map(|target| &target.build.sources)),
         )
     {
         return Err("frozen build: select the recorded CUDA architecture with `easypp cuda-arch` before building".into());
@@ -187,10 +187,16 @@ fn snapshot(
     targets: &[&Target],
     kind: TargetKind<'_>,
 ) -> Result<Value, String> {
-    let labels =
-        |dependencies: &[SysDep]| dependencies.iter().map(SysDep::label).collect::<Vec<_>>();
-    let add_source_options = |mut entry: Value, sources: &[PathBuf]| {
-        let flags: BTreeMap<_, _> = sources
+    let entry = |name: &str, build: &BuildInputs| {
+        let mut entry = json!({
+            "name": name,
+            "project_libraries": build.libs,
+            "dependencies": build.system.iter().map(SysDep::label).collect::<Vec<_>>(),
+            "compile_flags": build.cflags,
+            "link_flags": build.link_flags,
+        });
+        let flags: BTreeMap<_, _> = build
+            .sources
             .iter()
             .filter_map(|path| {
                 let options: Vec<_> = project.compile_options(path).collect();
@@ -205,42 +211,20 @@ fn snapshot(
     let libraries: Vec<_> = project
         .libs
         .values()
-        .map(|library| {
-            add_source_options(
-                json!({
-                    "name": library.name,
-                    "project_libraries": library.closure,
-                    "dependencies": library.system.iter().map(SysDep::label).collect::<Vec<_>>(),
-                    "compile_flags": library.cflags,
-                    "link_flags": library.link_flags,
-                }),
-                &library.sources,
-            )
-        })
+        .map(|lib| entry(&lib.name, &lib.build))
         .collect();
     let executables = |target_kind| {
         targets
             .iter()
             .filter(|target| target.kind == target_kind)
-            .map(|target| {
-                add_source_options(
-                    json!({
-                        "name": target.name,
-                        "project_libraries": target.libs,
-                        "dependencies": labels(&target.system),
-                        "compile_flags": target.cflags,
-                        "link_flags": target.link_flags,
-                    }),
-                    &target.sources,
-                )
-            })
+            .map(|target| entry(&target.name, &target.build))
             .collect::<Vec<_>>()
     };
     let dependencies: BTreeSet<_> = project
         .libs
         .values()
-        .flat_map(|library| &library.system)
-        .chain(targets.iter().flat_map(|target| &target.system))
+        .flat_map(|library| &library.build.system)
+        .chain(targets.iter().flat_map(|target| &target.build.system))
         .collect();
     let modules = std::env::var("LOADEDMODULES").unwrap_or_default();
     let environment: BTreeMap<_, _> = toolchain::ENVIRONMENT_VARIABLES

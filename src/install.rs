@@ -348,6 +348,7 @@ fn install_modules(
 ) -> Result<Vec<PathBuf>, String> {
     let mut modules = Vec::new();
     for source in lib
+        .build
         .sources
         .iter()
         .filter(|source| project.modules.provides(source))
@@ -392,10 +393,12 @@ fn installed_target(
         );
         if !opts.shared {
             let language = if lib
+                .build
                 .sources
                 .iter()
                 .any(|source| Lang::of(source) == Some(Lang::Cpp))
                 || lib
+                    .build
                     .codegen
                     .protobuf
                     .iter()
@@ -425,7 +428,7 @@ fn installed_target(
         &target,
         "INTERFACE",
         lib.deps.iter().map(|dep| format!("{namespace}::{dep}")),
-        &lib.system,
+        &lib.build.system,
         |p| package::quoted(&p.to_string_lossy()),
     );
     if artifact.is_some() && opts.sanitizers() {

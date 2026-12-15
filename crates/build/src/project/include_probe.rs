@@ -160,10 +160,13 @@ impl<'a> IncludeProbe<'a> {
     }
 
     pub(super) fn library_includes(&self, library: &super::Library) -> Vec<String> {
-        library.codegen.public_include_flags(&builder::gen_dir(
-            self.opts,
-            &builder::lib_key(&library.name),
-        ))
+        library
+            .build
+            .codegen
+            .public_include_flags(&builder::gen_dir(
+                self.opts,
+                &builder::lib_key(&library.name),
+            ))
     }
 
     pub(super) fn save(&self) {

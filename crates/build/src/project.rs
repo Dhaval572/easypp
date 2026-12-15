@@ -40,30 +40,32 @@ pub use crate::builder::generator_hook::{
     Generation, GeneratorExport, SCRIPT as GENERATOR_SCRIPT, exists as has_generator,
 };
 
+/// Discovered inputs shared by libraries, programs and tests.
+#[derive(Debug, Default)]
+pub struct BuildInputs {
+    pub sources: Vec<PathBuf>,
+    /// Transitive project libraries in static-link order (dependents first).
+    pub libs: Vec<String>,
+    /// Direct dependencies for libraries, full linker order for executables.
+    pub system: Vec<SysDep>,
+    pub(crate) header_libraries: BTreeMap<String, Option<SysDep>>,
+    pub cflags: Vec<String>,
+    pub link_flags: Vec<String>,
+    pub codegen: codegen::Inputs,
+}
+
 #[derive(Debug)]
 pub struct Library {
     pub name: String,
-    /// Relative to the project root, e.g. `src/libs/greeting`.
+    /// Relative to the project root, e.g. 'src/libs/greeting'.
     pub dir: PathBuf,
     /// Build-tree header search root, shared by native and exported targets.
     pub include_root: PathBuf,
-    pub sources: Vec<PathBuf>,
-    /// Internal libraries this library includes headers from.
+    /// Direct project dependencies, also used to compute link order.
     pub deps: BTreeSet<String>,
-    /// System libraries this library includes headers from.
-    pub system: Vec<SysDep>,
     /// Flags for direct CMake-only dependencies that have no pkg-config entry.
     pub native_flags: Flags,
-    pub(crate) header_libraries: BTreeMap<String, Option<SysDep>>,
-    /// Compiler flags for this library, including flags for transitive system
-    /// dependencies and private definitions for its own sources.
-    pub cflags: Vec<String>,
-    /// Linker flags used when this library is built as a shared object.
-    pub link_flags: Vec<String>,
-    /// Every internal library this one uses, directly or not.
-    pub closure: Vec<String>,
-    /// Inputs of code generators.
-    pub codegen: codegen::Inputs,
+    pub build: BuildInputs,
     /// A folder in src/thirdparty with sources: compiled without -Werror.
     pub third_party: bool,
 }
@@ -84,30 +86,23 @@ impl Library {
             name,
             dir,
             include_root,
-            sources: files
-                .iter()
-                .filter(|f| Lang::of(f).is_some())
-                .cloned()
-                .collect(),
+            build: BuildInputs {
+                sources: compilation_sources(files),
+                ..Default::default()
+            },
             deps: BTreeSet::new(),
-            system: Vec::new(),
             native_flags: Flags::default(),
-            header_libraries: BTreeMap::new(),
-            cflags: Vec::new(),
-            link_flags: Vec::new(),
-            closure: Vec::new(),
-            codegen: codegen::Inputs::default(),
             third_party,
         }
     }
 
     /// Header-only libraries produce no archive.
     pub fn has_objects(&self) -> bool {
-        !self.sources.is_empty()
-            || !self.codegen.grammar.is_empty()
-            || !self.codegen.gdbus.is_empty()
-            || !self.codegen.protobuf.is_empty()
-            || !self.codegen.soap.is_empty()
+        !self.build.sources.is_empty()
+            || !self.build.codegen.grammar.is_empty()
+            || !self.build.codegen.gdbus.is_empty()
+            || !self.build.codegen.protobuf.is_empty()
+            || !self.build.codegen.soap.is_empty()
     }
 }
 
@@ -125,18 +120,7 @@ pub struct Target {
     pub entry: PathBuf,
     /// Source directory relative to the project root.
     pub dir: PathBuf,
-    pub sources: Vec<PathBuf>,
-    /// Every internal library needed (transitively), in static-link order:
-    /// a library always comes before the libraries it depends on.
-    pub libs: Vec<String>,
-    /// Every system library needed, its own first, then those of `libs`.
-    pub system: Vec<SysDep>,
-    pub(crate) header_libraries: BTreeMap<String, Option<SysDep>>,
-    /// Compiler and linker flags for `system`.
-    pub cflags: Vec<String>,
-    pub link_flags: Vec<String>,
-    /// Inputs of code generators.
-    pub codegen: codegen::Inputs,
+    pub build: BuildInputs,
 }
 
 #[derive(Debug)]
@@ -187,47 +171,43 @@ impl Project {
         self.bins.iter().chain(&self.tests)
     }
 
-    pub fn codegen_inputs(&self) -> impl Iterator<Item = &codegen::Inputs> {
+    pub fn build_inputs(&self) -> impl Iterator<Item = &BuildInputs> {
         self.libs
             .values()
-            .map(|lib| &lib.codegen)
-            .chain(self.targets().map(|target| &target.codegen))
+            .map(|lib| &lib.build)
+            .chain(self.targets().map(|t| &t.build))
+    }
+
+    pub fn codegen_inputs(&self) -> impl Iterator<Item = &codegen::Inputs> {
+        self.build_inputs().map(|build| &build.codegen)
     }
 
     pub fn system_dependencies(&self) -> impl Iterator<Item = &SysDep> {
-        self.libs
-            .values()
-            .flat_map(|lib| &lib.system)
-            .chain(self.targets().flat_map(|target| &target.system))
+        self.build_inputs().flat_map(|build| &build.system)
     }
 
     /// Libraries whose metatypes must be available to a named QML module.
     pub fn qml_dependencies(&self) -> BTreeSet<&str> {
-        self.libs
-            .values()
-            .map(|lib| (&lib.codegen, &lib.closure))
-            .chain(self.targets().map(|target| (&target.codegen, &target.libs)))
-            .filter(|(inputs, _)| inputs.qt.qml_module().is_some())
-            .flat_map(|(_, libs)| libs)
+        self.build_inputs()
+            .filter(|build| build.codegen.qt.qml_module().is_some())
+            .flat_map(|build| &build.libs)
             .map(String::as_str)
             .collect()
     }
 
     pub fn has_cuda_sources(&self) -> bool {
-        crate::cuda::contains_sources(
-            self.libs
-                .values()
-                .flat_map(|lib| &lib.sources)
-                .chain(self.targets().flat_map(|target| &target.sources)),
-        )
+        crate::cuda::contains_sources(self.build_inputs().flat_map(|build| &build.sources))
     }
 
     pub fn target_has_cuda_sources(&self, target: &Target) -> bool {
         crate::cuda::contains_sources(
-            target
-                .sources
-                .iter()
-                .chain(target.libs.iter().flat_map(|lib| &self.libs[lib].sources)),
+            target.build.sources.iter().chain(
+                target
+                    .build
+                    .libs
+                    .iter()
+                    .flat_map(|lib| &self.libs[lib].build.sources),
+            ),
         )
     }
 }
@@ -428,7 +408,7 @@ fn discover(
 
     for lib in libs.values_mut().filter(|lib| lib.third_party) {
         // Vendored example programs are not part of the library.
-        lib.sources.retain(|s| !resolver.defines_main(s));
+        lib.build.sources.retain(|s| !resolver.defines_main(s));
     }
     let includes = IncludeProbe::new(
         opts,
@@ -470,7 +450,8 @@ fn discover(
     let modules = crate::modules::Modules::discover(
         libs.values()
             .flat_map(|lib| {
-                lib.sources
+                lib.build
+                    .sources
                     .iter()
                     .cloned()
                     .map(|src| (src, Some(lib.name.clone())))
@@ -546,7 +527,7 @@ fn discover(
                 Some(&lib.name),
                 &modules,
                 check_header.map(|check| (&system, check)),
-                Some(&lib.sources),
+                Some(&lib.build.sources),
                 generated.include_dir(&lib.dir),
             );
             (lib.name.clone(), files, scan)
@@ -575,16 +556,22 @@ fn discover(
         let lib = libs.get_mut(&name).unwrap();
         lib.deps = scan.libs;
         lib.deps
-            .extend(modules.libraries(&lib.sources, Some(&lib.name))?);
-        lib.header_libraries = header_libraries;
-        let mut direct: BTreeSet<_> = lib.header_libraries.values().flatten().cloned().collect();
+            .extend(modules.libraries(&lib.build.sources, Some(&lib.name))?);
+        lib.build.header_libraries = header_libraries;
+        let mut direct: BTreeSet<_> = lib
+            .build
+            .header_libraries
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
         direct.extend(codegen.packages(&system)?);
-        if crate::cuda::contains_sources(&lib.sources) {
+        if crate::cuda::contains_sources(&lib.build.sources) {
             direct.insert(SysDep::CudaRuntime);
         }
         lib.native_flags = system.native_flags(&direct);
-        lib.system = direct.into_iter().collect();
-        lib.codegen = codegen;
+        lib.build.system = direct.into_iter().collect();
+        lib.build.codegen = codegen;
     }
     let lib_order = topo_order(&libs)?;
 
@@ -610,22 +597,29 @@ fn discover(
     }
 
     let gettext = gettext::discover()?;
-    let components = libs.values().map(|l| (l.name.as_str(), &l.codegen)).chain(
-        bins.iter()
-            .chain(&tests)
-            .map(|t| (t.name.as_str(), &t.codegen)),
-    );
-    if opts.cross.is_some() && components.clone().any(|(_, inputs)| inputs.uses_qt()) {
+    let components = libs
+        .values()
+        .map(|lib| (lib.name.as_str(), &lib.build))
+        .chain(
+            bins.iter()
+                .chain(&tests)
+                .map(|t| (t.name.as_str(), &t.build)),
+        );
+    if opts.cross.is_some() && components.clone().any(|(_, build)| build.codegen.uses_qt()) {
         return Err("Qt and KDE code generation are not available for cross targets.".into());
     }
-    let uses_qt = libs
-        .values()
-        .flat_map(|l| l.system.iter())
-        .chain(bins.iter().chain(&tests).flat_map(|t| t.system.iter()))
-        .any(qt::is_qt);
+    let mut dependencies = components.clone().flat_map(|(_, build)| &build.system);
+    let uses_cuda = dependencies.clone().any(|dep| *dep == SysDep::CudaRuntime);
+    let uses_qt = dependencies.any(qt::is_qt);
     let tools = codegen::Tools::resolve(
         components
-            .flat_map(|(name, inputs)| inputs.needs().into_iter().map(move |need| (name, need)))
+            .flat_map(|(name, build)| {
+                build
+                    .codegen
+                    .needs()
+                    .into_iter()
+                    .map(move |need| (name, need))
+            })
             .chain(gettext::needs(&gettext).map(|need| ("po", need))),
         uses_qt,
     )?;
@@ -636,12 +630,13 @@ fn discover(
         let lib = &libs[name];
         let qml = sdk_metatypes
             .as_deref()
-            .filter(|_| lib.codegen.qt.qml_module().is_some());
+            .filter(|_| lib.build.codegen.qt.qml_module().is_some());
         let closure = link_order(&lib.deps, &libs, &lib_order);
         let deps = lib
+            .build
             .system
             .iter()
-            .chain(closure.iter().flat_map(|name| &libs[name].system));
+            .chain(closure.iter().flat_map(|name| &libs[name].build.system));
         let mut used = BTreeSet::new();
         let mut ordered = Vec::new();
         for dep in deps {
@@ -650,52 +645,48 @@ fn discover(
             }
         }
         let lib = libs.get_mut(name).unwrap();
-        lib.closure = closure;
-        lib.cflags.extend(generated.include_flags(&lib.dir));
-        lib.cflags
+        lib.build.libs = closure;
+        lib.build.cflags.extend(generated.include_flags(&lib.dir));
+        lib.build
+            .cflags
             .extend(component_compile_flags(&system, opts, &used, Some(name)));
         if !opts.shared && qml.is_none() {
             continue;
         }
         let flags = system.link_flags(&ordered);
         if let Some(directory) = qml {
-            lib.codegen.qt.set_sdk_metatypes(directory, &flags);
+            lib.build.codegen.qt.set_sdk_metatypes(directory, &flags);
         }
         if opts.shared {
-            lib.link_flags = flags;
+            lib.build.link_flags = flags;
         }
     }
     if let Some(directory) = sdk_metatypes {
         for target in bins.iter_mut().chain(&mut tests) {
-            if target.codegen.qt.qml_module().is_some() {
+            if target.build.codegen.qt.qml_module().is_some() {
                 target
+                    .build
                     .codegen
                     .qt
-                    .set_sdk_metatypes(&directory, &target.link_flags);
+                    .set_sdk_metatypes(&directory, &target.build.link_flags);
             }
         }
     }
 
-    let cuda = (libs
-        .values()
-        .any(|lib| lib.system.contains(&SysDep::CudaRuntime))
-        || bins
-            .iter()
-            .chain(&tests)
-            .any(|target| target.system.contains(&SysDep::CudaRuntime)))
-    .then(|| {
-        if !cfg!(target_os = "linux") {
-            return Err("CUDA builds currently require Linux.".into());
-        }
-        if opts.shared {
-            return Err("CUDA projects currently require --linkage static.".into());
-        }
-        if opts.cross.is_some() {
-            return Err("CUDA builds are not available for cross targets.".into());
-        }
-        crate::cuda::Toolkit::discover()
-    })
-    .transpose()?;
+    let cuda = uses_cuda
+        .then(|| {
+            if !cfg!(target_os = "linux") {
+                return Err("CUDA builds currently require Linux.".into());
+            }
+            if opts.shared {
+                return Err("CUDA projects currently require --linkage static.".into());
+            }
+            if opts.cross.is_some() {
+                return Err("CUDA builds are not available for cross targets.".into());
+            }
+            crate::cuda::Toolkit::discover()
+        })
+        .transpose()?;
     if let Some(cuda) = &cuda
         && !system_includes.contains(&cuda.include)
     {
@@ -741,6 +732,14 @@ struct TargetLayout {
     sources: Vec<PathBuf>,
 }
 
+fn compilation_sources(files: &[PathBuf]) -> Vec<PathBuf> {
+    files
+        .iter()
+        .filter(|file| Lang::of(file).is_some())
+        .cloned()
+        .collect()
+}
+
 fn component_files(
     entry: &Path,
     generated: &[PathBuf],
@@ -780,11 +779,7 @@ fn target_layouts(
             continue;
         }
         let files = component_files(&entry, generated.files(relative), exclude, root);
-        let sources: Vec<PathBuf> = files
-            .iter()
-            .filter(|f| Lang::of(f).is_some())
-            .cloned()
-            .collect();
+        let sources = compilation_sources(&files);
         if sources.is_empty()
             && !files
                 .iter()
@@ -854,7 +849,7 @@ fn discover_targets(
                 let libraries = link_order(&scan.libs, ctx.libs, ctx.lib_order);
                 let dependencies = libraries
                     .iter()
-                    .flat_map(|name| ctx.libs[name].system.iter().cloned())
+                    .flat_map(|name| ctx.libs[name].build.system.iter().cloned())
                     .collect();
                 flags = ctx.system.compile_flags(&dependencies);
                 flags.push(
@@ -897,7 +892,7 @@ fn discover_targets(
 
         let header_libraries = header_libraries(ctx.system, scan.external, &name, ctx.libs)?;
         let own = header_libraries.values().flatten();
-        let inherited = libs.iter().flat_map(|name| &ctx.libs[name].system);
+        let inherited = libs.iter().flat_map(|name| &ctx.libs[name].build.system);
         let deps = own.chain(inherited);
         // Only dependencies from includes or libraries can supply a missing main().
         let mut system: Vec<_> = if scan.defines_main {
@@ -930,13 +925,15 @@ fn discover_targets(
             kind,
             entry,
             dir,
-            sources,
-            libs,
-            system,
-            header_libraries,
-            cflags,
-            link_flags,
-            codegen,
+            build: BuildInputs {
+                sources,
+                libs,
+                system,
+                header_libraries,
+                cflags,
+                link_flags,
+                codegen,
+            },
         });
     }
     Ok((bins, tests))

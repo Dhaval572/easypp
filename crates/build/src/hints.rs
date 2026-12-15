@@ -137,7 +137,7 @@ pub fn link(
     for (header, dependency) in headers.iter().chain(
         libraries
             .iter()
-            .flat_map(|name| &project.libs[name].header_libraries),
+            .flat_map(|name| &project.libs[name].build.header_libraries),
     ) {
         if let Some(dependency) = dependency {
             inferred.insert(format!("<{header}> → {}", dependency.label()));

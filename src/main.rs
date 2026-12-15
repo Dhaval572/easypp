@@ -698,7 +698,7 @@ fn run_bin(
     build_project(project, opts, &[target], builder::Libraries::Required)?;
     opts.release_project();
     let exe = builder::exe_path(opts, target);
-    let qml = target.system.iter().any(|dep| {
+    let qml = target.build.system.iter().any(|dep| {
         matches!(dep, SysDep::Pkg(name)
             if name.starts_with("Qt6Qml") || name.starts_with("Qt6Quick"))
     });
@@ -707,7 +707,7 @@ fn run_bin(
         && slurm::save(
             &project.root,
             &exe,
-            target.system.iter().any(SysDep::is_mpi),
+            target.build.system.iter().any(SysDep::is_mpi),
             qml,
         )?
     {
@@ -791,7 +791,7 @@ fn run_tests(
         .map(|t| testrun::Test {
             name: t.name.clone(),
             exe: project.root.join(builder::exe_path(opts, t)),
-            qt: t.system.iter().any(easypp_deps::qt::is_qt),
+            qt: t.build.system.iter().any(easypp_deps::qt::is_qt),
         })
         .collect();
     let libraries = project
@@ -872,18 +872,18 @@ fn print_info(project: &Project, opts: &Options) {
     for name in &project.lib_order {
         let lib = &project.libs[name];
         let kind = match (lib.has_objects(), lib.third_party) {
-            (true, false) => format!("{} source file(s)", lib.sources.len()),
-            (true, true) => format!("third-party, {} source(s)", lib.sources.len()),
+            (true, false) => format!("{} source file(s)", lib.build.sources.len()),
+            (true, true) => format!("third-party, {} source(s)", lib.build.sources.len()),
             (false, false) => "header-only".into(),
             (false, true) => "third-party, headers".into(),
         };
         let deps: Vec<String> = lib.deps.iter().cloned().collect();
-        let sys: Vec<String> = lib.system.iter().map(|d| d.label()).collect();
+        let sys: Vec<String> = lib.build.system.iter().map(|d| d.label()).collect();
         println!("  {name:<20} {kind:<20} uses: {}", list(&deps));
         if !sys.is_empty() {
             println!("  {:<41} system: {}", "", sys.join(", "));
         }
-        for line in lib.codegen.summary() {
+        for line in lib.build.codegen.summary() {
             println!("  {:<41} {line}", "");
         }
     }
@@ -894,12 +894,12 @@ fn print_info(project: &Project, opts: &Options) {
             println!("  (none)");
         }
         for t in targets {
-            println!("  {:<20} links: {}", t.name, list(&t.libs));
-            if !t.system.is_empty() {
-                let sys: Vec<String> = t.system.iter().map(|d| d.label()).collect();
+            println!("  {:<20} links: {}", t.name, list(&t.build.libs));
+            if !t.build.system.is_empty() {
+                let sys: Vec<String> = t.build.system.iter().map(|d| d.label()).collect();
                 println!("  {:<20} system: {}", "", sys.join(", "));
             }
-            for line in t.codegen.summary() {
+            for line in t.build.codegen.summary() {
                 println!("  {:<20} {line}", "");
             }
         }

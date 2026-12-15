@@ -6,7 +6,7 @@ use super::compile::{
 };
 use super::jobs::{Job, auxiliary_outputs, outputs_up_to_date, run_jobs};
 use super::{mtime, object_path, path_str};
-use crate::project::{Kind, Project, Target};
+use crate::project::{BuildInputs, Kind, Project, Target};
 use easypp_core::{
     generated,
     layout::{BIN_DIR, BUILD_DIR, ExecutableSelection, TESTS_DIR},
@@ -127,20 +127,20 @@ pub fn qml_typeinfo_path(opts: &Options, target: &Target) -> PathBuf {
 fn component<'a>(
     project: &Project,
     opts: &Options,
-    (key, collect_qml_metatypes): (&str, bool),
-    sources: &'a [PathBuf],
-    system_cflags: &[String],
-    inputs: &codegen::Inputs,
-    closure: &[String],
+    key: &str,
+    collect_qml_metatypes: bool,
+    build: &'a BuildInputs,
 ) -> Component<'a> {
     let gen_dir = gen_dir(opts, key);
-    let mut cflags = system_cflags.to_vec();
+    let inputs = &build.codegen;
+    let mut cflags = build.cflags.clone();
     cflags.extend(inputs.include_flags(&gen_dir));
     // Headers of used libraries may include their generated headers.
-    for lib in closure {
+    for lib in &build.libs {
         cflags.extend(project.generated.include_flag(&project.libs[lib].dir));
         cflags.extend(
             project.libs[lib]
+                .build
                 .codegen
                 .public_include_flags(&self::gen_dir(opts, &lib_key(lib))),
         );
@@ -158,9 +158,10 @@ fn component<'a>(
         );
     }
     let foreign_qml_metatypes = if inputs.qt.qml_module().is_some() {
-        closure
+        build
+            .libs
             .iter()
-            .filter(|lib| project.libs[*lib].codegen.qt.has_moc_headers())
+            .filter(|lib| project.libs[*lib].build.codegen.qt.has_moc_headers())
             .map(|lib| self::gen_dir(opts, &lib_key(lib)).join(qt::QML_METATYPES))
             .collect()
     } else {
@@ -176,7 +177,7 @@ fn component<'a>(
         foreign_qml_metatypes: &foreign_qml_metatypes,
     });
     Component {
-        originals: sources,
+        originals: &build.sources,
         cflags,
         plan,
     }
@@ -194,20 +195,13 @@ impl<'a> BuildPlan<'a> {
         let qml_dependencies = project.qml_dependencies();
         let libs = project
             .libs
-            .values()
-            .map(|lib| {
-                let name = lib.name.as_str();
+            .iter()
+            .map(|(name, lib)| {
+                let key = lib_key(name);
+                let collect = qml_dependencies.contains(name.as_str());
                 (
-                    name,
-                    component(
-                        project,
-                        opts,
-                        (&lib_key(name), qml_dependencies.contains(name)),
-                        &lib.sources,
-                        &lib.cflags,
-                        &lib.codegen,
-                        &lib.closure,
-                    ),
+                    name.as_str(),
+                    component(project, opts, &key, collect, &lib.build),
                 )
             })
             .collect();
@@ -215,18 +209,8 @@ impl<'a> BuildPlan<'a> {
             .targets()
             .map(|target| {
                 let key = (target.kind, target.name.as_str());
-                (
-                    key,
-                    component(
-                        project,
-                        opts,
-                        (&target_key(target), false),
-                        &target.sources,
-                        &target.cflags,
-                        &target.codegen,
-                        &target.libs,
-                    ),
-                )
+                let plan = component(project, opts, &target_key(target), false, &target.build);
+                (key, plan)
             })
             .collect();
         Self {

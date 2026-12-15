@@ -37,13 +37,13 @@ pub(crate) fn libraries(project: &Project) -> BTreeSet<&str> {
         .values()
         .filter(|lib| !lib.third_party)
         .flat_map(|lib| {
-            std::iter::once(lib.name.as_str()).chain(lib.closure.iter().map(String::as_str))
+            std::iter::once(lib.name.as_str()).chain(lib.build.libs.iter().map(String::as_str))
         })
         .chain(
             project
                 .bins
                 .iter()
-                .flat_map(|bin| bin.libs.iter().map(String::as_str)),
+                .flat_map(|bin| bin.build.libs.iter().map(String::as_str)),
         )
         .collect()
 }
@@ -60,7 +60,7 @@ pub(crate) fn header_dir(lib: &Library) -> PathBuf {
 pub(crate) fn include_dirs(lib: &Library, base: &str) -> Vec<String> {
     if lib.third_party {
         vec![format!("{base}/easypp/thirdparty/{}", lib.name)]
-    } else if lib.codegen.protobuf.is_empty() {
+    } else if lib.build.codegen.protobuf.is_empty() {
         vec![base.into()]
     } else {
         vec![base.into(), format!("{base}/{}", lib.name)]
@@ -313,7 +313,9 @@ pub(crate) fn cmake_dependencies(
     let _ = writeln!(w, "include(CMakeFindDependencyMacro)");
     let deps = CMakePackages::collect(
         project,
-        packages.iter().flat_map(|&name| &project.libs[name].system),
+        packages
+            .iter()
+            .flat_map(|&name| &project.libs[name].build.system),
     )?;
     if !deps.qt.is_empty() {
         let _ = writeln!(
@@ -383,7 +385,7 @@ pub(crate) fn pkg_config(
             libs.push(sanitizer.to_string());
         }
     }
-    for dep in &lib.system {
+    for dep in &lib.build.system {
         match dep {
             SysDep::Pkg(name) if kde::is_native(name) => continue,
             SysDep::Pkg(name) => {
