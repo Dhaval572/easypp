@@ -12,9 +12,7 @@ use easypp_core::{
     source::Lang,
 };
 use easypp_deps::codegen::Tool;
-use easypp_deps::{
-    codegen, dependency, gettext, glib, grammar, kde, protobuf, qt, soap, system::SysDep,
-};
+use easypp_deps::{codegen, dependency, gettext, glib, grammar, kde, qt, soap, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -1021,38 +1019,6 @@ fn find_generators(w: &mut String, tools: &codegen::Tools) {
     }
 }
 
-fn soap_sources(
-    w: &mut String,
-    project: &Project,
-    inputs: &[soap::Input],
-    target: &str,
-    sources: &mut Vec<String>,
-) -> Option<String> {
-    if inputs.is_empty() {
-        return None;
-    }
-    let dir = binding_directory(soap::OUTPUT_DIR, target);
-    let support = soap::GsoapSupport {
-        typemap: Some("${EASYPP_GSOAP_TYPEMAP}".into()),
-        imports: Some("${EASYPP_GSOAP_IMPORTS}".into()),
-    };
-    let mut plan = codegen::Plan::default();
-    for input in inputs {
-        let header = input.build(
-            &mut plan,
-            Path::new(&dir),
-            program_reference,
-            |path| PathBuf::from(build_source_body(project, path)),
-            &support,
-        );
-        if let Some(header) = header {
-            sources.push(format!("\"{}\"", header.display()));
-        }
-    }
-    emit_binding_sources(w, &plan, sources);
-    Some(dir)
-}
-
 fn emit_command(w: &mut String, step: &codegen::Step) {
     let files = |paths: &[PathBuf]| cmake_arguments(paths.iter().map(|p| p.to_string_lossy()));
     let dir = step.output.parent().unwrap().display();
@@ -1196,9 +1162,23 @@ fn binding_sources(
     target: &str,
     sources: &mut Vec<String>,
 ) -> Vec<String> {
-    let mut dirs: Vec<_> = soap_sources(w, project, &inputs.soap, target, sources)
-        .into_iter()
-        .collect();
+    let directory = |name: &str| binding_directory(name, target);
+    let mut dirs: Vec<_> = inputs.binding_dirs().map(directory).collect();
+    let mut plan = codegen::Plan::default();
+    let headers = inputs.plan_bindings(
+        &mut plan,
+        |name| directory(name).into(),
+        |tool| program_reference(tool).into(),
+        |path| build_source_body(project, path).into(),
+        |_| soap::GsoapSupport {
+            typemap: Some("${EASYPP_GSOAP_TYPEMAP}".into()),
+            imports: Some("${EASYPP_GSOAP_IMPORTS}".into()),
+        },
+    );
+    sources.extend(headers.iter().map(|p| format!("\"{}\"", p.display())));
+    if !plan.steps.is_empty() {
+        emit_binding_sources(w, &plan, sources);
+    }
     if inputs.uses_dbus() {
         let dir = binding_directory("qt-dbus", target);
         for input in &inputs.dbus {
@@ -1222,35 +1202,6 @@ fn binding_sources(
             target,
             sources,
         ));
-    }
-    let mut plan = codegen::Plan::default();
-    if !inputs.protobuf.is_empty() {
-        let dir = binding_directory(protobuf::OUTPUT_DIR, target);
-        for input in &inputs.protobuf {
-            input.plan(
-                &mut plan,
-                Path::new(&dir),
-                |tool| program_reference(tool).into(),
-                |p| PathBuf::from(build_source_body(project, p)),
-            );
-        }
-        dirs.push(dir);
-    }
-    if !inputs.gdbus.is_empty() {
-        let program = program_reference(Tool::GdbusCodegen);
-        let dir = binding_directory(glib::DBUS_OUTPUT_DIR, target);
-        for input in &inputs.gdbus {
-            input.plan(
-                &mut plan,
-                Path::new(&dir),
-                Path::new(&program),
-                PathBuf::from(build_source_body(project, &input.path)),
-            );
-        }
-        dirs.push(dir);
-    }
-    if !plan.steps.is_empty() {
-        emit_binding_sources(w, &plan, sources);
     }
     dirs
 }

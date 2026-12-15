@@ -221,16 +221,21 @@ impl Inputs {
         if self.uses_qt() || !self.gresource.is_empty() {
             flags.push(format!("-I{}", gen_dir.display()));
         }
-        for (used, dir) in [
+        flags.extend(
+            self.binding_dirs()
+                .map(|dir| format!("-I{}", gen_dir.join(dir).display())),
+        );
+        flags
+    }
+
+    pub fn binding_dirs(&self) -> impl Iterator<Item = &'static str> {
+        [
             (!self.soap.is_empty(), soap::OUTPUT_DIR),
             (!self.protobuf.is_empty(), protobuf::OUTPUT_DIR),
             (!self.gdbus.is_empty(), glib::DBUS_OUTPUT_DIR),
-        ] {
-            if used {
-                flags.push(format!("-I{}", gen_dir.join(dir).display()));
-            }
-        }
-        flags
+        ]
+        .into_iter()
+        .filter_map(|(used, dir)| used.then_some(dir))
     }
 
     /// Generated headers to publish, paired with their path inside the library's include directory.
@@ -283,27 +288,47 @@ impl Inputs {
             shaders::plan(&mut plan, &self.shaders, module, ctx);
         }
         glib::plan(&mut plan, &self.gresource, ctx);
-        for input in &self.gdbus {
-            input.plan(
-                &mut plan,
-                &ctx.gen_dir.join(glib::DBUS_OUTPUT_DIR),
-                ctx.tools.path(Tool::GdbusCodegen),
-                input.path.clone(),
-            );
-        }
         grammar::plan(&mut plan, &self.grammar, &ctx.gen_dir.join("grammar"));
-        for input in &self.protobuf {
-            input.plan(
-                &mut plan,
-                &ctx.gen_dir.join(protobuf::OUTPUT_DIR),
-                |tool| ctx.tools.path(tool).to_path_buf(),
-                Path::to_path_buf,
-            );
-        }
-        for input in &self.soap {
-            input.plan(&mut plan, ctx);
+        let headers = self.plan_bindings(
+            &mut plan,
+            |name| ctx.gen_dir.join(name),
+            |tool| ctx.tools.path(tool).to_owned(),
+            Path::to_owned,
+            soap::GsoapSupport::installed,
+        );
+        for header in headers {
+            let stem = header.file_stem().unwrap().to_string_lossy();
+            let moc = header.with_file_name(format!("moc_{stem}.cpp"));
+            plan.push(qt::moc_step(ctx, &header, moc).role(super::Role::Source));
         }
         plan
+    }
+
+    /// Both backends compile these sources with warnings suppressed. Return headers
+    /// that require a native moc step or inclusion in CMake's AUTOMOC sources.
+    pub fn plan_bindings(
+        &self,
+        plan: &mut Plan,
+        dir: impl Fn(&str) -> PathBuf,
+        tool: impl Fn(Tool) -> PathBuf,
+        source: impl Fn(&Path) -> PathBuf,
+        support: impl Fn(&Path) -> soap::GsoapSupport,
+    ) -> Vec<PathBuf> {
+        for input in &self.gdbus {
+            input.plan(
+                plan,
+                &dir(glib::DBUS_OUTPUT_DIR),
+                &tool(Tool::GdbusCodegen),
+                source(&input.path),
+            );
+        }
+        for input in &self.protobuf {
+            input.plan(plan, &dir(protobuf::OUTPUT_DIR), &tool, &source);
+        }
+        self.soap
+            .iter()
+            .filter_map(|input| input.build(plan, &dir(soap::OUTPUT_DIR), &tool, &source, &support))
+            .collect()
     }
 
     /// One line per generator, for `easypp info`.

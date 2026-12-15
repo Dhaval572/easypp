@@ -1,6 +1,6 @@
 //! Discover local SOAP client bindings from includes and WSDL files.
 
-use crate::codegen::{Context, Need, Plan, Role, Stage, Step, Tool};
+use crate::codegen::{Need, Plan, Role, Stage, Step, Tool};
 use crate::system::{SysDep, System};
 use easypp_core::project_config::{SoapBackend, SoapBinding, header_name};
 use easypp_core::source::Lang;
@@ -372,36 +372,15 @@ impl Input {
             .collect()
     }
 
-    pub fn plan(&self, plan: &mut Plan, ctx: &Context) {
-        let out = ctx.gen_dir.join(OUTPUT_DIR);
-        let gs = if self.uses_qt() {
-            GsoapSupport::default()
-        } else {
-            GsoapSupport::installed(ctx.tools.path(Tool::Wsdl2h))
-        };
-        let header = self.build(
-            plan,
-            &out,
-            |tool| ctx.tools.path(tool).to_string_lossy().into_owned(),
-            Path::to_path_buf,
-            &gs,
-        );
-        if let Some(header) = header {
-            let stem = header.file_stem().unwrap().to_string_lossy();
-            let moc = out.join(format!("moc_{stem}.cpp"));
-            plan.push(crate::qt::moc_step(ctx, &header, moc).role(Role::Source));
-        }
-    }
-
     /// Plan schema generation with caller-provided tool names and source paths.
     /// Returns the header that needs Qt moc when using KD SOAP.
     pub fn build(
         &self,
         plan: &mut Plan,
         out: &Path,
-        tool: impl Fn(Tool) -> String,
+        tool: impl Fn(Tool) -> PathBuf,
         source: impl Fn(&Path) -> PathBuf,
-        gs: &GsoapSupport,
+        support: impl Fn(&Path) -> GsoapSupport,
     ) -> Option<PathBuf> {
         let wsdl = source(&self.wsdl);
         let with_imports = |step: Step| {
@@ -431,8 +410,10 @@ impl Input {
                 alias,
             } => {
                 let interface = out.join("wsdl-interface.h");
+                let wsdl2h = tool(Tool::Wsdl2h);
+                let gs = support(&wsdl2h);
                 let mut wsdl_step =
-                    Step::new("wsdl2h", tool(Tool::Wsdl2h), &wsdl, &interface).stage(Stage::Input);
+                    Step::new("wsdl2h", wsdl2h, &wsdl, &interface).stage(Stage::Input);
                 if *c {
                     wsdl_step = wsdl_step.arg("-c");
                 }
@@ -493,7 +474,7 @@ pub struct GsoapSupport {
 }
 
 impl GsoapSupport {
-    fn installed(tool: &Path) -> Self {
+    pub(crate) fn installed(tool: &Path) -> Self {
         let dir = tool
             .parent()
             .and_then(Path::parent)
