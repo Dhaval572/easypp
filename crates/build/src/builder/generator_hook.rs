@@ -43,8 +43,7 @@ pub(crate) struct Generated {
 #[derive(Debug)]
 pub struct GeneratorExport {
     pub root: PathBuf,
-    pub jobs: Vec<GeneratorJob>,
-    pub plan_inputs: Vec<PathBuf>,
+    pub plan: GeneratorPlan,
 }
 
 #[derive(Debug)]
@@ -54,10 +53,11 @@ struct ComponentFiles {
 }
 
 impl Generated {
-    fn from_plans<'a>(plans: impl Iterator<Item = &'a TaskPlan>) -> Self {
+    fn from_plans(plans: &BTreeMap<String, TaskPlan>, inputs: Vec<PathBuf>) -> Self {
         let mut generated = Self::default();
+        generated.inputs.extend(inputs);
         generated.inputs.insert(PathBuf::from(SCRIPT));
-        for plan in plans {
+        for plan in plans.values() {
             generated
                 .components
                 .entry(plan.task.component.clone())
@@ -148,14 +148,14 @@ struct HookPlan {
 #[serde(untagged)]
 enum Declaration {
     Jobs(Vec<GeneratorJob>),
-    Tracked(TrackedPlan),
+    Tracked(GeneratorPlan),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct TrackedPlan {
-    plan_inputs: Vec<PathBuf>,
-    jobs: Vec<GeneratorJob>,
+pub struct GeneratorPlan {
+    pub jobs: Vec<GeneratorJob>,
+    pub plan_inputs: Vec<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -208,7 +208,7 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
         .ok_or_else(|| format!("{SCRIPT} needs Python 3 on PATH"))?;
     let cache = root.join(opts.dir()).join("generator-plan-v1.json");
     if opts.cache
-        && let Some(cached) = crate::cache::read_json::<CachedPlan<TrackedPlan>>(&cache)
+        && let Some(cached) = crate::cache::read_json::<CachedPlan<GeneratorPlan>>(&cache)
         && cached
             .plan
             .plan_inputs
@@ -283,9 +283,7 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
 pub(crate) fn declared_files(root: &Path, opts: &Options) -> Result<Generated, String> {
     Ok(
         read_plan(root, opts, false)?.map_or_else(Generated::default, |plan| {
-            let mut generated = Generated::from_plans(plan.tasks.values());
-            generated.inputs.extend(plan.inputs);
-            generated
+            Generated::from_plans(&plan.tasks, plan.inputs)
         }),
     )
 }
@@ -329,15 +327,15 @@ pub(crate) fn generate(
                 }))
     });
 
-    let mut generated = Generated::from_plans(plans.values());
-    if matches!(mode, Generation::Export) {
-        generated.export = Some(GeneratorExport {
-            root: opts.dir().join("gen/project"),
+    let export = matches!(mode, Generation::Export).then(|| GeneratorExport {
+        root: opts.dir().join("gen/project"),
+        plan: GeneratorPlan {
             jobs: plans.values().map(|plan| plan.task.clone()).collect(),
             plan_inputs: inputs.clone(),
-        });
-    }
-    generated.inputs.extend(inputs);
+        },
+    });
+    let mut generated = Generated::from_plans(&plans, inputs);
+    generated.export = export;
     // Keep watching declared inputs even if one of the jobs fails.
     if let Generation::Watch(paths) = mode {
         paths.clone_from(&generated.inputs);

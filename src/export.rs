@@ -96,10 +96,10 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
 
 fn validate_inputs(project: &Project) -> Result<(), String> {
     if let Some(generator) = project.generator_export() {
-        for path in &generator.plan_inputs {
+        for path in &generator.plan.plan_inputs {
             check_path(path)?;
         }
-        for job in &generator.jobs {
+        for job in &generator.plan.jobs {
             check_path(&job.component)?;
             for input in job
                 .inputs
@@ -440,7 +440,7 @@ endif()
     };
     if let Some(generator) = project.generator_export() {
         let mut layout = DefaultHasher::new();
-        generator.jobs.hash(&mut layout);
+        generator.plan.jobs.hash(&mut layout);
         let layout = layout.finish();
         let _ = writeln!(
             w,
@@ -448,6 +448,7 @@ endif()
         );
         let inputs = cmake_arguments(
             generator
+                .plan
                 .plan_inputs
                 .iter()
                 .map(|path| project_path_body(path)),
@@ -456,11 +457,8 @@ endif()
             w,
             "set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS\n  \"${{PROJECT_SOURCE_DIR}}/{GENERATOR_SCRIPT}\" \"${{PROJECT_SOURCE_DIR}}/{RUN_GENERATOR}\"\n  \"${{PROJECT_SOURCE_DIR}}/{GENERATOR_PLAN}\" {inputs})\nexecute_process(\n  COMMAND \"${{Python3_EXECUTABLE}}\" -B \"${{PROJECT_SOURCE_DIR}}/{RUN_GENERATOR}\" check \"{GENERATOR_SCRIPT}\" \"{GENERATOR_PLAN}\"\n  WORKING_DIRECTORY \"${{PROJECT_SOURCE_DIR}}\"\n  COMMAND_ERROR_IS_FATAL ANY)\n"
         );
-        let snapshot = serde_json::to_string_pretty(&serde_json::json!({
-            "jobs": generator.jobs,
-            "plan_inputs": generator.plan_inputs,
-        }))
-        .map_err(|error| error.to_string())?;
+        let snapshot =
+            serde_json::to_string_pretty(&generator.plan).map_err(|error| error.to_string())?;
         files.push((GENERATOR_PLAN.into(), format!("{snapshot}\n")));
         files.push(helper(RUN_GENERATOR, include_str!("export/generate.py")));
     }
@@ -1147,24 +1145,17 @@ fn generator_commands(
     target: &str,
     prefix: &str,
 ) -> Option<String> {
-    let generator = project.generator_export()?;
+    let plan = &project.generator_export()?.plan;
     let mut component_outputs = Vec::new();
     let component_path = quoted_body(&component.to_string_lossy());
-    for job in generator
-        .jobs
-        .iter()
-        .filter(|job| job.component == component)
-    {
-        let outputs = || {
-            job.outputs
-                .iter()
-                .map(|path| generated_path(&component.join(path)))
-        };
-        let inputs = job.inputs.iter().map(|path| project_path_body(path)).chain(
-            job.generated_inputs
-                .iter()
-                .map(|path| generated_path(&component.join(path))),
-        );
+    let generated = |path: &PathBuf| generated_path(&component.join(path));
+    for job in plan.jobs.iter().filter(|job| job.component == component) {
+        let outputs = job.outputs.iter().map(generated);
+        let inputs = job
+            .inputs
+            .iter()
+            .map(|path| project_path_body(path))
+            .chain(job.generated_inputs.iter().map(generated));
         let args = cmake_arguments(
             job.outputs
                 .iter()
@@ -1174,10 +1165,10 @@ fn generator_commands(
         let _ = writeln!(
             w,
             "add_custom_command(OUTPUT {}\n  COMMAND \"${{Python3_EXECUTABLE}}\" -B \"${{PROJECT_SOURCE_DIR}}/{RUN_GENERATOR}\" generate \"{GENERATOR_SCRIPT}\" \"{name}\" \"${{PROJECT_BINARY_DIR}}\" \"${{EASYPP_GENERATED_LAYOUT}}/{component_path}\" \"${{EASYPP_EXECUTABLE}}\" {args}\n  DEPENDS \"${{Python3_EXECUTABLE}}\" \"${{PROJECT_SOURCE_DIR}}/{GENERATOR_SCRIPT}\" \"${{PROJECT_SOURCE_DIR}}/{RUN_GENERATOR}\" {}\n  WORKING_DIRECTORY \"${{PROJECT_SOURCE_DIR}}\"\n  COMMENT \"Running {GENERATOR_SCRIPT} ({name})\"\n  VERBATIM)",
-            cmake_arguments(outputs()),
+            cmake_arguments(outputs.clone()),
             cmake_arguments(inputs),
         );
-        component_outputs.extend(outputs());
+        component_outputs.extend(outputs);
     }
     if component_outputs.is_empty() {
         return None;
