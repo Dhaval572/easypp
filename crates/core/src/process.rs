@@ -115,13 +115,17 @@ fn executable_file(path: &Path) -> Option<PathBuf> {
     }
 }
 
-pub fn program_identity(program: impl AsRef<OsStr>) -> String {
-    let program = program.as_ref();
-    let path = if Path::new(program).components().count() > 1 {
+pub fn program_path(program: &OsStr) -> Option<PathBuf> {
+    if Path::new(program).components().count() > 1 {
         fs::canonicalize(program).ok()
     } else {
         program.to_str().and_then(find_in_path)
-    };
+    }
+}
+
+pub fn program_identity(program: impl AsRef<OsStr>) -> String {
+    let program = program.as_ref();
+    let path = program_path(program);
     format!(
         "{} {path:?} {}",
         program.to_string_lossy(),

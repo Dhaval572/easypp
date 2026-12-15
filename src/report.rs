@@ -305,12 +305,8 @@ fn hash_test_file(path: &Path) -> io::Result<String> {
 }
 
 fn compiler(mut command: Command) -> Value {
-    let program = Path::new(command.get_program());
-    let path = if program.components().count() > 1 {
-        fs::canonicalize(program).ok()
-    } else {
-        program.to_str().and_then(process::find_in_path)
-    };
+    let program = command.get_program();
+    let path = process::program_path(program);
     let mut details = json!({
         "driver": program.to_string_lossy(),
         "path": path.as_ref().map(|path| path.to_string_lossy()),
