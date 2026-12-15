@@ -127,24 +127,15 @@ pub(crate) fn packages(snapshot: &mut Snapshot) {
         if !is_native(name) || target.includes.is_empty() {
             continue;
         }
-        let mut cflags = Vec::new();
-        let mut libs = Vec::new();
-        if !collect(
-            name,
-            &targets,
-            packages,
-            &mut pkg_flags,
-            &mut HashSet::new(),
-            &mut cflags,
-            &mut libs,
-        ) {
+        let mut resolution = Resolution::default();
+        if !resolution.collect(name, &targets, packages, &mut pkg_flags) {
             continue;
         }
         packages.push(Package {
             name: name.clone(),
             include_dirs: target.includes.iter().map(PathBuf::from).collect(),
-            cflags,
-            libs,
+            cflags: resolution.cflags,
+            libs: resolution.libs,
             declared_libraries: target
                 .location
                 .as_deref()
@@ -156,76 +147,78 @@ pub(crate) fn packages(snapshot: &mut Snapshot) {
     }
 }
 
-fn collect(
-    name: &str,
-    targets: &BTreeMap<String, Target>,
-    packages: &[Package],
-    pkg_flags: &mut HashMap<String, Flags>,
-    seen: &mut HashSet<String>,
-    cflags: &mut Vec<String>,
-    libs: &mut Vec<String>,
-) -> bool {
-    if !seen.insert(name.to_string()) {
-        return true;
-    }
-    if let Some(t) = targets.get(name) {
-        if t.includes
-            .iter()
-            .chain(&t.links)
-            .chain(&t.definitions)
-            .any(|v| v.contains('$'))
-        {
-            return false;
-        }
-        cflags.extend(t.includes.iter().map(|p| format!("-I{p}")));
-        cflags.extend(t.definitions.iter().map(|p| format!("-D{p}")));
-        if let Some(location) = &t.location {
-            if location.contains('$') || !Path::new(location).is_file() {
-                return false;
-            }
-            libs.push(location.clone());
-            if let Some(dir) = Path::new(location).parent() {
-                libs.push(format!("-Wl,-rpath,{}", dir.display()));
-            }
-        }
-        for dep in &t.links {
-            if !collect(dep, targets, packages, pkg_flags, seen, cflags, libs) {
-                return false;
-            }
-        }
-        return true;
-    }
-    // Qt and non-KDE dependencies are resolved through their installed .pc metadata.
-    let pkg = name.replace("::", "");
-    let Some(p) = packages.iter().find(|p| {
-        p.name.eq_ignore_ascii_case(&pkg)
-            || name
-                .split_once("::")
-                .is_some_and(|(_, n)| p.name.eq_ignore_ascii_case(n))
-    }) else {
-        if name.starts_with('-') || Path::new(name).is_absolute() {
-            libs.push(name.into());
+#[derive(Default)]
+struct Resolution {
+    seen: HashSet<String>,
+    cflags: Vec<String>,
+    libs: Vec<String>,
+}
+
+impl Resolution {
+    fn collect(
+        &mut self,
+        name: &str,
+        targets: &BTreeMap<String, Target>,
+        packages: &[Package],
+        pkg_flags: &mut HashMap<String, Flags>,
+    ) -> bool {
+        if !self.seen.insert(name.to_string()) {
             return true;
         }
-        return false;
-    };
-    let (compile, link) = pkg_flags.entry(p.name.clone()).or_insert_with(|| {
-        let run = |flag: &str, fallback: &[String]| {
-            crate::system::pkg_config_command()
-                .args([flag, &p.name])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map_or_else(
-                    || fallback.to_vec(),
-                    |o| crate::system::split_flags(&String::from_utf8_lossy(&o.stdout)),
-                )
+        if let Some(t) = targets.get(name) {
+            if t.includes
+                .iter()
+                .chain(&t.links)
+                .chain(&t.definitions)
+                .any(|v| v.contains('$'))
+            {
+                return false;
+            }
+            self.cflags
+                .extend(t.includes.iter().map(|p| format!("-I{p}")));
+            self.cflags
+                .extend(t.definitions.iter().map(|p| format!("-D{p}")));
+            if let Some(location) = &t.location {
+                if location.contains('$') || !Path::new(location).is_file() {
+                    return false;
+                }
+                self.libs.push(location.clone());
+                if let Some(dir) = Path::new(location).parent() {
+                    self.libs.push(format!("-Wl,-rpath,{}", dir.display()));
+                }
+            }
+            return t
+                .links
+                .iter()
+                .all(|dep| self.collect(dep, targets, packages, pkg_flags));
+        }
+        // Qt and non-KDE dependencies are resolved through their installed .pc metadata.
+        let pkg = name.replace("::", "");
+        let Some(p) = packages.iter().find(|p| {
+            p.name.eq_ignore_ascii_case(&pkg)
+                || name
+                    .split_once("::")
+                    .is_some_and(|(_, n)| p.name.eq_ignore_ascii_case(n))
+        }) else {
+            if name.starts_with('-') || Path::new(name).is_absolute() {
+                self.libs.push(name.into());
+                return true;
+            }
+            return false;
         };
-        (run("--cflags", &p.cflags), run("--libs", &p.libs))
-    });
-    cflags.extend(compile.iter().cloned());
-    libs.extend(link.iter().cloned());
-    true
+        let (compile, link) = pkg_flags.entry(p.name.clone()).or_insert_with(|| {
+            let run = |flag| {
+                crate::system::query_pkg_flag(crate::system::pkg_config_command(), &p.name, flag)
+            };
+            (
+                run("--cflags").unwrap_or_else(|_| p.cflags.clone()),
+                run("--libs").unwrap_or_else(|_| p.libs.clone()),
+            )
+        });
+        self.cflags.extend(compile.iter().cloned());
+        self.libs.extend(link.iter().cloned());
+        true
+    }
 }
 
 /// Resolve File= relative to the .kcfgc, as KConfig's build integration does.
@@ -316,32 +309,16 @@ mod tests {
 
     #[test]
     fn unsupported_expressions_and_missing_dependencies_are_not_silently_dropped() {
-        let mut targets = BTreeMap::new();
-        targets.insert(
-            "KF6::Test".into(),
-            Target {
-                links: vec!["Missing::Library".into()],
+        for link in ["Missing::Library", "$<LINK_ONLY:other>"] {
+            let target = Target {
+                links: vec![link.into()],
                 ..Target::default()
-            },
-        );
-        assert!(!collect(
-            "KF6::Test",
-            &targets,
-            &[],
-            &mut HashMap::new(),
-            &mut HashSet::new(),
-            &mut vec![],
-            &mut vec![]
-        ));
-        targets.get_mut("KF6::Test").unwrap().links = vec!["$<LINK_ONLY:other>".into()];
-        assert!(!collect(
-            "KF6::Test",
-            &targets,
-            &[],
-            &mut HashMap::new(),
-            &mut HashSet::new(),
-            &mut vec![],
-            &mut vec![]
-        ));
+            };
+            let targets = BTreeMap::from([("KF6::Test".into(), target)]);
+            assert!(
+                !Resolution::default().collect("KF6::Test", &targets, &[], &mut HashMap::new()),
+                "{link}"
+            );
+        }
     }
 }

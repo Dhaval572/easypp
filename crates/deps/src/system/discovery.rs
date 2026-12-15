@@ -316,7 +316,7 @@ pub(super) fn qt_private_dir(module: &Path, version: &OsStr) -> Option<PathBuf> 
     dir.join(name).join("private").is_dir().then_some(dir)
 }
 
-pub(crate) fn split_flags(s: &str) -> Vec<String> {
+fn split_flags(s: &str) -> Vec<String> {
     let mut flags = Vec::new();
     let mut word = String::new();
     let mut quote = None;
@@ -524,18 +524,26 @@ pub fn package_metadata(
     (version, metadata)
 }
 
+pub(crate) fn query_pkg_flag(
+    mut command: Command,
+    name: &str,
+    flag: &str,
+) -> Result<Vec<String>, String> {
+    let out = command
+        .args([flag, name])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(split_flags(&String::from_utf8_lossy(&out.stdout)))
+}
+
 pub(super) fn query_pkg_flags(name: &str, command: impl Fn() -> Command) -> Result<Flags, String> {
-    let query = |flag| {
-        let out = command()
-            .args([flag, name])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        Ok(split_flags(&String::from_utf8_lossy(&out.stdout)))
-    };
-    Ok((query("--cflags")?, query("--libs")?))
+    Ok((
+        query_pkg_flag(command(), name, "--cflags")?,
+        query_pkg_flag(command(), name, "--libs")?,
+    ))
 }
 
 fn capture(command: &mut Command) -> Option<String> {

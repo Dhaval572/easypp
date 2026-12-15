@@ -19,7 +19,7 @@ mod discovery;
 
 use self::discovery::query_pkg_flags;
 pub use self::discovery::{Package, Snapshot, package_metadata};
-pub(crate) use self::discovery::{pkg_config_command, pkg_directory, split_flags};
+pub(crate) use self::discovery::{pkg_config_command, pkg_directory, query_pkg_flag};
 
 use easypp_core::{
     cross,
