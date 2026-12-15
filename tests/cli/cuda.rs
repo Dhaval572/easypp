@@ -153,14 +153,22 @@ fn cuda_builds_a_library_and_rebuilds_when_a_header_changes() {
         p.ok(&["export-cmake"]);
         let cmake = fs::read_to_string(p.dir.join("CMakeLists.txt")).unwrap();
         assert!(cmake.contains(&format!("CMAKE_CUDA_ARCHITECTURES {capability}")));
-        let config = fs::read_to_string(p.dir.join("cmake/pConfig.cmake.in")).unwrap();
-        assert!(
-            config.contains("INTERFACE -fsanitize=undefined)"),
-            "{config}"
-        );
+        p.write("consumer/CMakeLists.txt", r#"cmake_minimum_required(VERSION 3.25)
+project(consumer LANGUAGES CXX)
+find_package(p CONFIG REQUIRED PATHS "${CMAKE_CURRENT_SOURCE_DIR}/../prefix" NO_DEFAULT_PATH)
+file(GENERATE OUTPUT "options.txt" CONTENT "$<TARGET_GENEX_EVAL:p::device,$<TARGET_PROPERTY:p::device,INTERFACE_LINK_OPTIONS>>")
+"#);
+        let prefix = p.dir.join("prefix");
         for args in [
             &["-S", ".", "-B", "build-cmake", "-G", "Ninja"][..],
             &["--build", "build-cmake", "-j4"],
+            &[
+                "--install",
+                "build-cmake",
+                "--prefix",
+                prefix.to_str().unwrap(),
+            ],
+            &["-S", "consumer", "-B", "build-consumer", "-G", "Ninja"],
         ] {
             let out = Command::new("cmake")
                 .args(args)
@@ -171,6 +179,11 @@ fn cuda_builds_a_library_and_rebuilds_when_a_header_changes() {
                 .unwrap();
             assert!(out.status.success(), "cmake {args:?}:\n{}", text(&out));
         }
+        let options = fs::read_to_string(p.dir.join("build-consumer/options.txt")).unwrap();
+        assert!(
+            options.contains("-fsanitize=undefined") && !options.contains("address"),
+            "{options}"
+        );
         let out = Command::new(p.dir.join("build-cmake/demo"))
             .output()
             .unwrap();

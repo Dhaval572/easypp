@@ -328,7 +328,12 @@ fn install_headers(
         add_file(files, Path::new("include").join(relative), path)?;
     }
     let mut modules = Vec::new();
-    for source in package::module_sources(project, lib) {
+    for source in lib
+        .build
+        .sources
+        .iter()
+        .filter(|src| project.modules.provides(src))
+    {
         let relative = source
             .strip_prefix(&lib.dir)
             .unwrap_or_else(|_| Path::new(source.file_name().unwrap()));
