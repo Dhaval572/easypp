@@ -483,14 +483,11 @@ fn run_action(
             if test && project.tests.is_empty() {
                 return Err("no tests found".into());
             }
-            let binaries = binaries || !selected_build;
-            let mut targets = Vec::new();
-            if binaries {
-                targets.extend(&project.bins);
-            }
-            if test {
-                targets.extend(&project.tests);
-            }
+            // A full project also discovers tests, but only --test builds them.
+            let targets: Vec<_> = project
+                .targets()
+                .filter(|target| test || target.kind == project::Kind::Bin)
+                .collect();
             let kind = if test {
                 TargetKind::TestBuild { binaries }
             } else {
