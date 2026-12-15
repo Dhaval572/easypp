@@ -25,7 +25,7 @@ use easypp_core::{
         sorted_entries, walk,
     },
     options::Options,
-    project_config::{self, SoapBinding},
+    project_config,
     source::{Lang, executable_name, thirdparty_files},
     ui,
 };
@@ -498,46 +498,55 @@ fn discover(
             flags
         },
     )?;
-    let mut scans: Vec<_> = libs
-        .values()
-        .map(|lib| {
-            let files = &inventory[&lib.dir];
-            let scan = resolver.scan(
-                files,
-                Some(&lib.name),
-                &modules,
-                check_header.map(|check| (&system, check)),
-                Some(&lib.build.sources),
-                generated.include_dir(&lib.dir),
-            );
-            (lib.name.clone(), files, scan)
-        })
-        .collect();
-    resolver.expand_macros(
-        &includes,
-        scans.iter_mut().map(|(name, _, scan)| {
-            let flags = (!scan.macro_sources.is_empty())
-                .then(|| includes.codegen_include(&crate::builder::lib_key(name)))
-                .into_iter()
-                .collect();
-            (Some(name.as_str()), scan, flags)
-        }),
-    );
-    for (name, files, mut scan) in scans {
-        let codegen = codegen::Inputs::discover(
-            &libs[&name].dir,
-            files,
+    let scan = |entry: &Path, library: Option<&str>, build: &BuildInputs| {
+        resolver.scan(
+            &inventory[entry],
+            library,
+            &modules,
+            check_header.map(|check| (&system, check)),
+            Some(&build.sources),
+            generated.include_dir(entry),
+        )
+    };
+    let resolve = |entry: &Path, name: &str, build: &mut BuildInputs, mut scan: includes::Scan| {
+        build.codegen = codegen::Inputs::discover(
+            entry,
+            &inventory[entry],
             scan.moc,
             &mut scan.external,
             &system,
             &configuration.soap,
         )?;
-        let header_libraries = resolver.header_libraries(&system, scan.external, &name)?;
-        let lib = libs.get_mut(&name).unwrap();
-        lib.deps = scan.libs;
+        build.header_libraries = resolver.header_libraries(&system, scan.external, name)?;
+        let mut packages = build.codegen.packages(&system)?;
+        if crate::cuda::contains_sources(&build.sources) {
+            packages.push(SysDep::CudaRuntime);
+        }
+        Ok::<_, String>((scan.libs, packages))
+    };
+
+    let mut scans: Vec<_> = libs
+        .values_mut()
+        .map(|lib| {
+            let scan = scan(&lib.dir, Some(&lib.name), &lib.build);
+            (lib, scan)
+        })
+        .collect();
+    resolver.expand_macros(
+        &includes,
+        scans.iter_mut().map(|(lib, scan)| {
+            let flags = (!scan.macro_sources.is_empty())
+                .then(|| includes.codegen_include(&crate::builder::lib_key(&lib.name)))
+                .into_iter()
+                .collect();
+            (Some(lib.name.as_str()), scan, flags)
+        }),
+    );
+    for (lib, scan) in scans {
+        let (deps, packages) = resolve(&lib.dir, &lib.name, &mut lib.build, scan)?;
+        lib.deps = deps;
         lib.deps
             .extend(modules.libraries(&lib.build.sources, Some(&lib.name))?);
-        lib.build.header_libraries = header_libraries;
         let mut direct: BTreeSet<_> = lib
             .build
             .header_libraries
@@ -545,28 +554,57 @@ fn discover(
             .flatten()
             .cloned()
             .collect();
-        direct.extend(codegen.packages(&system)?);
-        if crate::cuda::contains_sources(&lib.build.sources) {
-            direct.insert(SysDep::CudaRuntime);
-        }
+        direct.extend(packages);
         lib.native_flags = system.native_flags(&direct);
         lib.build.system = direct.into_iter().collect();
-        lib.build.codegen = codegen;
     }
     let lib_order = topo_order(&libs)?;
 
-    let ctx = Context {
-        resolver: &resolver,
-        system: &system,
-        libs: &libs,
-        lib_order: &lib_order,
-        modules: &modules,
-        includes: &includes,
-        check_header,
-        generated: &generated,
-        soap: &configuration.soap,
-    };
-    discover_targets(&ctx, &inventory, bins.iter_mut().chain(&mut tests))?;
+    // Program probes also need the compile flags and generated headers of their libraries.
+    let mut scans: Vec<_> = bins
+        .iter_mut()
+        .chain(&mut tests)
+        .map(|target| {
+            let scan = scan(&target.entry, None, &target.build);
+            (target, scan)
+        })
+        .collect();
+    resolver.expand_macros(
+        &includes,
+        scans.iter_mut().map(|(target, scan)| {
+            let mut flags = Vec::new();
+            if !scan.macro_sources.is_empty() {
+                let libraries = link_order(&scan.libs, &libs, &lib_order);
+                let dependencies = libraries
+                    .iter()
+                    .flat_map(|name| libs[name].build.system.iter().cloned())
+                    .collect();
+                flags = system.compile_flags(&dependencies);
+                flags.push(includes.codegen_include(&crate::builder::target_key(target)));
+                for name in libraries {
+                    flags.extend(includes.library_includes(&libs[&name]));
+                }
+            }
+            (None, scan, flags)
+        }),
+    );
+    for (target, scan) in scans {
+        let build = &mut target.build;
+        let defines_main = scan.defines_main;
+        let (mut deps, packages) = resolve(&target.entry, &target.name, build, scan)?;
+        deps.extend(modules.libraries(&build.sources, None)?);
+        build.libs = link_order(&deps, &libs, &lib_order);
+        let own = build.header_libraries.values().flatten();
+        let inherited = build.libs.iter().flat_map(|name| &libs[name].build.system);
+        let deps = own.chain(inherited);
+        // Only dependencies from includes or libraries can supply a missing main().
+        build.system = if defines_main {
+            deps.cloned().collect()
+        } else {
+            deps.flat_map(|dep| system.with_main(dep)).collect()
+        };
+        build.system.extend(packages);
+    }
 
     includes.save();
 
@@ -691,18 +729,6 @@ fn discover(
     })
 }
 
-struct Context<'a> {
-    resolver: &'a Resolver,
-    system: &'a System,
-    libs: &'a BTreeMap<String, Library>,
-    lib_order: &'a [String],
-    modules: &'a crate::modules::Modules,
-    includes: &'a IncludeProbe<'a>,
-    check_header: Option<HeaderCheck<'a>>,
-    generated: &'a Generated,
-    soap: &'a [SoapBinding],
-}
-
 type Inventory = HashMap<PathBuf, Vec<PathBuf>>;
 
 fn compilation_sources(files: &[PathBuf]) -> Vec<PathBuf> {
@@ -809,86 +835,6 @@ pub fn test_names(root: &Path, opts: &Options) -> Result<Vec<String>, String> {
     .into_iter()
     .map(|target| target.name)
     .collect())
-}
-
-fn discover_targets<'a>(
-    ctx: &Context,
-    inventory: &Inventory,
-    programs: impl Iterator<Item = &'a mut Target>,
-) -> Result<(), String> {
-    let mut scans: Vec<_> = programs
-        .map(|target| {
-            let scan = ctx.resolver.scan(
-                &inventory[&target.entry],
-                None,
-                ctx.modules,
-                ctx.check_header.map(|check| (ctx.system, check)),
-                Some(&target.build.sources),
-                ctx.generated.include_dir(&target.entry),
-            );
-            (target, scan)
-        })
-        .collect();
-    ctx.resolver.expand_macros(
-        ctx.includes,
-        scans.iter_mut().map(|(target, scan)| {
-            let mut flags = Vec::new();
-            if !scan.macro_sources.is_empty() {
-                let libraries = link_order(&scan.libs, ctx.libs, ctx.lib_order);
-                let dependencies = libraries
-                    .iter()
-                    .flat_map(|name| ctx.libs[name].build.system.iter().cloned())
-                    .collect();
-                flags = ctx.system.compile_flags(&dependencies);
-                flags.push(
-                    ctx.includes
-                        .codegen_include(&crate::builder::target_key(target)),
-                );
-                for name in libraries {
-                    flags.extend(ctx.includes.library_includes(&ctx.libs[&name]));
-                }
-            }
-            (None, scan, flags)
-        }),
-    );
-
-    for (target, mut scan) in scans {
-        let build = &mut target.build;
-        let mut dependencies = scan.libs;
-        dependencies.extend(ctx.modules.libraries(&build.sources, None)?);
-        build.libs = link_order(&dependencies, ctx.libs, ctx.lib_order);
-        // A single-file target owns only itself.
-        build.codegen = codegen::Inputs::discover(
-            &target.entry,
-            &inventory[&target.entry],
-            scan.moc,
-            &mut scan.external,
-            ctx.system,
-            ctx.soap,
-        )?;
-
-        build.header_libraries =
-            ctx.resolver
-                .header_libraries(ctx.system, scan.external, &target.name)?;
-        let own = build.header_libraries.values().flatten();
-        let inherited = build
-            .libs
-            .iter()
-            .flat_map(|name| &ctx.libs[name].build.system);
-        let deps = own.chain(inherited);
-        // Only dependencies from includes or libraries can supply a missing main().
-        let mut system: Vec<_> = if scan.defines_main {
-            deps.cloned().collect()
-        } else {
-            deps.flat_map(|dep| ctx.system.with_main(dep)).collect()
-        };
-        system.extend(build.codegen.packages(ctx.system)?);
-        if crate::cuda::contains_sources(&build.sources) {
-            system.push(SysDep::CudaRuntime);
-        }
-        build.system = system;
-    }
-    Ok(())
 }
 
 /// All libraries reachable from `direct`, ordered dependents-first for the linker.
