@@ -1,5 +1,5 @@
 //! Installs build artifacts and shared data into a local prefix.
-use crate::{export, package};
+use crate::package;
 use easypp_build::{
     builder,
     project::{Library, Project},
@@ -296,7 +296,6 @@ fn library_metadata(
         .filter(|name| packages.contains(name))
     {
         let lib = &project.libs[name];
-        export::validate_package(lib)?;
         let artifact = builder::library_path(opts, name);
         let artifact = artifact.file_name().unwrap().to_str().unwrap();
         let artifact = files
@@ -357,7 +356,7 @@ fn install_modules(
             .strip_prefix(&lib.dir)
             .unwrap_or_else(|_| Path::new(source.file_name().unwrap()));
         let dest = include.join(relative);
-        export::check_path(&dest)?;
+        package::check_path(&dest)?;
         if files.insert(dest.clone(), source.clone()).is_some() {
             return Err(format!(
                 "multiple library files would install to {}",
@@ -427,7 +426,7 @@ fn installed_target(
         "INTERFACE",
         lib.deps.iter().map(|dep| format!("{namespace}::{dep}")),
         &lib.system,
-        |p| export::quoted(&p.to_string_lossy()),
+        |p| package::quoted(&p.to_string_lossy()),
     );
     if artifact.is_some() && opts.sanitizers() {
         let _ = writeln!(
@@ -437,7 +436,7 @@ fn installed_target(
         );
     }
     if !modules.is_empty() {
-        let module_dir = export::quoted_body(&include.to_string_lossy());
+        let module_dir = package::quoted_body(&include.to_string_lossy());
         let include_dir = &includes[0];
         let _ = writeln!(
             out,
@@ -454,7 +453,7 @@ fn installed_target(
             let _ = writeln!(
                 out,
                 "    \"${{_easypp_prefix}}/{}\"",
-                export::quoted_body(&module.to_string_lossy())
+                package::quoted_body(&module.to_string_lossy())
             );
         }
         let _ = writeln!(out, ")");

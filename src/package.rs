@@ -163,6 +163,44 @@ fn is_header(path: &Path) -> bool {
         })
 }
 
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.starts_with('-')
+        || !name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'.' | b'+' | b'-'))
+    {
+        return Err(format!("cannot export {name:?} as a CMake name"));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_literal(value: &str) -> Result<(), String> {
+    // Lists and generator expressions can be interpreted after parsing,
+    // even when their original argument was quoted.
+    if value.contains([';', '\\']) || value.contains("$<") || value.chars().any(char::is_control) {
+        return Err(format!(
+            "cannot export {value:?} as a literal CMake argument"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_path(path: &Path) -> Result<(), String> {
+    check_literal(
+        path.to_str()
+            .ok_or_else(|| format!("cannot export non-UTF-8 CMake path {path:?}"))?,
+    )
+}
+
+pub(crate) fn quoted_body(value: &str) -> String {
+    value.replace('"', "\\\"").replace('$', "\\$")
+}
+
+pub(crate) fn quoted(value: &str) -> String {
+    format!("\"{}\"", quoted_body(value))
+}
+
 pub(crate) fn pkg_var(name: &str) -> String {
     name.chars()
         .map(|c| {
@@ -211,15 +249,21 @@ impl<'a> CMakePackages<'a> {
         for dep in deps {
             match dep {
                 SysDep::Pkg(name) if kde::is_native(name) => {
+                    name.split("::").try_for_each(check_name)?;
                     packages.needs_qt_core = true;
                     if name.starts_with("KDSoap::") {
                         packages.native.insert(easypp_deps::soap::KD_CMAKE_PACKAGE);
                     } else if let Some(package) = project.cmake_packages.get(name) {
-                        crate::export::check_name(package)?;
+                        check_name(package)?;
                         packages.native.insert(package);
                     }
                 }
                 SysDep::Pkg(name) => {
+                    if name.starts_with("Qt6::") {
+                        name.split("::").try_for_each(check_name)?;
+                    } else {
+                        check_name(name)?;
+                    }
                     if let Some(component) = qt_component(name) {
                         packages.qt.insert(component);
                     } else {
@@ -232,7 +276,12 @@ impl<'a> CMakePackages<'a> {
                 SysDep::CudaRuntime => {
                     packages.native.insert("CUDAToolkit");
                 }
-                SysDep::Lib { .. } => {}
+                SysDep::Lib { name, dir } => {
+                    check_name(name)?;
+                    if let Some(dir) = dir {
+                        check_path(dir)?;
+                    }
+                }
             }
         }
         Ok(packages)
@@ -258,6 +307,9 @@ pub(crate) fn cmake_dependencies(
     project: &Project,
     packages: &BTreeSet<&str>,
 ) -> Result<(), String> {
+    for &name in packages {
+        check_name(name)?;
+    }
     let _ = writeln!(w, "include(CMakeFindDependencyMacro)");
     let deps = CMakePackages::collect(
         project,

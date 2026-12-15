@@ -1,7 +1,7 @@
 //! `easypp export-cmake`: writes a CMake build for the discovered targets,
 //! with each target defined in its source directory.
 
-use crate::package::{self, pkg_var};
+use crate::package::{self, check_literal, check_name, check_path, pkg_var, quoted, quoted_body};
 use easypp_build::{
     builder, cuda,
     project::{GENERATOR_SCRIPT, Kind, Library, Project, Target, shared_export_symbol},
@@ -12,7 +12,7 @@ use easypp_core::{
     source::Lang,
 };
 use easypp_deps::codegen::Tool;
-use easypp_deps::{codegen, dependency, gettext, glib, grammar, kde, qt, soap, system::SysDep};
+use easypp_deps::{codegen, dependency, gettext, glib, grammar, qt, soap, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -93,39 +93,6 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
     items.into_iter().collect::<Vec<_>>().join(" ")
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('-')
-        && name
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'.' | b'+' | b'-'))
-}
-
-pub(crate) fn check_name(name: &str) -> Result<(), String> {
-    if !valid_name(name) {
-        return Err(format!("cannot export {name:?} as a CMake name"));
-    }
-    Ok(())
-}
-
-fn check_literal(value: &str) -> Result<(), String> {
-    // Lists and generator expressions can be interpreted after parsing,
-    // even when their original argument was quoted.
-    if value.contains([';', '\\']) || value.contains("$<") || value.chars().any(char::is_control) {
-        return Err(format!(
-            "cannot export {value:?} as a literal CMake argument"
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn check_path(path: &Path) -> Result<(), String> {
-    check_literal(
-        path.to_str()
-            .ok_or_else(|| format!("cannot export non-UTF-8 CMake path {path:?}"))?,
-    )
-}
-
 fn validate_inputs(project: &Project) -> Result<(), String> {
     if let Some(generator) = project.generator_export() {
         for path in &generator.plan_inputs {
@@ -202,49 +169,7 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
         check_path(&target.dir)?;
         check_sources(&target.name, &target.sources, &target.codegen)?;
     }
-    for dep in project.system_dependencies() {
-        validate_dependency(dep)?;
-    }
     Ok(())
-}
-
-fn validate_dependency(dep: &SysDep) -> Result<(), String> {
-    match dep {
-        SysDep::Pkg(name) if kde::is_native(name) || name.starts_with("Qt6::") => {
-            for part in name.split("::") {
-                check_name(part)?;
-            }
-        }
-        SysDep::Pkg(name) => check_name(name)?,
-        SysDep::Lib { name, dir } => {
-            check_name(name)?;
-            if let Some(dir) = dir {
-                check_path(dir)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn validate_package(lib: &Library) -> Result<(), String> {
-    check_name(&lib.name)?;
-    for dep in &lib.deps {
-        check_name(dep)?;
-    }
-    for dep in &lib.system {
-        validate_dependency(dep)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn quoted_body(value: &str) -> String {
-    value.replace('"', "\\\"").replace('$', "\\$")
-}
-
-pub(crate) fn quoted(value: &str) -> String {
-    format!("\"{}\"", quoted_body(value))
 }
 
 fn path(p: &Path) -> String {
