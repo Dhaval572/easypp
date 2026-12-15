@@ -22,7 +22,7 @@ use easypp_core::{
     cross,
     layout::{self, BIN_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR},
     options::Options,
-    process, source, toolchain, ui,
+    process, project_config, source, toolchain, ui,
 };
 use easypp_deps::{dependency, qt, system::SysDep};
 #[cfg(target_os = "linux")]
@@ -243,9 +243,7 @@ fn run_action(
     let root = layout::find_root(&invoked_from)?;
     let selected_build = matches!(
         action,
-        Actions::Build { libs: true, .. }
-            | Actions::Build { binaries: true, .. }
-            | Actions::Build { test: true, .. }
+        Actions::Build { libs, binaries, test, .. } if libs || binaries || test
     );
     let full_build = matches!(action, Actions::Build { .. }) && !selected_build;
     if selected_build && opts.board.is_some() {
@@ -263,27 +261,20 @@ fn run_action(
             tests: true,
             name: None,
         },
-        Actions::Run(ref args) => ExecutableSelection {
-            binaries: true,
-            tests: false,
-            name: args.name.clone(),
-        },
-        Actions::Debug(ref args) => {
-            let configuration = easypp_core::project_config::read(&root)?;
-            let test = args.name.as_ref().is_some_and(|name| {
+        Actions::Run(ref args) | Actions::Debug(ref args) => {
+            let test = if debug && let Some(name) = &args.name {
+                let config = project_config::read(&root)?;
                 !source::target_files(&root.join(BIN_DIR), Some(name))
                     .iter()
-                    .filter(|entry| {
-                        !easypp_core::project_config::excluded(
-                            &configuration.exclude,
-                            entry.strip_prefix(&root).unwrap_or(entry),
-                        )
-                    })
                     .any(|entry| {
-                        source::Lang::of(entry).is_some()
-                            || easypp_deps::grammar::Generator::from_path(entry).is_some()
+                        let relative = entry.strip_prefix(&root).unwrap_or(entry);
+                        !project_config::excluded(&config.exclude, relative)
+                            && (source::Lang::of(entry).is_some()
+                                || easypp_deps::grammar::Generator::from_path(entry).is_some())
                     })
-            });
+            } else {
+                false
+            };
             ExecutableSelection {
                 binaries: !test,
                 tests: test,
