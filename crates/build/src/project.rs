@@ -532,7 +532,7 @@ fn discover(
             &system,
             &configuration.soap,
         )?;
-        let header_libraries = header_libraries(&system, scan.external, &name, &libs)?;
+        let header_libraries = resolver.header_libraries(&system, scan.external, &name)?;
         let lib = libs.get_mut(&name).unwrap();
         lib.deps = scan.libs;
         lib.deps
@@ -868,7 +868,8 @@ fn discover_targets<'a>(
         )?;
 
         build.header_libraries =
-            header_libraries(ctx.system, scan.external, &target.name, ctx.libs)?;
+            ctx.resolver
+                .header_libraries(ctx.system, scan.external, &target.name)?;
         let own = build.header_libraries.values().flatten();
         let inherited = build
             .libs
@@ -888,36 +889,6 @@ fn discover_targets<'a>(
         build.system = system;
     }
     Ok(())
-}
-
-fn header_libraries(
-    system: &System,
-    headers: BTreeSet<String>,
-    component: &str,
-    local_libraries: &BTreeMap<String, Library>,
-) -> Result<BTreeMap<String, Option<SysDep>>, String> {
-    let mut libraries = BTreeMap::new();
-    for header in headers {
-        system.check_header_provider(&header)?;
-        let dependency = system.resolve(&header);
-        if let Some(installed) = &dependency
-            && let Some(local) = system
-                .inferred_library_names(&header, installed)
-                .iter()
-                .find_map(|name| local_libraries.get(name))
-        {
-            return Err(format!(
-                "{component} needs <{header}>, but provider {} links an installed library with the same name as '{}'. Use a header from {} or generate it as part of this build.",
-                installed.label(),
-                local.name,
-                local.dir.display()
-            ));
-        }
-        if dependency.is_some() || system.is_system_header(&header) {
-            libraries.insert(header, dependency);
-        }
-    }
-    Ok(libraries)
 }
 
 /// All libraries reachable from `direct`, ordered dependents-first for the linker.

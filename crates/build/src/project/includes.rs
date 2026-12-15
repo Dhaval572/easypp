@@ -7,7 +7,7 @@ use easypp_core::{
     source::{DEFINES_MAIN, MACRO_INCLUDE, MOC_MARKER, include_target, include_tokens},
     ui,
 };
-use easypp_deps::system::System;
+use easypp_deps::system::{SysDep, System};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -15,11 +15,10 @@ use std::path::{Path, PathBuf};
 
 /// Maps `#include` directives to the internal library that provides the header.
 pub(super) struct Resolver {
-    libs_root: PathBuf,
     generated_root: Option<PathBuf>,
     canonical_generated_root: Option<PathBuf>,
-    /// (name, relative dir, canonical dir)
-    libs: Vec<(String, PathBuf, PathBuf)>,
+    /// Library name to its relative and canonical directories.
+    libs: BTreeMap<String, (PathBuf, PathBuf)>,
     thirdparty: Vec<PathBuf>,
     configured_includes: Vec<PathBuf>,
     index: RefCell<IncludeIndex>,
@@ -34,14 +33,13 @@ impl Resolver {
         configured_includes: Vec<PathBuf>,
     ) -> Self {
         Resolver {
-            libs_root: PathBuf::from(LIBS_DIR),
             generated_root: generated_root.map(Path::to_path_buf),
             canonical_generated_root: generated_root.and_then(|path| path.canonicalize().ok()),
             libs: libs
                 .values()
                 .map(|l| {
                     let canonical = fs::canonicalize(&l.dir).unwrap_or_else(|_| l.dir.clone());
-                    (l.name.clone(), l.dir.clone(), canonical)
+                    (l.name.clone(), (l.dir.clone(), canonical))
                 })
                 .collect(),
             thirdparty: thirdparty.to_vec(),
@@ -66,7 +64,7 @@ impl Resolver {
             .map(|p| p.join(include));
         let project_paths = here
             .into_iter()
-            .chain(std::iter::once(self.libs_root.join(include)))
+            .chain(std::iter::once(Path::new(LIBS_DIR).join(include)))
             .chain(generated.map(|dir| dir.join(include)))
             .chain(self.generated_root.as_ref().map(|dir| dir.join(include)));
         for candidate in project_paths {
@@ -133,8 +131,8 @@ impl Resolver {
     fn library_with_file(&self, include: &str) -> Option<&str> {
         self.libs
             .iter()
-            .find(|(_, dir, _)| dir.join(include).is_file())
-            .map(|(name, _, _)| name.as_str())
+            .find(|(_, (dir, _))| dir.join(include).is_file())
+            .map(|(name, _)| name.as_str())
     }
 
     /// A path relative to the project root, for messages.
@@ -155,11 +153,40 @@ impl Resolver {
             .and_then(|path| path.iter().next());
         self.libs
             .iter()
-            .find(|(name, _, dir)| {
+            .find(|(name, (_, dir))| {
                 canonical.starts_with(dir)
                     || generated_library.is_some_and(|part| part == name.as_str())
             })
-            .map(|(name, _, _)| name.as_str())
+            .map(|(name, _)| name.as_str())
+    }
+
+    pub(super) fn header_libraries(
+        &self,
+        system: &System,
+        headers: BTreeSet<String>,
+        component: &str,
+    ) -> Result<BTreeMap<String, Option<SysDep>>, String> {
+        let mut libraries = BTreeMap::new();
+        for header in headers {
+            system.check_header_provider(&header)?;
+            let dependency = system.resolve(&header);
+            if let Some(installed) = &dependency
+                && let Some((name, (dir, _))) = system
+                    .inferred_library_names(&header, installed)
+                    .iter()
+                    .find_map(|name| self.libs.get_key_value(name))
+            {
+                return Err(format!(
+                    "{component} needs <{header}>, but provider {} links an installed library with the same name as '{name}'. Use a header from {} or generate it as part of this build.",
+                    installed.label(),
+                    dir.display()
+                ));
+            }
+            if dependency.is_some() || system.is_system_header(&header) {
+                libraries.insert(header, dependency);
+            }
+        }
+        Ok(libraries)
     }
 
     /// Returns the internal libraries `files` include from, and the includes
