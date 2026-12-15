@@ -44,8 +44,7 @@ pub struct Package {
 /// Everything learned by asking clang and reading pkg-config files. This is
 /// the slow part of start-up (tens of milliseconds), so it is cached per
 /// project and only redone when [`Snapshot::fingerprint`] changes.
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[cfg_attr(test, derive(Default))]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Snapshot {
     /// The compiler's `#include <...>` search list.
     pub include_dirs: Vec<PathBuf>,
@@ -107,47 +106,46 @@ impl Snapshot {
         key.finish()
     }
 
-    pub fn detect() -> Snapshot {
-        let mut include_dirs = compiler_include_dirs(None);
-        if include_dirs.is_empty() {
-            include_dirs = existing(FALLBACK_INCLUDE_DIRS.iter().map(PathBuf::from));
+    fn compiler_paths(
+        include_dirs: Vec<PathBuf>,
+        default_lib_dirs: Vec<PathBuf>,
+        builtin: impl Fn(&Path) -> bool,
+    ) -> Self {
+        let builtin_dirs = include_dirs
+            .iter()
+            .filter(|dir| dir.components().any(|c| c.as_os_str() == "c++") || builtin(dir))
+            .cloned()
+            .collect();
+        Self {
+            include_dirs,
+            builtin_dirs,
+            lib_dirs: default_lib_dirs.clone(),
+            default_lib_dirs,
+            ..Self::default()
         }
+    }
 
-        let resource_dir = capture(
+    pub fn detect() -> Self {
+        let mut includes = compiler_include_dirs(None);
+        if includes.is_empty() {
+            includes = existing(FALLBACK_INCLUDE_DIRS.iter().map(PathBuf::from));
+        }
+        let resource = capture(
             toolchain::host(Lang::C)
                 .command()
                 .arg("-print-resource-dir"),
         )
         .and_then(|out| fs::canonicalize(out.trim()).ok());
-        let builtin_dirs = include_dirs
-            .iter()
-            .filter(|d| {
-                d.components().any(|c| c.as_os_str() == "c++")
-                    || resource_dir.as_ref().is_some_and(|r| d.starts_with(r))
-            })
-            .cloned()
-            .collect();
-
-        let default_lib_dirs =
-            compiler_lib_dirs(toolchain::host(Lang::Cpp), toolchain::link_flags());
-        let mut lib_dirs = default_lib_dirs.clone();
+        let libs = compiler_lib_dirs(toolchain::host(Lang::Cpp), toolchain::link_flags());
+        let mut snapshot = Self::compiler_paths(includes, libs, |dir| {
+            resource.as_ref().is_some_and(|root| dir.starts_with(root))
+        });
         for dir in existing(EXTRA_LIB_DIRS.iter().map(PathBuf::from)) {
-            if !lib_dirs.contains(&dir) {
-                lib_dirs.push(dir);
+            if !snapshot.lib_dirs.contains(&dir) {
+                snapshot.lib_dirs.push(dir);
             }
         }
-
-        let pkg_config = process::in_path("pkg-config");
-        let mut snapshot = Snapshot {
-            include_dirs,
-            builtin_dirs,
-            lib_dirs,
-            default_lib_dirs,
-            pc_dirs: Vec::new(),
-            packages: Vec::new(),
-            cmake_packages: BTreeMap::new(),
-            pkg_config,
-        };
+        snapshot.pkg_config = process::in_path("pkg-config");
         snapshot.load_packages();
         crate::kde::packages(&mut snapshot);
         snapshot
@@ -155,31 +153,13 @@ impl Snapshot {
 
     pub(super) fn detect_cross(target: &cross::Target) -> Self {
         let flags = target.flags();
-        let include_dirs = compiler_include_dirs(Some(&flags));
-        let mut lib_dirs = compiler_lib_dirs(toolchain::cross_driver(Lang::C), &flags);
-        lib_dirs.retain(|dir| dir.starts_with(&target.sysroot));
-        let pc_dirs = target.pkg_config_dirs();
-        let mut snapshot = Self {
-            builtin_dirs: include_dirs
-                .iter()
-                .filter(|dir| {
-                    !dir.starts_with(&target.sysroot)
-                        || dir
-                            .components()
-                            .any(|component| component.as_os_str() == "c++")
-                })
-                .cloned()
-                .collect(),
-            include_dirs,
-            default_lib_dirs: lib_dirs.clone(),
-            lib_dirs,
-            packages: Vec::new(),
-            cmake_packages: BTreeMap::new(),
-            pc_dirs,
-            // Store the resolved target flags in the snapshot. Do not query
-            // the host pkg-config or fall back to unexpanded target .pc files.
-            pkg_config: false,
-        };
+        let includes = compiler_include_dirs(Some(&flags));
+        let mut libs = compiler_lib_dirs(toolchain::cross_driver(Lang::C), &flags);
+        libs.retain(|dir| dir.starts_with(&target.sysroot));
+        let mut snapshot =
+            Self::compiler_paths(includes, libs, |dir| !dir.starts_with(&target.sysroot));
+        snapshot.pc_dirs = target.pkg_config_dirs();
+        // Keep pkg_config false so resolution uses only the flags captured for this sysroot.
         if process::in_path("pkg-config") {
             snapshot.load_target_packages(target);
         }
