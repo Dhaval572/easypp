@@ -6,33 +6,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum Tool {
-    Moc,
-    Uic,
-    Rcc,
-    Qsb,
-    QDBusXml2Cpp,
-    QmlTypeRegistrar,
-    QmlLint,
-    LConvert,
-    LRelease,
-    QtWaylandScanner,
-    WaylandScanner,
-    KConfigCompiler,
-    Flex,
-    Bison,
-    Msgfmt,
-    GlibCompileResources,
-    GdbusCodegen,
-    Protoc,
-    ProtocGenC,
-    GrpcCppPlugin,
-    KdWsdl2Cpp,
-    Wsdl2h,
-    SoapCpp2,
-}
-
 /// Where a tool is installed.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Lookup {
@@ -48,64 +21,50 @@ enum Lookup {
     KdSoap,
 }
 
-impl Tool {
-    pub fn name(self) -> &'static str {
-        self.command().0
-    }
+// Keep each generator's executable, lookup policy and diagnostic together.
+macro_rules! tools {
+    ($($id:ident: $name:literal, $lookup:ident, $hint:literal;)*) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        pub enum Tool { $($id),* }
 
-    fn command(self) -> (&'static str, Lookup) {
-        use Lookup::*;
-        match self {
-            Self::Moc => ("moc", Qt),
-            Self::Uic => ("uic", Qt),
-            Self::Rcc => ("rcc", Qt),
-            Self::Qsb => ("qsb", Qt),
-            Self::QDBusXml2Cpp => ("qdbusxml2cpp", Qt),
-            Self::QmlTypeRegistrar => ("qmltyperegistrar", Qt),
-            Self::QmlLint => ("qmllint", Qt),
-            Self::LConvert => ("lconvert", Qt),
-            Self::LRelease => ("lrelease", Qt),
-            Self::QtWaylandScanner => ("qtwaylandscanner", Qt),
-            Self::WaylandScanner => ("wayland-scanner", Path),
-            Self::KConfigCompiler => ("kconfig_compiler_kf6", Kf6),
-            Self::Flex => ("flex", Path),
-            Self::Bison => ("bison", Path),
-            Self::Msgfmt => ("msgfmt", Path),
-            Self::GlibCompileResources => ("glib-compile-resources", Path),
-            Self::GdbusCodegen => ("gdbus-codegen", Executable),
-            Self::Protoc => ("protoc", Executable),
-            Self::ProtocGenC => ("protoc-gen-c", Executable),
-            Self::GrpcCppPlugin => ("grpc_cpp_plugin", Executable),
-            Self::KdWsdl2Cpp => ("kdwsdl2cpp", KdSoap),
-            Self::Wsdl2h => ("wsdl2h", Executable),
-            Self::SoapCpp2 => ("soapcpp2", Executable),
-        }
-    }
-
-    /// What to install when the tool is missing.
-    fn install(self) -> &'static str {
-        match self {
-            Self::Moc | Self::Uic | Self::Rcc => "install the Qt 6 base development tools",
-            Self::Qsb => "install the Qt 6 Shader Tools package",
-            Self::QDBusXml2Cpp => "install the Qt 6 D-Bus development tools",
-            Self::QmlTypeRegistrar | Self::QmlLint => {
-                "install the Qt 6 declarative development tools"
+        impl Tool {
+            pub fn name(self) -> &'static str {
+                match self { $(Self::$id => $name),* }
             }
-            Self::LConvert | Self::LRelease => "install the Qt 6 Linguist tools",
-            Self::QtWaylandScanner => "install the Qt 6 Wayland development tools",
-            Self::WaylandScanner => "install the Wayland development tools",
-            Self::KConfigCompiler => "install the KF6 Config development tools",
-            Self::Flex => "install flex and make sure it is on PATH",
-            Self::Bison => "install bison and make sure it is on PATH",
-            Self::Msgfmt => "install the gettext tools",
-            Self::GlibCompileResources | Self::GdbusCodegen => "install the GLib development tools",
-            Self::Protoc => "install the Protocol Buffers compiler",
-            Self::ProtocGenC => "install the protobuf-c compiler plugin",
-            Self::GrpcCppPlugin => "install the gRPC C++ compiler plugin",
-            Self::KdWsdl2Cpp => "install the Qt 6 KD SOAP development tools",
-            Self::Wsdl2h | Self::SoapCpp2 => "install the gSOAP development tools",
+            fn lookup(self) -> Lookup {
+                match self { $(Self::$id => Lookup::$lookup),* }
+            }
+            fn install(self) -> &'static str {
+                match self { $(Self::$id => concat!("install ", $hint)),* }
+            }
         }
-    }
+    };
+}
+
+tools! {
+    Moc: "moc", Qt, "the Qt 6 base development tools";
+    Uic: "uic", Qt, "the Qt 6 base development tools";
+    Rcc: "rcc", Qt, "the Qt 6 base development tools";
+    Qsb: "qsb", Qt, "the Qt 6 Shader Tools package";
+    QDBusXml2Cpp: "qdbusxml2cpp", Qt, "the Qt 6 D-Bus development tools";
+    QmlTypeRegistrar: "qmltyperegistrar", Qt, "the Qt 6 declarative development tools";
+    QmlLint: "qmllint", Qt, "the Qt 6 declarative development tools";
+    LConvert: "lconvert", Qt, "the Qt 6 Linguist tools";
+    LRelease: "lrelease", Qt, "the Qt 6 Linguist tools";
+    QtWaylandScanner: "qtwaylandscanner", Qt, "the Qt 6 Wayland development tools";
+    WaylandScanner: "wayland-scanner", Path, "the Wayland development tools";
+    KConfigCompiler: "kconfig_compiler_kf6", Kf6, "the KF6 Config development tools";
+    Flex: "flex", Path, "flex and make sure it is on PATH";
+    Bison: "bison", Path, "bison and make sure it is on PATH";
+    Msgfmt: "msgfmt", Path, "the gettext tools";
+    GlibCompileResources: "glib-compile-resources", Path, "the GLib development tools";
+    GdbusCodegen: "gdbus-codegen", Executable, "the GLib development tools";
+    Protoc: "protoc", Executable, "the Protocol Buffers compiler";
+    ProtocGenC: "protoc-gen-c", Executable, "the protobuf-c compiler plugin";
+    GrpcCppPlugin: "grpc_cpp_plugin", Executable, "the gRPC C++ compiler plugin";
+    KdWsdl2Cpp: "kdwsdl2cpp", KdSoap, "the Qt 6 KD SOAP development tools";
+    Wsdl2h: "wsdl2h", Executable, "the gSOAP development tools";
+    SoapCpp2: "soapcpp2", Executable, "the gSOAP development tools";
 }
 
 /// A tool some input needs, and the feature to name when it is missing.
@@ -144,7 +103,7 @@ impl Tools {
                 continue;
             }
             let tool = need.tool;
-            if tool.command().1 == Lookup::Qt && !uses_qt {
+            if tool.lookup() == Lookup::Qt && !uses_qt {
                 return Err(format!(
                     "'{owner}' needs Qt code generation, but no Qt installation \
                      was found through its #includes and pkg-config"
@@ -182,7 +141,7 @@ impl Tools {
     }
 
     pub fn uses_qt(&self) -> bool {
-        self.found.keys().any(|tool| tool.command().1 == Lookup::Qt)
+        self.found.keys().any(|tool| tool.lookup() == Lookup::Qt)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (Tool, &Path)> {
@@ -193,8 +152,8 @@ impl Tools {
 }
 
 fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
-    let (name, lookup) = tool.command();
-    match lookup {
+    let name = tool.name();
+    match tool.lookup() {
         Lookup::KdSoap => ["kdwsdl2cpp-qt6", name]
             .into_iter()
             .find_map(process::executable_in_path),
