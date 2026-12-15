@@ -21,3 +21,11 @@ pub fn directory_exists(path: &Path) -> io::Result<bool> {
         Err(error) => Err(error),
     }
 }
+
+pub fn ensure_directory(path: &Path) -> io::Result<()> {
+    check_directory(path, true)
+}
+
+pub fn publish(path: &Path, content: &str, replace: bool) -> io::Result<()> {
+    publish_bytes(path, content.as_bytes(), replace)
+}

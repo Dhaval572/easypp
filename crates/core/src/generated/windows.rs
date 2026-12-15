@@ -1,3 +1,4 @@
+use super::{ensure_directory, publish};
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Write};
 use std::os::windows::fs::MetadataExt;
@@ -46,10 +47,6 @@ pub fn check_directory(path: &Path, create: bool) -> io::Result<()> {
     Ok(())
 }
 
-pub fn ensure_directory(path: &Path) -> io::Result<()> {
-    check_directory(path, true)
-}
-
 pub fn create_directory(path: &Path) -> io::Result<()> {
     ensure_directory(parent(path))?;
     fs::create_dir(path)
@@ -74,10 +71,6 @@ fn parent(path: &Path) -> &Path {
     path.parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
-}
-
-pub fn publish(path: &Path, content: &str, replace: bool) -> io::Result<()> {
-    publish_bytes(path, content.as_bytes(), replace)
 }
 
 pub fn publish_bytes(path: &Path, content: &[u8], replace: bool) -> io::Result<()> {

@@ -57,10 +57,6 @@ fn descend(
     Ok(directory)
 }
 
-pub fn publish(path: &Path, content: &str, replace: bool) -> io::Result<()> {
-    publish_bytes(path, content.as_bytes(), replace)
-}
-
 pub fn publish_bytes(path: &Path, content: &[u8], replace: bool) -> io::Result<()> {
     let directory = open_directory(path.parent().unwrap_or(Path::new(".")), false)?;
     publish_at(&directory, path, content, replace)
@@ -130,10 +126,6 @@ fn publish_at(directory: &OwnedFd, path: &Path, content: &[u8], replace: bool) -
         let _ = unlinkat(directory, temporary, AtFlags::empty());
     }
     result
-}
-
-pub fn ensure_directory(path: &Path) -> io::Result<()> {
-    check_directory(path, true)
 }
 
 pub fn check_directory(path: &Path, create: bool) -> io::Result<()> {
