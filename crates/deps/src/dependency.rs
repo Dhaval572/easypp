@@ -102,13 +102,17 @@ pub fn metadata_files() -> Vec<PathBuf> {
     files
 }
 
-fn pc_files(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+pub(crate) fn pc_paths(dir: impl AsRef<Path>) -> impl Iterator<Item = PathBuf> {
     fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|file| file.extension().is_some_and(|ext| ext == "pc") && file.is_file())
+        .filter(|file| file.extension().is_some_and(|ext| ext == "pc"))
+}
+
+pub(crate) fn pc_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    pc_paths(dir).filter(|path| path.is_file())
 }
 
 pub fn provider(package: &str) -> Option<&'static str> {

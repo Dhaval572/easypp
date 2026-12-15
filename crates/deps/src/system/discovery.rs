@@ -1,6 +1,7 @@
 //! Compiler search paths, pkg-config metadata, and the discovery cache snapshot.
 
 use super::{Flags, declared_library_names};
+use crate::dependency::pc_paths;
 use easypp_core::{cross, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -96,15 +97,7 @@ impl Snapshot {
         self.fingerprint().hash(&mut key);
         // A new checkout must see edits to installed metadata made in place,
         // even when the containing directory's timestamp is unchanged.
-        let files: BTreeSet<_> = self
-            .pc_dirs
-            .iter()
-            .filter_map(|directory| fs::read_dir(directory).ok())
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "pc"))
-            .collect();
+        let files: BTreeSet<_> = self.pc_dirs.iter().flat_map(pc_paths).collect();
         for path in files {
             path.hash(&mut key);
             process::file_stamp(Some(&path)).hash(&mut key);
@@ -191,16 +184,8 @@ impl Snapshot {
     }
 
     fn load_target_packages(&mut self, target: &cross::Target) {
-        let files = self
-            .pc_dirs
-            .iter()
-            .filter_map(|dir| fs::read_dir(dir).ok())
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "pc"));
         let mut packages = BTreeMap::new();
-        for path in files {
+        for path in self.pc_dirs.iter().flat_map(pc_paths) {
             if let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) {
                 packages.entry(name.to_owned()).or_insert(path);
             }
@@ -305,13 +290,7 @@ impl Snapshot {
         self.pc_dirs = dirs.clone();
         let mut seen = HashSet::new();
         for dir in dirs {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut files: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|e| e == "pc"))
-                .collect();
+            let mut files: Vec<_> = pc_paths(dir).collect();
             files.sort();
             for file in files {
                 let Some((mut package, version)) = parse_pc(&file) else {

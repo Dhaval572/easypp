@@ -26,19 +26,6 @@ pub(crate) fn package_dir(root: &Path, opts: &Options) -> PathBuf {
     root.join(BUILD_DIR).join("conan").join(opts.profile())
 }
 
-fn package_metadata(directory: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<_> = fs::read_dir(directory)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "pc") && path.is_file())
-        .collect();
-    files.sort();
-    files
-}
-
 pub(crate) const MANIFEST: &str = "conanfile.txt";
 const LOCKFILE: &str = "conan.lock";
 const INSTALL_CONTEXT: &str = ".easypp-install-context.json";
@@ -53,10 +40,10 @@ fn install_context(directory: &Path) -> Vec<u8> {
         let bytes = path.and_then(|path| fs::read(path).ok());
         serde_json::json!([name.as_encoded_bytes(), bytes])
     };
-    let files: Vec<_> = package_metadata(directory)
-        .into_iter()
+    let mut files: Vec<_> = crate::dependency::pc_files(directory)
         .map(|path| path.file_name().unwrap().as_encoded_bytes().to_vec())
         .collect();
+    files.sort();
     serde_json::json!({
         "home": home.as_ref().map(|path| path.as_os_str().as_encoded_bytes().to_vec()),
         "cc": toolchain::host(Lang::C).identity(),
