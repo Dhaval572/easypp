@@ -95,6 +95,53 @@ fn named_modules_link_and_rebuild_importers() {
 }
 
 #[test]
+fn lint_prepares_headers_and_module_providers_without_compiling_importers() {
+    let p = Project::temporary("lint-modules");
+    p.write(
+        "src/libs/math/math.cppm",
+        "export module math;\nexport import <array>;\n",
+    )
+    .write(
+        "src/bin/demo/value.hpp",
+        "inline constexpr int value = 0;\n",
+    )
+    .write(
+        "src/bin/demo/main.cpp",
+        "import math;\nimport <array>;\nimport \"value.hpp\";\nint main() { return value; }\n",
+    );
+    // Only exercise editor preparation, independent of the installed clang-tidy.
+    std::os::unix::fs::symlink("/bin/true", p.dir.join("clang-tidy")).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let lint = Command::new(easypp())
+        .args(["lint", "--release", "-j4"])
+        .env("PATH", path)
+        .current_dir(&p.dir)
+        .output()
+        .unwrap();
+    let log = text(&lint);
+    assert!(lint.status.success(), "{log}");
+    assert_eq!(
+        log.matches("Precompiling header unit array").count(),
+        1,
+        "{log}"
+    );
+    assert!(log.contains("Precompiling header unit value.hpp"), "{log}");
+    assert!(log.contains("Compiling src/libs/math/math.cppm"), "{log}");
+    assert!(!log.contains("Compiling src/bin/demo/main.cpp"), "{log}");
+    let build = p.ok(&["build", "--release"]);
+    assert!(!build.contains("Precompiling"), "{build}");
+    assert!(
+        !build.contains("Compiling src/libs/math/math.cppm"),
+        "{build}"
+    );
+    assert!(build.contains("Compiling src/bin/demo/main.cpp"), "{build}");
+}
+
+#[test]
 fn header_units_rebuild_and_share_with_named_modules() {
     let p = Project::new("header-units");
     p.remove("src");

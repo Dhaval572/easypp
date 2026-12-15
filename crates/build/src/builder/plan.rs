@@ -1,8 +1,8 @@
 //! Build inputs, code generation, and the editor compilation database.
 
 use super::compile::{
-    CompileClass, base_includes, compile_class_flags, compile_command, compile_header_units,
-    compile_units, source_flags,
+    CompileClass, CompileMode, base_includes, compile_class_flags, compile_command, compile_units,
+    source_flags,
 };
 use super::jobs::{Job, auxiliary_outputs, outputs_up_to_date, run_jobs};
 use super::{mtime, object_path, path_str};
@@ -234,19 +234,11 @@ impl<'a> BuildPlan<'a> {
         let units = plans
             .iter()
             .flat_map(|c| c.sources().map(move |src| (src, c.cflags.as_slice())));
-        compile_header_units(
-            project,
-            opts,
-            units
-                .clone()
-                .filter(|(src, _)| !project.modules.provides(src)),
-        )?;
         compile_units(
             project,
             opts,
-            units
-                .filter(|(src, _)| project.modules.provides(src))
-                .chain(project.modules.standard_sources()),
+            CompileMode::Editor,
+            units.chain(project.modules.standard_sources()),
         )
     }
 

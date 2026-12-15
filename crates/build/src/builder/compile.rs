@@ -7,7 +7,7 @@ use easypp_core::{
     depfile, generated, layout::LIBS_DIR, options::Options, parallel, source::Lang, toolchain,
 };
 use easypp_deps::grammar;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -103,30 +103,6 @@ fn header_job(
     })
 }
 
-pub(super) fn compile_header_units<'a>(
-    project: &Project,
-    opts: &Options,
-    units: impl Iterator<Item = (&'a Path, &'a [String])>,
-) -> Result<(), String> {
-    let mut seen = HashSet::new();
-    let mut jobs = Vec::new();
-    let mut compiler = None;
-    for (src, flags) in units {
-        for header in project.modules.headers(src) {
-            if compiler.is_none() {
-                compiler = Some(module_compiler_stamp(opts)?);
-            }
-            let (output, cmd) = header_unit(project, opts, src, flags, header);
-            if seen.insert(output.clone())
-                && let Some(job) = header_job(header, src, output, cmd, compiler.as_ref().unwrap())
-            {
-                jobs.push(job);
-            }
-        }
-    }
-    run_jobs(jobs, opts, Some(project))
-}
-
 fn source_job(
     project: &Project,
     opts: &Options,
@@ -172,12 +148,21 @@ fn source_job(
     })
 }
 
+pub(super) enum CompileMode {
+    Build,
+    Editor,
+}
+
 pub(super) fn compile_units<'a>(
     project: &Project,
     opts: &Options,
+    mode: CompileMode,
     units: impl Iterator<Item = (&'a Path, &'a [String])>,
 ) -> Result<(), String> {
     if project.modules.is_empty() {
+        if matches!(mode, CompileMode::Editor) {
+            return Ok(());
+        }
         let mut freshness = super::Freshness::default();
         let jobs = units
             .filter_map(|(src, flags)| {
@@ -187,7 +172,9 @@ pub(super) fn compile_units<'a>(
         return run_jobs(jobs, opts, Some(project));
     }
     let compiler = module_compiler_stamp(opts)?;
-    let units: Vec<_> = units.collect();
+    // Editor tools need every imported header, but only module providers need objects.
+    let (units, headers_only): (Vec<_>, Vec<_>) = units
+        .partition(|(src, _)| matches!(mode, CompileMode::Build) || project.modules.provides(src));
     let unit_ids: HashMap<_, _> = units
         .iter()
         .enumerate()
@@ -213,7 +200,7 @@ pub(super) fn compile_units<'a>(
         })
         .collect();
     let mut header_ids = HashMap::new();
-    for (index, &(src, flags)) in units.iter().enumerate() {
+    for (index, &(src, flags)) in units.iter().chain(&headers_only).enumerate() {
         for header in project.modules.headers(src) {
             let (output, cmd) = header_unit(project, opts, src, flags, header);
             let id = header_ids.entry(output.clone()).or_insert_with(|| {
@@ -223,7 +210,8 @@ pub(super) fn compile_units<'a>(
                     id
                 })
             });
-            if let Some(id) = *id
+            if index < units.len()
+                && let Some(id) = *id
                 && !tasks[index].1.contains(&id)
             {
                 tasks[index].1.push(id);
