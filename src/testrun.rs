@@ -131,35 +131,20 @@ impl Suite {
         let mut interrupted = 0;
         let mut details = String::new();
         for result in &self.results {
-            let outcome = match &result.outcome {
-                Outcome::Error(_) => {
-                    failed += 1;
-                    "Execution error".to_owned()
-                }
-                Outcome::Passed => {
-                    passed += 1;
-                    "Passed".to_owned()
-                }
-                Outcome::Failed(status) => {
-                    failed += 1;
-                    format!("Failed ({})", describe(*status))
-                }
-                Outcome::TimedOut => {
-                    timed_out += 1;
-                    "Timed out".to_owned()
-                }
-                Outcome::Interrupted => {
-                    interrupted += 1;
-                    "Interrupted".to_owned()
-                }
+            let (count, label) = match &result.outcome {
+                Outcome::Passed => (&mut passed, "Passed"),
+                Outcome::Failed(_) => (&mut failed, "Failed"),
+                Outcome::Error(_) => (&mut failed, "Execution error"),
+                Outcome::TimedOut => (&mut timed_out, "Timed out"),
+                Outcome::Interrupted => (&mut interrupted, "Interrupted"),
             };
+            *count += 1;
             let name = markdown_text(&result.name);
-            writeln!(
-                details,
-                "### {name}\n\n{outcome} ({:.2} s)\n",
-                result.took.as_secs_f64()
-            )
-            .unwrap();
+            write!(details, "### {name}\n\n{label}").unwrap();
+            if let Outcome::Failed(status) = result.outcome {
+                write!(details, " ({})", describe(status)).unwrap();
+            }
+            writeln!(details, " ({:.2} s)\n", result.took.as_secs_f64()).unwrap();
             if let Outcome::Error(message) = &result.outcome {
                 write_code_block(&mut details, message);
             }
