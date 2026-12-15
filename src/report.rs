@@ -194,30 +194,20 @@ fn snapshot(
             "compile_flags": build.cflags,
             "link_flags": build.link_flags,
         });
-        let flags: BTreeMap<_, _> = build
-            .sources
-            .iter()
-            .filter_map(|path| {
-                let options: Vec<_> = project.compile_options(path).collect();
-                (!options.is_empty()).then(|| (path.to_string_lossy(), options))
-            })
-            .collect();
-        if !flags.is_empty() {
-            entry["source_compile_flags"] = json!(flags);
+        for source in &build.sources {
+            let options: Vec<_> = project.compile_options(source).collect();
+            if !options.is_empty() {
+                entry["source_compile_flags"][source.to_string_lossy().as_ref()] = json!(options);
+            }
         }
         entry
     };
-    let libraries: Vec<_> = project
-        .libs
-        .values()
-        .map(|lib| entry(&lib.name, &lib.build))
-        .collect();
-    let executables = |target_kind| {
+    let executables = |kind| {
         targets
             .iter()
-            .filter(|target| target.kind == target_kind)
+            .filter(|target| target.kind == kind)
             .map(|target| entry(&target.name, &target.build))
-            .collect::<Vec<_>>()
+            .collect()
     };
     let dependencies: BTreeSet<_> = project
         .libs
@@ -255,9 +245,16 @@ fn snapshot(
         })),
         "toolchain_environment": environment,
         "loaded_modules": modules.split(':').filter(|module| !module.is_empty()).collect::<Vec<_>>(),
-        "dependencies": dependencies.into_iter().map(|dep| dependency(dep, opts)).collect::<Vec<_>>(),
-        "libraries": libraries,
     });
+    report["libraries"] = project
+        .libs
+        .values()
+        .map(|lib| entry(&lib.name, &lib.build))
+        .collect();
+    report["dependencies"] = dependencies
+        .into_iter()
+        .map(|dep| dependency(dep, opts))
+        .collect();
     if !project.gettext.is_empty() {
         report["gettext"] = json!({
             "msgfmt": process::program_identity("msgfmt"),
@@ -268,10 +265,10 @@ fn snapshot(
         kind,
         TargetKind::Programs | TargetKind::TestBuild { binaries: true }
     ) {
-        report["programs"] = json!(executables(Kind::Bin));
+        report["programs"] = executables(Kind::Bin);
     }
     if !matches!(kind, TargetKind::Programs) {
-        report["tests"] = json!(executables(Kind::Test));
+        report["tests"] = executables(Kind::Test);
         report["test_files"] = json!(test_files(&project.root)?);
     }
     if let TargetKind::Tests { args, timeout } = kind {
