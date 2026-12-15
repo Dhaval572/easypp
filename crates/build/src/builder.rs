@@ -887,24 +887,7 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
 }
 
 pub fn up_to_date(output: &Path, cmd: &[impl AsRef<OsStr>], inputs: &[PathBuf]) -> bool {
-    check_freshness(output, inputs, || command_stamp(cmd), mtime)
-}
-
-fn check_freshness(
-    output: &Path,
-    inputs: &[PathBuf],
-    command: impl FnOnce() -> String,
-    mut modified: impl FnMut(&Path) -> Option<SystemTime>,
-) -> bool {
-    let Some(built) = mtime(output) else {
-        return false;
-    };
-    if fs::read_to_string(stamp_path(output)).ok().as_deref() != Some(command().as_str()) {
-        return false;
-    }
-    inputs
-        .iter()
-        .all(|i| modified(i).is_some_and(|m| m <= built))
+    check_freshness(output, cmd, inputs, None)
 }
 
 /// Reuse input observations while planning ordinary compilation. Code
@@ -915,32 +898,47 @@ struct Freshness {
     inputs: HashMap<PathBuf, Option<SystemTime>>,
 }
 
+fn check_freshness(
+    output: &Path,
+    cmd: &[impl AsRef<OsStr>],
+    inputs: &[PathBuf],
+    mut cache: Option<&mut Freshness>,
+) -> bool {
+    let Some(built) = mtime(output) else {
+        return false;
+    };
+    let Ok(recorded) = fs::read_to_string(stamp_path(output)) else {
+        return false;
+    };
+    let stamp = match &mut cache {
+        None => command_stamp(cmd),
+        Some(cache) => {
+            let program = cmd[0].as_ref();
+            let identity = cache
+                .programs
+                .entry(program.to_owned())
+                .or_insert_with(|| process::program_identity(program));
+            stamp_with_program(cmd, identity)
+        }
+    };
+    recorded == stamp
+        && inputs.iter().all(|path| {
+            let modified = match &mut cache {
+                None => mtime(path),
+                Some(cache) => cache.modified(path),
+            };
+            modified.is_some_and(|time| time <= built)
+        })
+}
+
 impl Freshness {
-    fn up_to_date(&mut self, output: &Path, cmd: &[String], inputs: &[PathBuf]) -> bool {
-        let Self {
-            programs,
-            inputs: observed,
-        } = self;
-        check_freshness(
-            output,
-            inputs,
-            || {
-                let program = OsStr::new(&cmd[0]);
-                let identity = programs
-                    .entry(program.to_owned())
-                    .or_insert_with(|| process::program_identity(program));
-                stamp_with_program(cmd, identity)
-            },
-            |path| {
-                if let Some(time) = observed.get(path) {
-                    *time
-                } else {
-                    let time = mtime(path);
-                    observed.insert(path.to_path_buf(), time);
-                    time
-                }
-            },
-        )
+    fn modified(&mut self, path: &Path) -> Option<SystemTime> {
+        if let Some(time) = self.inputs.get(path) {
+            return *time;
+        }
+        let time = mtime(path);
+        self.inputs.insert(path.to_path_buf(), time);
+        time
     }
 }
 
