@@ -81,36 +81,25 @@ impl Signature {
             return Ok(None);
         }
         let mut file = File::from(openat(dir, name, READ_FILE, Mode::empty())?);
-        let opened = fstat(&file)?;
-        let same = |other: Stat| {
+        let fingerprint = |s: Stat| {
             (
-                other.st_dev,
-                other.st_ino,
-                other.st_size,
-                other.st_mtime,
-                other.st_mtime_nsec,
-                other.st_ctime,
-                other.st_ctime_nsec,
-                other.st_mode,
-                other.st_uid,
-            ) == (
-                stat.st_dev,
-                stat.st_ino,
-                stat.st_size,
-                stat.st_mtime,
-                stat.st_mtime_nsec,
-                stat.st_ctime,
-                stat.st_ctime_nsec,
-                stat.st_mode,
-                stat.st_uid,
+                Identity::from(s),
+                s.st_size,
+                s.st_mtime,
+                s.st_mtime_nsec,
+                s.st_ctime,
+                s.st_ctime_nsec,
+                s.st_mode,
+                s.st_uid,
             )
         };
-        if !same(opened) {
+        let expected = fingerprint(stat);
+        if fingerprint(fstat(&file)?) != expected {
             return Ok(None);
         }
         let mut digest = Sha256::new();
         io::copy(&mut file.by_ref().take(stat.st_size as u64), &mut digest)?;
-        Ok(same(fstat(&file)?).then(|| Self {
+        Ok((fingerprint(fstat(&file)?) == expected).then(|| Self {
             digest: digest.finalize().into(),
             mode: stat.st_mode,
             owner: stat.st_uid,
