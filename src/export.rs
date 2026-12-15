@@ -900,31 +900,31 @@ fn sanitizers(has_programs: bool, host_sanitizers: &str) -> String {
     out
 }
 
-fn kconfig_sources(
-    w: &mut String,
-    project: &Project,
-    dir: &Path,
-    files: &codegen::Inputs,
-    name: &str,
-    sources: &mut Vec<String>,
-) {
-    if files.kconfig.is_empty() {
-        return;
-    }
-    let var = format!("EASYPP_KCONFIG_{}", pkg_var(name));
-    let _ = writeln!(w, "find_package(KF6Config REQUIRED)");
-    let _ = writeln!(
-        w,
-        "kconfig_add_kcfg_files({var} {})",
-        list(files.kconfig.iter().map(|p| source_path(project, dir, p)))
-    );
-    sources.push(format!("${{{var}}}"));
-}
-
 struct Sources {
     files: Vec<String>,
     modules: Vec<String>,
     include_dirs: Vec<String>,
+}
+
+impl Sources {
+    // Generated headers are public in the build tree. Installed consumers get
+    // their own include paths from the package metadata.
+    fn attach(self, w: &mut String, target: &str, scope: &str) {
+        let _ = writeln!(w, "easypp_enable_sanitizers({target})");
+        for dir in self.include_dirs {
+            let _ = writeln!(
+                w,
+                "target_include_directories({target} {scope} \"$<BUILD_INTERFACE:{dir}>\")"
+            );
+        }
+        if !self.modules.is_empty() {
+            let _ = writeln!(
+                w,
+                "target_sources({target} {scope} FILE_SET CXX_MODULES FILES {})",
+                list(self.modules)
+            );
+        }
+    }
 }
 
 fn component_sources(
@@ -955,7 +955,15 @@ fn component_sources(
         bison_prefix,
     );
     include_dirs.extend(binding_sources(w, project, inputs, target, &mut files));
-    kconfig_sources(w, project, dir, inputs, target, &mut files);
+    if !inputs.kconfig.is_empty() {
+        let var = format!("EASYPP_KCONFIG_{}", pkg_var(target));
+        let configs = list(inputs.kconfig.iter().map(|p| source_path(project, dir, p)));
+        let _ = writeln!(
+            w,
+            "find_package(KF6Config REQUIRED)\nkconfig_add_kcfg_files({var} {configs})"
+        );
+        files.push(format!("${{{var}}}"));
+    }
     // List Q_OBJECT headers and .ui forms for AUTOMOC and AUTOUIC.
     files.extend(
         inputs
@@ -994,6 +1002,7 @@ fn find_generators(w: &mut String, tools: &codegen::Tools) {
             | Tool::Protoc
             | Tool::ProtocGenC
             | Tool::GrpcCppPlugin
+            | Tool::GlibCompileResources
             | Tool::GdbusCodegen
             | Tool::Flex
             | Tool::Bison => tool.name(),
@@ -1421,16 +1430,6 @@ fn generator_dependencies(
     );
 }
 
-fn export_modules(w: &mut String, target: &str, visibility: &str, modules: Vec<String>) {
-    if !modules.is_empty() {
-        let _ = writeln!(
-            w,
-            "target_sources({target} {visibility} FILE_SET CXX_MODULES FILES {})",
-            list(modules)
-        );
-    }
-}
-
 fn named_qml_module(
     w: &mut String,
     project: &Project,
@@ -1503,11 +1502,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
     let named_qml = lib.codegen.qt.qml_module().is_some();
     let dir = &lib.dir;
     let generator = generator_commands(w, project, dir, target, &names.generator_prefix);
-    let Sources {
-        files: mut sources,
-        modules,
-        include_dirs,
-    } = component_sources(
+    let mut sources = component_sources(
         w,
         project,
         dir,
@@ -1522,11 +1517,11 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
             project,
             std::iter::once(&lib.codegen),
             target,
-            &mut sources,
+            &mut sources.files,
         );
     }
     if named_qml {
-        sources.extend(
+        sources.files.extend(
             lib.codegen
                 .qt
                 .qrc
@@ -1544,22 +1539,22 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
     } else {
         PathBuf::from(LIBS_DIR)
     };
-    let include_dir = format!("\"$<BUILD_INTERFACE:{}>\"", project_path_body(&include_dir));
+    let mut include_dir = format!("\"$<BUILD_INTERFACE:{}>\"", project_path_body(&include_dir));
 
-    let compiled = named_qml || !sources.is_empty() || !modules.is_empty();
+    let compiled = named_qml || !sources.files.is_empty() || !sources.modules.is_empty();
     let scope = if compiled { "PUBLIC" } else { "INTERFACE" };
     let system = if lib.third_party { "SYSTEM " } else { "" };
     if !compiled {
         let _ = writeln!(w, "add_library({target} INTERFACE)");
-        let _ = writeln!(
-            w,
-            "target_include_directories({target} {system}{scope} {include_dir})"
-        );
     } else {
         let kind = if shared { "SHARED" } else { "STATIC" };
-        let _ = writeln!(w, "add_library({target} {kind} {})", list(sources));
+        let _ = writeln!(
+            w,
+            "add_library({target} {kind} {})",
+            sources.files.join(" ")
+        );
         source_compile_options(w, project, dir, &lib.sources);
-        let _ = writeln!(w, "easypp_enable_sanitizers({target})");
+        sources.attach(w, target, scope);
         if shared && cfg!(target_os = "linux") {
             let _ = writeln!(
                 w,
@@ -1573,13 +1568,6 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
                 "target_link_options({target} INTERFACE \"$<$<PLATFORM_ID:Linux>:LINKER:--no-as-needed>\")"
             );
         }
-        for dir in include_dirs {
-            let _ = writeln!(
-                w,
-                "target_include_directories({target} PUBLIC \"$<BUILD_INTERFACE:{dir}>\")"
-            );
-        }
-        export_modules(w, target, "PUBLIC", modules);
         if target != &lib.name {
             if shared {
                 let symbol = shared_export_symbol(&lib.name);
@@ -1594,10 +1582,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
                 lib.name
             );
         }
-        let _ = writeln!(
-            w,
-            "target_include_directories({target} {system}{scope} {include_dir} \"$<BUILD_INTERFACE:${{CMAKE_CURRENT_BINARY_DIR}}>\")"
-        );
+        include_dir.push_str(" \"$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>\"");
         let warnings = if lib.third_party {
             "-w"
         } else {
@@ -1619,6 +1604,10 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
             let _ = writeln!(w, "qt6_extract_metatypes({target})");
         }
     }
+    let _ = writeln!(
+        w,
+        "target_include_directories({target} {system}{scope} {include_dir})"
+    );
     link_dependencies(w, target, scope, names, &lib.deps, &lib.system);
     generator_dependencies(w, target, dir, scope, generator);
     compiled
@@ -1628,11 +1617,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
     let name = &target.name;
     let dir = &target.dir;
     let generator = generator_commands(w, project, &target.entry, name, &names.generator_prefix);
-    let Sources {
-        files: mut sources,
-        modules,
-        include_dirs,
-    } = component_sources(
+    let mut sources = component_sources(
         w,
         project,
         dir,
@@ -1652,10 +1637,12 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         project,
         std::iter::once(&target.codegen).chain(resources.clone().filter(|_| !names.shared)),
         name,
-        &mut sources,
+        &mut sources.files,
     );
     for inputs in std::iter::once(&target.codegen).chain(resources) {
-        sources.extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
+        sources
+            .files
+            .extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
     }
     let manifests = components().flat_map(|inputs| &inputs.gresource);
     for (i, manifest) in manifests.enumerate() {
@@ -1664,14 +1651,9 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         let depfile = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.d");
         let input = build_source_body(project, manifest);
         let directory = build_source_body(project, manifest.parent().unwrap());
-        let tool = glib::TOOL;
         let args = cmake_arguments(glib::arguments(
             &name, &directory, &output, &depfile, &input,
         ));
-        let _ = writeln!(
-            w,
-            "find_program(EASYPP_GLIB_COMPILE_RESOURCES {tool} REQUIRED)"
-        );
         let _ = writeln!(
             w,
             "add_custom_command(OUTPUT \"{output}\" COMMAND \"${{EASYPP_GLIB_COMPILE_RESOURCES}}\" {args} DEPENDS \"{input}\" DEPFILE \"{depfile}\" VERBATIM)"
@@ -1680,14 +1662,11 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
             w,
             "set_source_files_properties(\"{output}\" PROPERTIES COMPILE_OPTIONS -Wno-overlength-strings)"
         );
-        sources.push(format!("\"{output}\""));
+        sources.files.push(format!("\"{output}\""));
     }
-    let _ = writeln!(w, "add_executable({name} {})", list(sources));
+    let _ = writeln!(w, "add_executable({name} {})", sources.files.join(" "));
     source_compile_options(w, project, dir, &target.sources);
-    let _ = writeln!(w, "easypp_enable_sanitizers({name})");
-    for dir in include_dirs {
-        let _ = writeln!(w, "target_include_directories({name} PRIVATE \"{dir}\")");
-    }
+    sources.attach(w, name, "PRIVATE");
     if project.target_has_cuda_sources(target) {
         let _ = writeln!(
             w,
@@ -1710,7 +1689,6 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         }
         let _ = writeln!(w, ")");
     }
-    export_modules(w, name, "PRIVATE", modules);
     let _ = writeln!(
         w,
         "target_include_directories({name} PRIVATE {} ${{CMAKE_CURRENT_BINARY_DIR}})",
