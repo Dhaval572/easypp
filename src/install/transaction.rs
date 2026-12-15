@@ -1,5 +1,6 @@
 //! Preflight and recoverable publication of one installation prefix.
 use super::LAUNCHER;
+use easypp_core::generated::open_subdirectory;
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, RenameFlags, Stat, chownat, fchown, fstat, mkdirat, open,
     openat, readlinkat, renameat, renameat_with, statat, symlinkat, unlinkat,
@@ -65,7 +66,7 @@ fn lock_staged(root: &Path, prefix: &Path, create: bool) -> io::Result<File> {
         fs::create_dir_all(root)?;
     }
     let staging = open(root, DIR | OFlags::PATH, Mode::empty())?;
-    let directory = open_directory(&staging, prefix, create)?;
+    let directory = open_subdirectory(&staging, prefix, create)?;
     lock_directory(openat(
         &directory,
         ".",
@@ -735,27 +736,7 @@ fn optional<T>(result: rustix::io::Result<T>) -> rustix::io::Result<Option<T>> {
 }
 
 fn destination_dir(root: &File, path: &Path, create: bool) -> rustix::io::Result<OwnedFd> {
-    open_directory(root, path.parent().unwrap(), create)
-}
-
-fn open_directory(root: &impl AsFd, path: &Path, create: bool) -> rustix::io::Result<OwnedFd> {
-    let mut dir = openat(root, ".", DIR | OFlags::PATH, Mode::empty())?;
-    for component in path.components() {
-        let Component::Normal(name) = component else {
-            return Err(Errno::INVAL);
-        };
-        dir = match openat(&dir, name, DIR | OFlags::PATH, Mode::empty()) {
-            Err(Errno::NOENT) if create => {
-                match mkdirat(&dir, name, Mode::from_raw_mode(0o777)) {
-                    Ok(()) | Err(Errno::EXIST) => {}
-                    Err(e) => return Err(e),
-                }
-                openat(&dir, name, DIR | OFlags::PATH, Mode::empty())?
-            }
-            found => found?,
-        };
-    }
-    Ok(dir)
+    open_subdirectory(root, path.parent().unwrap(), create)
 }
 
 fn staging_names(id: u64, index: usize) -> (OsString, OsString) {

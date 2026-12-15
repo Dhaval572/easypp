@@ -5,29 +5,49 @@ use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path};
 
+const DIRECTORY: OFlags = OFlags::DIRECTORY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
 pub fn open_directory(path: &Path, create: bool) -> io::Result<OwnedFd> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut directory = open(
-        if path.is_absolute() { "/" } else { "." },
-        flags,
-        Mode::empty(),
-    )?;
+    let start = if path.is_absolute() { "/" } else { "." };
+    let root = open(start, DIRECTORY | OFlags::RDONLY, Mode::empty())?;
+    let relative = path.strip_prefix(start).unwrap_or(path);
+    descend(root, relative, create, OFlags::RDONLY).map_err(|e| match e {
+        Errno::INVAL if path.components().any(|c| c == Component::ParentDir) => {
+            io::Error::new(io::ErrorKind::InvalidInput, "expected a path without '..'")
+        }
+        _ => e.into(),
+    })
+}
+
+/// Walk a relative installation path without requiring read access to each directory.
+#[cfg(target_os = "linux")]
+pub fn open_subdirectory(
+    root: &impl std::os::fd::AsFd,
+    path: &Path,
+    create: bool,
+) -> rustix::io::Result<OwnedFd> {
+    let dir = openat(root, ".", DIRECTORY | OFlags::PATH, Mode::empty())?;
+    descend(dir, path, create, OFlags::PATH)
+}
+
+fn descend(
+    mut directory: OwnedFd,
+    path: &Path,
+    create: bool,
+    access: OFlags,
+) -> rustix::io::Result<OwnedFd> {
+    let flags = DIRECTORY | access;
     for component in path.components() {
-        let name = match component {
-            Component::RootDir | Component::CurDir => continue,
-            Component::Normal(name) => name,
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "expected a path without '..'",
-                ));
-            }
+        let Component::Normal(name) = component else {
+            return Err(Errno::INVAL);
         };
         directory = match openat(&directory, name, flags, Mode::empty()) {
             Err(Errno::NOENT) if create => {
                 match mkdirat(&directory, name, Mode::from_raw_mode(0o777)) {
                     Ok(()) | Err(Errno::EXIST) => {}
-                    Err(error) => return Err(error.into()),
+                    Err(error) => return Err(error),
                 }
                 openat(&directory, name, flags, Mode::empty())
             }
