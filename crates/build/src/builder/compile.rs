@@ -260,45 +260,50 @@ pub(super) fn base_includes() -> Vec<String> {
     vec![format!("-I{}", LIBS_DIR)]
 }
 
+/// Warning exceptions for C emitted by generators in either build backend.
+pub fn generated_c_flags(src: &Path) -> &'static [&'static str] {
+    let parent = src.parent();
+    if Lang::of(src) != Some(Lang::C) {
+        &[]
+    } else if parent.is_some_and(|p| p.ends_with("wayland-protocols")) {
+        // wayland-scanner emits zero-length arrays for protocols with no argument types.
+        &["-Wno-overlength-strings", "-Wno-pedantic"]
+    } else {
+        &["-Wno-overlength-strings"]
+    }
+}
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) struct CompileClass {
     lang: Lang,
     third_party: bool,
     grammar: bool,
-    generated_c: bool,
-    wayland: bool,
+    c_flags: &'static [&'static str],
     generated_binding: bool,
 }
 
 impl CompileClass {
     pub(super) fn of(src: &Path, generated_dir: &Path) -> Self {
         let lang = Lang::of(src).expect("only sources are compiled");
-        let generated = src.starts_with(generated_dir);
-        let grammar = generated
-            && src.parent().is_some_and(|parent| {
-                parent.ends_with("grammar")
-                    || (parent.extension().is_some_and(|ext| ext == "bison")
-                        && parent
-                            .parent()
-                            .is_some_and(|path| path.ends_with("grammar")))
-            });
+        use easypp_deps::{glib, protobuf, soap};
+        let generated = src.strip_prefix(generated_dir).ok();
+        let dirs = [
+            soap::OUTPUT_DIR,
+            protobuf::OUTPUT_DIR,
+            glib::DBUS_OUTPUT_DIR,
+        ];
+        let grammar = generated.and_then(Path::parent).is_some_and(|parent| {
+            parent.ends_with("grammar")
+                || (parent.extension().is_some_and(|ext| ext == "bison")
+                    && parent.parent().is_some_and(|dir| dir.ends_with("grammar")))
+        });
         Self {
             lang,
             third_party: src.starts_with("src/thirdparty"),
             grammar,
-            generated_c: generated && lang == Lang::C,
+            c_flags: generated.map(generated_c_flags).unwrap_or_default(),
             generated_binding: generated
-                && [
-                    easypp_deps::soap::OUTPUT_DIR,
-                    easypp_deps::protobuf::OUTPUT_DIR,
-                    easypp_deps::glib::DBUS_OUTPUT_DIR,
-                ]
-                .iter()
-                .any(|dir| src.starts_with(generated_dir.join(dir))),
-            wayland: generated
-                && src
-                    .parent()
-                    .is_some_and(|parent| parent.ends_with("wayland-protocols")),
+                .is_some_and(|path| dirs.iter().any(|dir| path.starts_with(dir))),
         }
     }
 }
@@ -325,13 +330,7 @@ pub(super) fn compile_class_flags(
     if standard_module {
         flags.push("-w".into());
     }
-    if class.generated_c {
-        flags.push("-Wno-overlength-strings".into());
-        if class.wayland {
-            // wayland-scanner emits zero-length arrays for protocols with no argument types.
-            flags.push("-Wno-pedantic".into());
-        }
-    }
+    flags.extend(class.c_flags.iter().copied().map(String::from));
     flags
 }
 

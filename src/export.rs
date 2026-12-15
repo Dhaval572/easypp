@@ -11,7 +11,6 @@ use easypp_build::{
 use easypp_core::{
     generated,
     layout::{BIN_DIR, LIBS_DIR, TESTS_DIR},
-    source::Lang,
 };
 use easypp_deps::codegen::Tool;
 use easypp_deps::{codegen, dependency, gettext, glib, grammar, qt, soap, system::SysDep};
@@ -213,20 +212,27 @@ fn source_path(project: &Project, dir: &Path, p: &Path) -> String {
     }
 }
 
+fn source_options(w: &mut String, source: &str, flags: String) {
+    if !flags.is_empty() {
+        let _ = writeln!(
+            w,
+            "set_property(SOURCE {source} APPEND PROPERTY COMPILE_OPTIONS {flags})"
+        );
+    }
+}
+
+fn generated_options(w: &mut String, source: &Path, flags: &[&str]) {
+    source_options(
+        w,
+        &format!("\"{}\"", source.display()),
+        cmake_arguments(flags),
+    );
+}
+
 fn source_compile_options(w: &mut String, project: &Project, dir: &Path, sources: &[PathBuf]) {
     for source in sources {
-        let flags: Vec<_> = project
-            .compile_options(source)
-            .map(|flag| quoted(flag))
-            .collect();
-        if !flags.is_empty() {
-            let source = source_path(project, dir, source);
-            let _ = writeln!(
-                w,
-                "set_property(SOURCE {source} APPEND PROPERTY COMPILE_OPTIONS {})",
-                list(flags)
-            );
-        }
+        let flags = list(project.compile_options(source).map(|flag| quoted(flag)));
+        source_options(w, &source_path(project, dir, source), flags);
     }
 }
 
@@ -1104,13 +1110,7 @@ fn binding_sources(
             emit_plan(w, &plan);
             for step in &plan.steps {
                 sources.push(format!("\"{}\"", step.output.display()));
-                if Lang::of(&step.output) == Some(Lang::C) {
-                    let _ = writeln!(
-                        w,
-                        "set_source_files_properties(\"{}\" PROPERTIES COMPILE_OPTIONS \"-Wno-overlength-strings;-Wno-pedantic\")",
-                        step.output.display(),
-                    );
-                }
+                generated_options(w, &step.output, builder::generated_c_flags(&step.output));
             }
         }
         dirs.push(dir);
@@ -1157,12 +1157,7 @@ fn grammar_sources(
         } else {
             emit_command(w, &step);
         }
-        let source = step.output.display();
-        let flags = grammar::flags(input.lang).join(";");
-        let _ = writeln!(
-            w,
-            "set_source_files_properties(\"{source}\" PROPERTIES COMPILE_OPTIONS \"{flags}\")"
-        );
+        generated_options(w, &step.output, grammar::flags(input.lang));
         sources.extend(outputs());
     }
     include_dirs
@@ -1438,10 +1433,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
             &name,
         );
         emit_command(w, &step);
-        let _ = writeln!(
-            w,
-            "set_source_files_properties(\"{output}\" PROPERTIES COMPILE_OPTIONS -Wno-overlength-strings)"
-        );
+        generated_options(w, &step.output, builder::generated_c_flags(&step.output));
         sources.files.push(format!("\"{output}\""));
     }
     let _ = writeln!(w, "add_executable({name} {})", sources.files.join(" "));
