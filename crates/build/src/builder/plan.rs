@@ -108,12 +108,9 @@ pub(crate) fn lib_key(name: &str) -> String {
     format!("libs/{name}")
 }
 
-pub(super) fn target_key(target: &Target) -> String {
-    executable_key(target.kind, &target.name)
-}
-
-pub(crate) fn executable_key(kind: Kind, name: &str) -> String {
-    let sub = match kind {
+pub(crate) fn target_key(target: &Target) -> String {
+    let name = &target.name;
+    let sub = match target.kind {
         Kind::Bin => "bin",
         Kind::Test => "tests",
     };

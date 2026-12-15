@@ -418,34 +418,22 @@ fn discover(
         &configuration.compile,
         cache.is_some(),
     );
-    let mut programs = Vec::new();
-    for (enabled, kind, directory) in [
-        (executables.binaries, Kind::Bin, BIN_DIR),
-        (executables.tests, Kind::Test, TESTS_DIR),
-    ] {
+    let mut collect = |enabled, kind| {
         if enabled {
-            programs.extend(
-                target_layouts(
-                    Path::new(directory),
-                    executables.name.as_deref(),
-                    &generated,
-                    &configuration.exclude,
-                    Path::new(""),
-                )?
-                .into_iter()
-                .map(|layout| (kind, layout)),
-            );
+            collect_targets(
+                kind,
+                executables.name.as_deref(),
+                &generated,
+                &configuration.exclude,
+                Path::new(""),
+                &mut inventory,
+            )
+        } else {
+            Ok(Vec::new())
         }
-    }
-    let files_by_component: HashMap<&Path, &[PathBuf]> = inventory
-        .iter()
-        .map(|(entry, files)| (entry.as_path(), files.as_slice()))
-        .chain(
-            programs
-                .iter()
-                .map(|(_, layout)| (layout.entry.as_path(), layout.files.as_slice())),
-        )
-        .collect();
+    };
+    let mut bins = collect(executables.binaries, Kind::Bin)?;
+    let mut tests = collect(executables.tests, Kind::Test)?;
     let mut scan_flags = HashMap::new();
     let modules = crate::modules::Modules::discover(
         libs.values()
@@ -457,9 +445,9 @@ fn discover(
                     .map(|src| (src, Some(lib.name.clone())))
             })
             .chain(
-                programs
-                    .iter()
-                    .flat_map(|(_, layout)| layout.sources.iter().cloned())
+                bins.iter()
+                    .chain(&tests)
+                    .flat_map(|target| target.build.sources.iter().cloned())
                     .map(|src| (src, None)),
             ),
         opts,
@@ -493,7 +481,7 @@ fn discover(
                         if !visited.insert(path.clone()) {
                             continue;
                         }
-                        let files = files_by_component[path.as_path()];
+                        let files = &inventory[&path];
                         let scan = resolver.scan(
                             files,
                             None,
@@ -586,7 +574,7 @@ fn discover(
         generated: &generated,
         soap: &configuration.soap,
     };
-    let (mut bins, mut tests) = discover_targets(&ctx, programs)?;
+    discover_targets(&ctx, &inventory, bins.iter_mut().chain(&mut tests))?;
 
     includes.save();
 
@@ -725,12 +713,7 @@ struct Context<'a> {
     soap: &'a [SoapBinding],
 }
 
-struct TargetLayout {
-    name: String,
-    entry: PathBuf,
-    files: Vec<PathBuf>,
-    sources: Vec<PathBuf>,
-}
+type Inventory = HashMap<PathBuf, Vec<PathBuf>>;
 
 fn compilation_sources(files: &[PathBuf]) -> Vec<PathBuf> {
     files
@@ -757,17 +740,22 @@ fn component_files(
     files
 }
 
-fn target_layouts(
-    dir: &Path,
+fn collect_targets(
+    kind: Kind,
     selected: Option<&str>,
     generated: &Generated,
     exclude: &[project_config::SourcePattern],
     root: &Path,
-) -> Result<Vec<TargetLayout>, String> {
+    inventory: &mut Inventory,
+) -> Result<Vec<Target>, String> {
+    let dir = root.join(match kind {
+        Kind::Bin => BIN_DIR,
+        Kind::Test => TESTS_DIR,
+    });
     let mut targets = Vec::new();
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
 
-    for entry in sorted_entries(dir) {
+    for entry in sorted_entries(&dir) {
         let Some(name) = executable_name(&entry) else {
             continue;
         };
@@ -798,11 +786,20 @@ fn target_layouts(
                 entry.display()
             ));
         }
-        targets.push(TargetLayout {
+        inventory.insert(entry.clone(), files);
+        targets.push(Target {
             name,
+            kind,
+            dir: if entry.is_dir() {
+                entry.clone()
+            } else {
+                dir.clone()
+            },
             entry,
-            files,
-            sources,
+            build: BuildInputs {
+                sources,
+                ..Default::default()
+            },
         });
     }
     Ok(targets)
@@ -811,39 +808,40 @@ fn target_layouts(
 pub fn test_names(root: &Path, opts: &Options) -> Result<Vec<String>, String> {
     let generated = generator_hook::declared_files(root, opts)?;
     let configuration = project_config::read(root)?;
-    Ok(target_layouts(
-        &root.join(TESTS_DIR),
+    Ok(collect_targets(
+        Kind::Test,
         None,
         &generated,
         &configuration.exclude,
         root,
+        &mut Inventory::new(),
     )?
     .into_iter()
     .map(|target| target.name)
     .collect())
 }
 
-fn discover_targets(
+fn discover_targets<'a>(
     ctx: &Context,
-    programs: Vec<(Kind, TargetLayout)>,
-) -> Result<(Vec<Target>, Vec<Target>), String> {
+    inventory: &Inventory,
+    programs: impl Iterator<Item = &'a mut Target>,
+) -> Result<(), String> {
     let mut scans: Vec<_> = programs
-        .into_iter()
-        .map(|(kind, layout)| {
+        .map(|target| {
             let scan = ctx.resolver.scan(
-                &layout.files,
+                &inventory[&target.entry],
                 None,
                 ctx.modules,
                 ctx.check_header.map(|check| (ctx.system, check)),
-                Some(&layout.sources),
-                ctx.generated.include_dir(&layout.entry),
+                Some(&target.build.sources),
+                ctx.generated.include_dir(&target.entry),
             );
-            (kind, layout, scan)
+            (target, scan)
         })
         .collect();
     ctx.resolver.expand_macros(
         ctx.includes,
-        scans.iter_mut().map(|(kind, layout, scan)| {
+        scans.iter_mut().map(|(target, scan)| {
             let mut flags = Vec::new();
             if !scan.macro_sources.is_empty() {
                 let libraries = link_order(&scan.libs, ctx.libs, ctx.lib_order);
@@ -854,7 +852,7 @@ fn discover_targets(
                 flags = ctx.system.compile_flags(&dependencies);
                 flags.push(
                     ctx.includes
-                        .codegen_include(&crate::builder::executable_key(*kind, &layout.name)),
+                        .codegen_include(&crate::builder::target_key(target)),
                 );
                 for name in libraries {
                     flags.extend(ctx.includes.library_includes(&ctx.libs[&name]));
@@ -864,35 +862,28 @@ fn discover_targets(
         }),
     );
 
-    let mut bins = Vec::new();
-    let mut tests = Vec::new();
-    for (
-        kind,
-        TargetLayout {
-            name,
-            entry,
-            files,
-            sources,
-        },
-        mut scan,
-    ) in scans
-    {
+    for (target, mut scan) in scans {
+        let build = &mut target.build;
         let mut dependencies = scan.libs;
-        dependencies.extend(ctx.modules.libraries(&sources, None)?);
-        let libs = link_order(&dependencies, ctx.libs, ctx.lib_order);
+        dependencies.extend(ctx.modules.libraries(&build.sources, None)?);
+        build.libs = link_order(&dependencies, ctx.libs, ctx.lib_order);
         // A single-file target owns only itself.
-        let codegen = codegen::Inputs::discover(
-            &entry,
-            &files,
+        build.codegen = codegen::Inputs::discover(
+            &target.entry,
+            &inventory[&target.entry],
             scan.moc,
             &mut scan.external,
             ctx.system,
             ctx.soap,
         )?;
 
-        let header_libraries = header_libraries(ctx.system, scan.external, &name, ctx.libs)?;
-        let own = header_libraries.values().flatten();
-        let inherited = libs.iter().flat_map(|name| &ctx.libs[name].build.system);
+        build.header_libraries =
+            header_libraries(ctx.system, scan.external, &target.name, ctx.libs)?;
+        let own = build.header_libraries.values().flatten();
+        let inherited = build
+            .libs
+            .iter()
+            .flat_map(|name| &ctx.libs[name].build.system);
         let deps = own.chain(inherited);
         // Only dependencies from includes or libraries can supply a missing main().
         let mut system: Vec<_> = if scan.defines_main {
@@ -900,43 +891,21 @@ fn discover_targets(
         } else {
             deps.flat_map(|dep| ctx.system.with_main(dep)).collect()
         };
-        system.extend(codegen.packages(ctx.system)?);
-        if crate::cuda::contains_sources(&sources) {
+        system.extend(build.codegen.packages(ctx.system)?);
+        if crate::cuda::contains_sources(&build.sources) {
             system.push(SysDep::CudaRuntime);
         }
         // Keep first-use order for linking and sorted dependencies for compiler flags.
         let mut used = BTreeSet::new();
         system.retain(|dep| used.insert(dep.clone()));
-        let mut cflags: Vec<_> = ctx.generated.include_flags(&entry).collect();
-        cflags.extend(ctx.system.compile_flags(&used));
-        let link_flags = ctx.system.link_flags(&system);
-
-        let targets = match kind {
-            Kind::Bin => &mut bins,
-            Kind::Test => &mut tests,
-        };
-        let dir = if entry.is_dir() {
-            entry.clone()
-        } else {
-            entry.parent().unwrap().to_path_buf()
-        };
-        targets.push(Target {
-            name,
-            kind,
-            entry,
-            dir,
-            build: BuildInputs {
-                sources,
-                libs,
-                system,
-                header_libraries,
-                cflags,
-                link_flags,
-                codegen,
-            },
-        });
+        build
+            .cflags
+            .extend(ctx.generated.include_flags(&target.entry));
+        build.cflags.extend(ctx.system.compile_flags(&used));
+        build.link_flags = ctx.system.link_flags(&system);
+        build.system = system;
     }
-    Ok((bins, tests))
+    Ok(())
 }
 
 fn header_libraries(
