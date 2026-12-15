@@ -234,7 +234,7 @@ fn cmake_dep(dep: &SysDep) -> String {
 pub(crate) struct CMakePackages<'a> {
     pub qt: BTreeSet<&'a str>,
     pub pc: BTreeSet<&'a str>,
-    pub native: BTreeSet<&'a str>,
+    native: BTreeSet<&'a str>,
     pub needs_qt_core: bool,
 }
 
@@ -285,18 +285,34 @@ impl<'a> CMakePackages<'a> {
         Ok(packages)
     }
 
-    pub fn write_pc(&self, w: &mut String) {
-        for name in &self.pc {
-            let var = pkg_var(name);
-            let _ = writeln!(
-                w,
-                "pkg_check_modules({var} REQUIRED IMPORTED_TARGET {name})"
-            );
+    pub fn write(&self, w: &mut String, installed: bool) {
+        let (find, required) = if installed {
+            ("find_dependency", "")
+        } else {
+            ("find_package", " REQUIRED")
+        };
+        if !self.pc.is_empty() {
+            let _ = writeln!(w, "{find}(PkgConfig{required})");
+            for name in &self.pc {
+                let var = pkg_var(name);
+                let _ = writeln!(
+                    w,
+                    "pkg_check_modules({var} REQUIRED IMPORTED_TARGET {name})"
+                );
+            }
         }
-    }
-
-    pub fn qt_components(&self) -> String {
-        self.qt.iter().copied().collect::<Vec<_>>().join(" ")
+        if !self.qt.is_empty() {
+            let components = self.qt.iter().copied().collect::<Vec<_>>().join(" ");
+            let _ = writeln!(w, "{find}(Qt6{required} COMPONENTS {components})");
+            if !installed {
+                w.push_str(
+                    "set(CMAKE_AUTOMOC ON)\nset(CMAKE_AUTOUIC ON)\nset(CMAKE_AUTORCC ON)\n\n",
+                );
+            }
+        }
+        for package in &self.native {
+            let _ = writeln!(w, "{find}({package}{required})");
+        }
     }
 }
 
@@ -315,20 +331,7 @@ pub(crate) fn cmake_dependencies(
             .iter()
             .flat_map(|&name| &project.libs[name].build.system),
     )?;
-    if !deps.qt.is_empty() {
-        let _ = writeln!(
-            w,
-            "find_dependency(Qt6 COMPONENTS {})",
-            deps.qt_components()
-        );
-    }
-    for package in &deps.native {
-        let _ = writeln!(w, "find_dependency({package})");
-    }
-    if !deps.pc.is_empty() {
-        let _ = writeln!(w, "find_dependency(PkgConfig)");
-        deps.write_pc(w);
-    }
+    deps.write(w, true);
     Ok(())
 }
 

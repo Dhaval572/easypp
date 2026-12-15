@@ -373,46 +373,27 @@ endif()
     } else {
         let _ = writeln!(w, "set(EASYPP_WARNINGS {})\n", builder::WARNINGS.join(" "));
     }
-    if !deps.pc.is_empty() {
-        if deps
-            .pc
-            .iter()
-            .any(|name| dependency::provider(name).is_some())
-        {
-            let mut paths = Vec::new();
-            for dir in dependency::pkg_config_dirs() {
-                let relative = dir.strip_prefix(&project.root).unwrap_or(dir);
-                check_path(relative)?;
-                paths.push(project_path_body(relative));
-            }
-            if !paths.is_empty() {
-                let separator = if cfg!(windows) { ";" } else { ":" };
-                let _ = writeln!(
-                    w,
-                    "set(ENV{{PKG_CONFIG_PATH}} \"{}{separator}$ENV{{PKG_CONFIG_PATH}}\")",
-                    paths.join(separator)
-                );
-            }
+    if deps
+        .pc
+        .iter()
+        .any(|name| dependency::provider(name).is_some())
+    {
+        let mut paths = Vec::new();
+        for dir in dependency::pkg_config_dirs() {
+            let relative = dir.strip_prefix(&project.root).unwrap_or(dir);
+            check_path(relative)?;
+            paths.push(project_path_body(relative));
         }
-        let _ = writeln!(w, "find_package(PkgConfig REQUIRED)");
-        deps.write_pc(w);
-        let _ = writeln!(w);
+        if !paths.is_empty() {
+            let separator = if cfg!(windows) { ";" } else { ":" };
+            let _ = writeln!(
+                w,
+                "set(ENV{{PKG_CONFIG_PATH}} \"{}{separator}$ENV{{PKG_CONFIG_PATH}}\")",
+                paths.join(separator)
+            );
+        }
     }
-    if !deps.qt.is_empty() {
-        let _ = writeln!(
-            w,
-            "find_package(Qt6 REQUIRED COMPONENTS {})",
-            deps.qt_components()
-        );
-        let _ = writeln!(
-            w,
-            "set(CMAKE_AUTOMOC ON)\nset(CMAKE_AUTOUIC ON)\nset(CMAKE_AUTORCC ON)\n"
-        );
-    }
-
-    for package in deps.native {
-        let _ = writeln!(w, "find_package({package} REQUIRED)");
-    }
+    deps.write(w, false);
     find_generators(w, &project.tools);
     let mut files = Vec::new();
     // Each helper is shipped only when its associated generator is active.
