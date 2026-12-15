@@ -15,13 +15,13 @@ mod include_probe;
 mod includes;
 
 use crate::{
-    builder::generator_hook::{self, Generated},
+    builder::generator_hook,
     cache::{Cache, IncludeIndex},
 };
 use easypp_core::{
     layout::{
-        BIN_DIR, BUILD_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR,
-        sorted_entries, walk,
+        BIN_DIR, BUILD_DIR, ExecutableSelection, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR,
+        THIRDPARTY_DIR, sorted_entries, walk,
     },
     options::Options,
     project_config,
@@ -37,8 +37,41 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub use crate::builder::generator_hook::{
-    Generation, GeneratorExport, SCRIPT as GENERATOR_SCRIPT, exists as has_generator,
+    Generated, Generation, GeneratorExport, SCRIPT as GENERATOR_SCRIPT, exists as has_generator,
 };
+
+/// All components participating in one invocation of the generator graph.
+pub struct BuildSelection {
+    pub userspace: Option<ExecutableSelection>,
+    pub firmware: bool,
+    pub kernel: bool,
+}
+
+impl BuildSelection {
+    pub const USERSPACE: Self = Self {
+        userspace: Some(ExecutableSelection::ALL),
+        firmware: false,
+        kernel: false,
+    };
+
+    pub(crate) fn includes(&self, root: &Path, opts: &Options, path: &Path) -> bool {
+        if path.starts_with(FIRMWARE_DIR) {
+            return self.firmware
+                && opts
+                    .board
+                    .as_ref()
+                    .is_none_or(|board| path.ends_with(board));
+        }
+        if path.starts_with(KERNEL_DIR) {
+            return self.kernel;
+        }
+        (self.firmware && path.starts_with(LIBS_DIR))
+            || self
+                .userspace
+                .as_ref()
+                .is_some_and(|s| s.includes(root, path))
+    }
+}
 
 /// Discovered inputs shared by libraries, programs and tests.
 #[derive(Debug, Default)]
@@ -123,12 +156,13 @@ pub struct Target {
     pub build: BuildInputs,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Project {
     pub cuda: Option<crate::cuda::Toolkit>,
     pub root: PathBuf,
     pub version: Option<String>,
     compile: Vec<project_config::CompileRule>,
+    exclude: Vec<project_config::SourcePattern>,
     pub libs: BTreeMap<String, Library>,
     /// Library names with dependencies before dependents (build order).
     pub lib_order: Vec<String>,
@@ -139,7 +173,7 @@ pub struct Project {
     /// The compiler's implicit header search paths, needed by standalone preprocessors.
     pub(crate) compiler_include_dirs: Vec<PathBuf>,
     pub cmake_packages: BTreeMap<String, String>,
-    pub(crate) generated: Generated,
+    pub generated: Generated,
     /// The code generators some component or catalog needs.
     pub tools: codegen::Tools,
     pub gettext: Vec<gettext::Catalog>,
@@ -150,6 +184,11 @@ pub struct Project {
 impl Project {
     pub fn compile_options<'a>(&'a self, source: &'a Path) -> impl Iterator<Item = &'a String> {
         project_config::compile_options(&self.compile, source)
+    }
+
+    /// Handwritten and generated inputs for a source component.
+    pub fn component_files(&self, entry: &Path) -> Vec<PathBuf> {
+        component_files(entry, &self.generated, &self.exclude, Path::new(""))
     }
 
     pub fn generator_export(&self) -> Option<&GeneratorExport> {
@@ -218,18 +257,21 @@ impl Project {
 /// Discovers the project at `root` (the current directory), using the cache
 /// unless disabled. The cache is released before returning.
 pub fn load(root: &Path, opts: &Options) -> Result<Project, String> {
-    load_selected(root, opts, ExecutableSelection::ALL, Generation::Skip)
+    load_selected(root, opts, &BuildSelection::USERSPACE, Generation::Skip)
 }
 
+/// Run the selected generators once, before any backend discovers its sources.
 pub fn load_selected(
     root: &Path,
     opts: &Options,
-    executables: ExecutableSelection,
+    selection: &BuildSelection,
     generation: Generation,
 ) -> Result<Project, String> {
-    dependency::require_installed(root, opts)?;
-    let generated = generator_hook::generate(root, opts, &executables, generation)?;
-    let mut cache = if opts.cache {
+    if selection.userspace.is_some() {
+        dependency::require_installed(root, opts)?;
+    }
+    let generated = generator_hook::generate(root, opts, selection, generation)?;
+    let mut cache = if opts.cache && selection.userspace.is_some() {
         match Cache::open(&opts.cache_dir()) {
             Ok(cache) => Some(cache),
             Err(e) => {
@@ -242,7 +284,7 @@ pub fn load_selected(
     } else {
         None
     };
-    let project = discover(root, opts, cache.as_mut(), None, executables, generated)?;
+    let project = discover(root, opts, cache.as_mut(), None, selection, generated)?;
     if let Some(cuda) = &project.cuda {
         if let Some(cache) = &cache {
             cuda.restore(cache)?;
@@ -251,7 +293,7 @@ pub fn load_selected(
             cuda.restore(&database)?;
         }
     }
-    if opts.verbose {
+    if opts.verbose && selection.userspace.is_some() {
         match &cache {
             Some(c) if c.redetected() => {
                 eprintln!(
@@ -281,7 +323,7 @@ pub fn inspect_headers(
         opts,
         None,
         Some(&check),
-        ExecutableSelection::ALL,
+        &BuildSelection::USERSPACE,
         Generated::default(),
     )
 }
@@ -306,7 +348,7 @@ fn discover(
     opts: &Options,
     mut cache: Option<&mut Cache>,
     check_header: Option<HeaderCheck<'_>>,
-    executables: ExecutableSelection,
+    selection: &BuildSelection,
     generated: Generated,
 ) -> Result<Project, String> {
     // Libraries.
@@ -315,6 +357,9 @@ fn discover(
     let mut inventory = HashMap::new();
     let mut system_includes = Vec::new();
     for (base, third_party) in [(LIBS_DIR, false), (THIRDPARTY_DIR, true)] {
+        if selection.userspace.is_none() && (third_party || !selection.firmware) {
+            continue;
+        }
         let base = Path::new(base);
         if third_party && base.is_dir() {
             system_includes.push(base.to_owned());
@@ -330,6 +375,12 @@ fn discover(
                         entry.display()
                     ));
                 }
+                continue;
+            }
+            configuration
+                .compile
+                .extend(project_config::library_compile_rules(root, &entry)?);
+            if selection.userspace.is_none() {
                 continue;
             }
             let name = file_name(&entry);
@@ -348,11 +399,17 @@ fn discover(
         }
     }
 
-    for lib in libs.values() {
-        configuration
-            .compile
-            .extend(project_config::library_compile_rules(root, &lib.dir)?);
-    }
+    let Some(executables) = selection.userspace.clone() else {
+        // Platform-only builds use their own toolchains and skip host package probes.
+        return Ok(Project {
+            root: root.into(),
+            generated,
+            compile: configuration.compile,
+            exclude: configuration.exclude,
+            version: configuration.version,
+            ..Project::default()
+        });
+    };
 
     let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
     let configured_includes = if opts.cross.is_none() {
@@ -584,6 +641,7 @@ fn discover(
         root: root.to_path_buf(),
         version: configuration.version,
         compile: configuration.compile,
+        exclude: configuration.exclude,
         libs,
         lib_order,
         bins,

@@ -35,7 +35,7 @@ pub mod firmware;
 mod linux_kernel;
 
 pub mod kernel {
-    pub const SOURCE_DIR: &str = "src/kernel-module";
+    pub use easypp_core::layout::KERNEL_DIR as SOURCE_DIR;
 
     #[cfg(target_os = "linux")]
     pub use super::linux_kernel::{build, test};

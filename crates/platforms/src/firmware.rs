@@ -2,7 +2,7 @@
 mod board;
 
 pub use board::{Board, Origin, Output, Run};
-use easypp_build::builder;
+use easypp_build::{builder, project::Project};
 use easypp_core::{
     depfile, generated,
     layout::{BUILD_DIR, LIBS_DIR},
@@ -10,12 +10,12 @@ use easypp_core::{
     source::Lang,
     ui,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-pub const SOURCE_DIR: &str = "src/firmware";
+pub use easypp_core::layout::FIRMWARE_DIR as SOURCE_DIR;
 
 /// Resolve a board from `root`/src/firmware/<name>/board.toml or the built-in catalog.
 pub fn board(root: &Path, name: &str) -> Result<Board, String> {
@@ -39,19 +39,19 @@ pub fn built_in_boards() -> impl Iterator<Item = &'static str> {
     board::built_in()
 }
 
-pub fn build(opts: &Options) -> Result<(), String> {
+pub fn build(project: &Project, opts: &Options) -> Result<(), String> {
     for name in boards(opts)? {
-        build_board(&board(Path::new(""), &name)?, opts)?;
+        build_board(project, &board(&project.root, &name)?, opts)?;
     }
     Ok(())
 }
 
-pub fn run(opts: &mut Options) -> Result<ExitCode, String> {
+pub fn run(project: &Project, opts: &mut Options) -> Result<ExitCode, String> {
     let boards = boards(opts)?;
     let [board] = boards.as_slice() else {
         return Err("select a firmware image with easypp run --board BOARD".into());
     };
-    let board = self::board(Path::new(""), board)?;
+    let board = self::board(&project.root, board)?;
     let Some(method) = &board.run else {
         return Err(format!(
             "board '{}' has no run method; add run = {{ qemu = [...] }} or run = {{ command = [...] }} to {}",
@@ -74,7 +74,7 @@ pub fn run(opts: &mut Options) -> Result<ExitCode, String> {
         }
     };
     let program = command.get_program().to_string_lossy().into_owned();
-    let image = build_board(&board, opts)?;
+    let image = build_board(project, &board, opts)?;
     opts.release_project();
     ui::status("Running", &image.display().to_string());
     let status = command
@@ -106,12 +106,18 @@ fn boards(opts: &Options) -> Result<Vec<String>, String> {
     Ok(boards)
 }
 
-fn build_board(board: &Board, opts: &Options) -> Result<PathBuf, String> {
+fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathBuf, String> {
+    let generated = &project.generated;
     let source = Path::new(SOURCE_DIR).join(&board.name);
     let image = image_path(board, opts);
     let output = image.parent().unwrap().to_path_buf();
-    let mut sources = Vec::new();
-    collect_sources(&source, &mut sources)?;
+    let sources_for = |dir: &Path| {
+        project
+            .component_files(dir)
+            .into_iter()
+            .filter(|file| is_source(file))
+    };
+    let mut sources: Vec<_> = sources_for(&source).collect();
     let startup = source.join("startup");
     if startup.exists() && !sources.iter().any(|path| path.starts_with(&startup)) {
         return Err(format!(
@@ -155,29 +161,39 @@ fn build_board(board: &Board, opts: &Options) -> Result<PathBuf, String> {
     let libs = Path::new(LIBS_DIR);
     let mut seen = BTreeSet::new();
     let mut objects = Vec::new();
-    let root = std::env::current_dir().map_err(|e| e.to_string())?;
-    let mut index = 0;
-    while index < sources.len() {
-        let src = &sources[index];
-        let relative = src.strip_prefix(&output).unwrap_or(src);
-        let mut name = relative.as_os_str().to_owned();
-        name.push(".o");
-        let object = output.join("obj").join(name);
-        let dependencies = compile(board, src, &object, &source, opts)?;
-        objects.push(object);
-        for header in dependencies {
-            let header = header.strip_prefix(&root).unwrap_or(&header);
-            if let Ok(relative) = header.strip_prefix(libs)
-                && let Some(name) = relative.iter().next()
-                && seen.insert(name.to_owned())
-            {
-                let dir = libs.join(name);
-                if dir.is_dir() {
-                    collect_sources(&dir, &mut sources)?;
+    let mut pending = VecDeque::from([(source.clone(), sources)]);
+    while let Some((component, sources)) = pending.pop_front() {
+        let mut flags = vec![format!("-I{LIBS_DIR}"), format!("-I{}", source.display())];
+        flags.extend(generated.include_flags(&source));
+        if component != source {
+            flags.push(format!("-I{}", component.display()));
+            if let Some(dir) = generated.include_dir(&component) {
+                flags.push(format!("-I{}", dir.display()));
+            }
+        }
+        for src in sources {
+            let relative = src.strip_prefix(&output).unwrap_or(&src);
+            let mut name = relative.as_os_str().to_owned();
+            name.push(".o");
+            let object = output.join("obj").join(name);
+            let dependencies = compile(project, board, &src, &object, &flags, opts)?;
+            objects.push(object);
+            for header in dependencies {
+                let header = header.strip_prefix(&project.root).unwrap_or(&header);
+                if let Some(relative) = header
+                    .strip_prefix(libs)
+                    .ok()
+                    .or_else(|| header.strip_prefix(generated.library_root()?).ok())
+                    && let Some(name) = relative.iter().next()
+                    && seen.insert(name.to_owned())
+                {
+                    let dir = libs.join(name);
+                    if dir.is_dir() {
+                        pending.push_back((dir.clone(), sources_for(&dir).collect()));
+                    }
                 }
             }
         }
-        index += 1;
     }
 
     let mut cmd = vec![
@@ -214,10 +230,11 @@ fn build_board(board: &Board, opts: &Options) -> Result<PathBuf, String> {
 }
 
 fn compile(
+    project: &Project,
     board: &Board,
     source: &Path,
     object: &Path,
-    board_source: &Path,
+    include_flags: &[String],
     opts: &Options,
 ) -> Result<Vec<PathBuf>, String> {
     let depfile = object.with_extension("d");
@@ -254,11 +271,9 @@ fn compile(
             path_string(&depfile),
         ]);
     }
+    cmd.extend_from_slice(include_flags);
+    cmd.extend(project.compile_options(source).cloned());
     cmd.extend([
-        "-I".into(),
-        LIBS_DIR.into(),
-        "-I".into(),
-        path_string(board_source),
         "-c".into(),
         path_string(source),
         "-o".into(),
@@ -281,19 +296,9 @@ fn compile(
     dependencies().map_err(|e| format!("cannot read {}: {e}", depfile.display()))
 }
 
-fn collect_sources(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    for entry in crate::entries(path)? {
-        if fs::symlink_metadata(&entry).is_ok_and(|meta| meta.is_dir()) {
-            collect_sources(&entry, out)?;
-        } else if matches!(Lang::of(&entry), Some(Lang::C | Lang::Cpp))
-            || entry
-                .extension()
-                .is_some_and(|ext| ext == "s" || ext == "S")
-        {
-            out.push(entry);
-        }
-    }
-    Ok(())
+fn is_source(path: &Path) -> bool {
+    matches!(Lang::of(path), Some(Lang::C | Lang::Cpp))
+        || path.extension().is_some_and(|ext| ext == "s" || ext == "S")
 }
 
 fn write_if_changed(path: &Path, contents: &str) -> Result<(), String> {

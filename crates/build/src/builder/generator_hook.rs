@@ -4,9 +4,10 @@ use super::{
     jobs::{Job, JobRunner, outputs_up_to_date},
     prune_outputs,
 };
+use crate::project::BuildSelection;
 use easypp_core::{
     generated,
-    layout::{BIN_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR, sorted_entries},
+    layout::{BIN_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR, sorted_entries},
     options::Options,
     parallel::TaskGraph,
     process,
@@ -34,7 +35,7 @@ pub fn exists(root: &Path) -> Result<bool, String> {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Generated {
+pub struct Generated {
     components: BTreeMap<PathBuf, ComponentFiles>,
     metadata: Vec<PathBuf>,
     pub(crate) export: Option<GeneratorExport>,
@@ -70,13 +71,13 @@ impl Generated {
         generated
     }
 
-    pub(crate) fn files(&self, component: &Path) -> &[PathBuf] {
+    pub fn files(&self, component: &Path) -> &[PathBuf] {
         self.components
             .get(component)
             .map_or(&[], |part| &part.files)
     }
 
-    pub(crate) fn include_dir(&self, component: &Path) -> Option<&Path> {
+    pub fn include_dir(&self, component: &Path) -> Option<&Path> {
         Some(&self.components.get(component)?.directory)
     }
 
@@ -85,14 +86,14 @@ impl Generated {
             .map(|path| format!("-I{}", path.display()))
     }
 
-    pub(crate) fn library_root(&self) -> Option<&Path> {
+    pub fn library_root(&self) -> Option<&Path> {
         self.components
             .iter()
             .find(|(component, _)| component.starts_with(LIBS_DIR))
             .and_then(|(_, files)| files.directory.parent())
     }
 
-    pub(crate) fn include_flags(&self, component: &Path) -> impl Iterator<Item = String> {
+    pub fn include_flags(&self, component: &Path) -> impl Iterator<Item = String> {
         self.include_flag(component).into_iter().chain(
             self.library_root()
                 .map(|path| format!("-I{}", path.display())),
@@ -295,7 +296,7 @@ pub enum Generation<'a> {
 pub(crate) fn generate(
     root: &Path,
     opts: &Options,
-    selection: &ExecutableSelection,
+    selection: &BuildSelection,
     mode: Generation,
 ) -> Result<Generated, String> {
     if matches!(mode, Generation::Skip) {
@@ -312,7 +313,7 @@ pub(crate) fn generate(
         }
         return Ok(Generated::default());
     };
-    plans.retain(|_, plan| selection.includes(root, &plan.task.component));
+    plans.retain(|_, plan| selection.includes(root, opts, &plan.task.component));
 
     let mut generated = Generated::from_plans(&plans);
     if let Generation::Watch(paths) = mode {
@@ -353,7 +354,7 @@ pub(crate) fn generate(
 
     // Remove obsolete paths before a new output needs to use the same path
     // as a directory or vice versa.
-    prune_generated(opts, selection, &generated);
+    prune_generated(root, opts, selection, &generated);
     let easypp = std::env::current_exe()
         .map_err(|error| format!("cannot locate easypp for {SCRIPT}: {error}"))?;
     let runner = JobRunner::new(opts, None);
@@ -416,20 +417,15 @@ fn generation_job(
     }))
 }
 
-fn prune_generated(opts: &Options, selection: &ExecutableSelection, generated: &Generated) {
-    let root = opts.dir().join("gen/project");
+fn prune_generated(root: &Path, opts: &Options, selection: &BuildSelection, generated: &Generated) {
+    let output = opts.dir().join("gen/project");
     let expected = generated.written_files().cloned().collect();
-    prune_outputs(&root.join(LIBS_DIR), &expected);
-    for dir in selection.directories() {
-        let folder = root.join(dir);
-        if let Some(name) = &selection.name {
-            for entry in sorted_entries(Path::new(dir)) {
-                if executable_name(&entry).as_ref() == Some(name) {
-                    prune_outputs(&folder.join(entry.file_name().unwrap()), &expected);
-                }
+    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR, FIRMWARE_DIR, KERNEL_DIR] {
+        for folder in sorted_entries(&output.join(dir)) {
+            let component = Path::new(dir).join(folder.file_name().unwrap());
+            if selection.includes(root, opts, &component) {
+                prune_outputs(&folder, &expected);
             }
-        } else {
-            prune_outputs(&folder, &expected);
         }
     }
 }
@@ -455,15 +451,22 @@ fn plan_tasks(
         }
         task.component = relative(&task.component)?;
         let parent = task.component.parent();
-        let is_library = parent == Some(Path::new(LIBS_DIR)) && root.join(&task.component).is_dir();
+        let entry = root.join(&task.component);
+        let is_folder = [LIBS_DIR, FIRMWARE_DIR, KERNEL_DIR]
+            .iter()
+            .any(|dir| parent == Some(Path::new(dir)))
+            && entry.is_dir();
+        let is_module = parent == Some(Path::new(KERNEL_DIR))
+            && entry.extension().is_some_and(|ext| ext == "c")
+            && entry.is_file();
         let is_program = [BIN_DIR, TESTS_DIR]
             .iter()
             .any(|dir| parent == Some(Path::new(dir)))
-            && executable_name(&root.join(&task.component)).is_some()
-            && root.join(&task.component).exists();
-        if !is_library && !is_program {
+            && executable_name(&entry).is_some()
+            && entry.exists();
+        if !is_folder && !is_module && !is_program {
             return Err(bad(&format!(
-                "component {} is not an existing library, program or test",
+                "component {} is not an existing library, program, test, firmware board or kernel module",
                 task.component.display()
             )));
         }

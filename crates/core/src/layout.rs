@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use walkdir::{DirEntry, WalkDir};
 
 pub const BUILD_DIR: &str = "build";
+pub const FIRMWARE_DIR: &str = "src/firmware";
+pub const KERNEL_DIR: &str = "src/kernel-module";
 pub const LIBS_DIR: &str = "src/libs";
 pub const BIN_DIR: &str = "src/bin";
 pub const TESTS_DIR: &str = "src/tests";
 pub const THIRDPARTY_DIR: &str = "src/thirdparty";
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ExecutableSelection {
     pub binaries: bool,
     pub tests: bool,

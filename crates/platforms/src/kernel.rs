@@ -1,6 +1,6 @@
 //! Generates Kbuild inputs for out-of-tree Linux kernel modules.
 use crate::kernel::SOURCE_DIR;
-use easypp_build::{builder, project};
+use easypp_build::{builder, project::Project};
 use easypp_core::{cross, generated, options::Options, source::mask_comments_and_literals, ui};
 use std::fmt::Write;
 use std::fs;
@@ -57,50 +57,69 @@ fn marked(path: &Path) -> Result<bool, String> {
         .map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
-pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
+pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> {
+    let root = &project.root;
     let source = root.join(SOURCE_DIR);
     let mut kbuild = String::new();
     let mut modules = Vec::new();
     let mut files = Vec::new();
     for path in crate::entries(&source)? {
         let file = name(&path)?;
-        let module = if path.is_dir() {
-            let mut objects = Vec::new();
-            let mut marked_count = 0;
+        let component = Path::new(SOURCE_DIR).join(file);
+        let mut inputs = Vec::new();
+        let (module, directory) = if path.is_dir() {
+            let directory = Path::new("sources").join(file);
             for input in crate::entries(&path)?.into_iter().filter(|p| p.is_file()) {
-                let filename = name(&input)?;
-                if is_c(&input) {
-                    marked_count += usize::from(marked(&input)?);
-                    objects.push(format!(
-                        "sources/{file}/{}.o",
-                        filename.strip_suffix(".c").unwrap()
-                    ));
-                }
-                files.push((PathBuf::from("sources").join(file).join(filename), input));
+                inputs.push((directory.join(name(&input)?), input));
             }
-            if marked_count != 1 {
-                return Err(format!(
-                    "{} needs exactly one C file with module_init, module_exit and MODULE_LICENSE",
-                    path.display()
-                ));
-            }
-            writeln!(kbuild, "{file}-y := {}", objects.join(" ")).unwrap();
-            file.to_owned()
+            (file.to_owned(), directory)
         } else if path.is_file() {
+            let directory = PathBuf::from("sources");
             if !is_c(&path) {
-                files.push((PathBuf::from("sources").join(file), path));
+                files.push((directory.join(file), path));
                 continue;
             }
-            if !marked(&path)? {
-                continue;
-            }
-            let module = file.strip_suffix(".c").unwrap().to_owned();
-            writeln!(kbuild, "{module}-y := sources/{module}.o").unwrap();
-            files.push((PathBuf::from("sources").join(file), path));
-            module
+            inputs.push((directory.join(file), path.clone()));
+            (file.strip_suffix(".c").unwrap().to_owned(), directory)
         } else {
             continue;
         };
+        let has_generated = !project.generated.files(&component).is_empty();
+        let output_dir = Path::new("generated").join(file);
+        for (relative, input) in project.generated_files(&component) {
+            check_make_path(relative)?;
+            inputs.push((output_dir.join(relative), input.to_owned()));
+        }
+        let mut objects = Vec::new();
+        let mut marked_count = 0;
+        for (dest, input) in &inputs {
+            if is_c(input) {
+                marked_count += usize::from(marked(input)?);
+                let object = dest.with_extension("o");
+                if has_generated {
+                    writeln!(
+                        kbuild,
+                        "CFLAGS_{} += -I$(src)/{} -I$(src)/{}",
+                        object.display(),
+                        directory.display(),
+                        output_dir.display()
+                    )
+                    .unwrap();
+                }
+                objects.push(object.display().to_string());
+            }
+        }
+        if marked_count == 0 && path.is_file() && !has_generated {
+            continue;
+        }
+        if marked_count != 1 {
+            return Err(format!(
+                "{} needs exactly one C file with module_init, module_exit and MODULE_LICENSE",
+                path.display()
+            ));
+        }
+        files.extend(inputs);
+        writeln!(kbuild, "{module}-y := {}", objects.join(" ")).unwrap();
         if modules.contains(&module) {
             return Err(format!("duplicate kernel module name '{module}'"));
         }
@@ -313,7 +332,7 @@ fn toolchain(opts: &Options) -> Result<(PathBuf, String, Vec<String>), String> {
 }
 
 pub fn test(
-    root: &Path,
+    project: &Project,
     opts: &Options,
     timeout: Duration,
     program: Option<&str>,
@@ -327,21 +346,20 @@ pub fn test(
             image.display()
         ));
     }
-    if !root.join(SOURCE_DIR).is_dir() {
+    if !project.root.join(SOURCE_DIR).is_dir() {
         return Err(format!("no kernel modules found in {SOURCE_DIR}"));
     }
-    let modules = build(root, opts)?;
+    let modules = build(project, opts)?;
     let first = modules.first().ok_or("no kernel modules found to test")?;
     let output = first.parent().unwrap();
     let client = if let Some(name) = program {
-        let project = project::load(root, opts)?;
         let target = project
             .bins
             .iter()
             .find(|target| target.name == name)
             .ok_or_else(|| format!("no program named '{name}' in src/bin"))?;
         let executable = output.join("guest-client");
-        builder::build_guest_program(&project, opts, target, &executable)?;
+        builder::build_guest_program(project, opts, target, &executable)?;
         Some(executable)
     } else {
         None

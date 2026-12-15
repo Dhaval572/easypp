@@ -11,6 +11,9 @@ def normalized_plan(plan):
     for source in plan["jobs"]:
         job = dict(source)
         job["component"] = Path(job["component"]).as_posix()
+        # CMake export only contains the user-space components.
+        if job["component"].startswith(("src/firmware/", "src/kernel-module/")):
+            continue
         for key in ("inputs", "generated_inputs", "outputs"):
             job[key] = [Path(path).as_posix() for path in job.get(key, [])]
         jobs.append(job)

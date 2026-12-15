@@ -22,6 +22,17 @@ the board for a firmware project with one board folder. In a mixed project,
 use `--board` to select firmware for `run`. Libraries included from
 `src/libs` are compiled for the board and can also have host-side tests.
 
+For a [generator job](build.md#project-specific-generators) in
+`easypp/generate.py`, use the board directory as its component.
+
+```json
+[{"name": "pins", "component": "src/firmware/mps2-an385", "outputs": ["pins.h", "pins.c"]}]
+```
+
+Both `build` and `run` make `#include "pins.h"` available and compile
+`pins.c` for the board. Firmware also uses generated sources and headers
+from libraries, plus the project's `exclude` and `[[compile]]` rules.
+
 By default the board profile provides the linker script, vector table, and
 reset handler. Startup initializes `.data` and `.bss`, calls the functions in
 the preinitialization and initialization arrays, then calls `main()`.
@@ -81,6 +92,12 @@ helper source files, put its C files and headers together in
 `module_init`, `module_exit`, and `MODULE_LICENSE` calls. At the top level,
 C files without all three calls are ignored. The folder or file stem
 determines the module name.
+
+A [generator job](build.md#project-specific-generators) can target either
+the standalone C file or the module directory. Both `build` and
+`kernel-test` stage generated files for Kbuild. Generated C sources count
+toward the module's single entry point and can include generated headers
+relative to the component's output directory.
 
 Run `easypp build` with `make` and the development headers for your running
 kernel installed. easypp generates Kbuild inputs and delegates compilation to

@@ -173,6 +173,7 @@ if sys.argv[1] == "plan":
          "inputs": ["data/message.txt"], "outputs": ["data/message.txt"]},
         {"name": "library", "component": "src/libs/message",
          "generated_inputs": ["data/message.txt"], "outputs": ["api.hpp", "message.cpp"]},
+        {"name": "firmware", "component": "src/firmware/board", "outputs": ["pins.h"]},
         {"name": "constants", "component": "src/libs/constants", "outputs": ["constants.hpp"]},
         {"name": "executable", "component": "src/bin/app.cpp", "outputs": ["suffix.hpp"] + extra},
     ]}))
@@ -198,6 +199,7 @@ else:
         .write("data/layout", "standard")
         .write("src/libs/message/.keep", "")
         .write("src/libs/constants/.keep", "")
+        .write("src/firmware/board/.keep", "")
         .write("src/bin/app.cpp", "#include <message/api.hpp>\n#include <constants/constants.hpp>\n#include \"suffix.hpp\"\n#include <cstdio>\nint main() { std::printf(\"%s%s%s\\n\", message(), punctuation, suffix); }\n");
     project.ok(&["export-cmake"]);
     project.remove("build");

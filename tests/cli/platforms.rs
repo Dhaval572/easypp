@@ -525,3 +525,106 @@ fn matching_gnu_cross_drivers_select_the_target_themselves() {
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
 }
+
+#[test]
+fn firmware_and_userspace_share_generator_jobs() {
+    if !have("arm-none-eabi-gcc") || !have("python3") {
+        return;
+    }
+    let p = Project::temporary("firmware-generator");
+    p.write("src/firmware/demo/board.toml", "extends = \"mps2-an385\"\nrun = { command = [\"true\", \"{elf}\"] }\n")
+        .write("src/firmware/demo/main.c", "#include \"board.h\"\n#include <message/value.h>\nint APP(void) { return value() + board(); }\n")
+        .write("src/libs/message/base.h", "#pragma once\n")
+        .write("src/bin/demo.c", "#include \"host.h\"\nint main(void) { return HOST; }\n")
+        .write("input", "42")
+        .write("easypp/generate.py", r##"import json, sys
+from pathlib import Path
+if sys.argv[1] == "plan":
+    print("planning", file=sys.stderr)
+    print(json.dumps([
+        dict(name="board", component="src/firmware/demo", outputs=["board.h", "board.c"]),
+        dict(name="library", component="src/libs/message", inputs=["input"], outputs=["value.h", "value.c"]),
+        dict(name="host", component="src/bin/demo.c", outputs=["host.h"])]))
+else:
+    job, out = sys.argv[2], Path(sys.argv[3])
+    if job == "host":
+        (out/"host.h").write_text("#define HOST 0\n")
+    else:
+        f = "board" if job == "board" else "value"
+        (out/(f+".h")).write_text(f"int {f}(void);\n")
+        (out/(f+".c")).write_text("int "+f+"(void) { return "+(Path("input").read_text() if job == "library" else "0")+"; }\n")
+"##);
+    p.write("src/firmware/demo/ignored.c", "#error excluded source\n")
+        .write(
+            "easypp.conf",
+            r#"exclude = ["src/firmware/demo/ignored.c"]
+[[compile]]
+path = "src/firmware/demo/main.c"
+flags = ["-DAPP=main"]
+"#,
+        );
+    let first = p.ok(&["run", "--board", "demo"]);
+    assert!(!first.contains("(host)"), "{first}");
+    assert!(p.exists("build/firmware/demo/debug/firmware.elf"));
+    let full = p.ok(&["build"]);
+    assert_eq!(full.matches("planning").count(), 1, "{full}");
+    assert!(full.contains("(host)"), "{full}");
+    let cached = p.ok(&["build", "--board", "demo"]);
+    assert!(
+        !cached.contains("Generating") && !cached.contains("Compiling"),
+        "{cached}"
+    );
+    p.write("input", "101");
+    let changed = p.ok(&["build", "--board", "demo"]);
+    assert!(
+        changed.contains("(library)") && changed.contains("Linking"),
+        "{changed}"
+    );
+}
+
+#[test]
+fn kernel_generators_feed_single_file_and_directory_modules() {
+    if !have("python3") || !have("make") {
+        return;
+    }
+    let release = Command::new("uname").arg("-r").output().unwrap();
+    let release = std::str::from_utf8(&release.stdout).unwrap().trim();
+    if !Path::new("/lib/modules")
+        .join(release)
+        .join("build/Makefile")
+        .is_file()
+    {
+        return;
+    }
+    let p = Project::temporary("kernel-generator");
+    let module = r#"#include <linux/module.h>
+#include "api.h"
+static int __init demo_init(void) { return demo_status(); }
+static void __exit demo_exit(void) {}
+module_init(demo_init);
+module_exit(demo_exit);
+MODULE_LICENSE("GPL");
+"#;
+    p.write("src/kernel-module/sample/entry.c", module)
+        .write("src/kernel-module/standalone.c", module)
+        .write(
+            "easypp/generate.py",
+            r#"import json, sys
+from pathlib import Path
+if sys.argv[1] == "plan":
+    print(json.dumps([dict(component="src/kernel-module/"+key, name=name,
+        outputs=["api.h", "nested/helper.c"])
+        for name, key in [("single", "standalone.c"), ("folder", "sample")]]))
+else:
+    out = Path(sys.argv[3])
+    (out/"api.h").write_text("int demo_status(void);\n")
+    (out/"nested").mkdir(exist_ok=True)
+    (out/"nested/helper.c").write_text('#include "api.h"\nint demo_status(void) { return 0; }\n')
+"#,
+        );
+    p.ok(&["build"]);
+    for name in ["sample", "standalone"] {
+        assert!(p.exists(&format!("build/kernel-module/{release}/{name}.ko")));
+    }
+    assert!(!p.ok(&["build"]).contains("Generating"));
+}

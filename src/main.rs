@@ -327,6 +327,45 @@ fn run_action(
             return Ok(exit_code(status));
         }
     }
+    let firmware = cfg!(target_os = "linux")
+        && opts.cross.is_none()
+        && (opts.board.is_some() || root.join(firmware::SOURCE_DIR).is_dir())
+        && (full_build
+            || (matches!(action, Actions::Run(_))
+                && (opts.board.is_some() || !root.join(BIN_DIR).is_dir())));
+    if firmware
+        && let Actions::Run(args) = &action
+        && (args.name.is_some() || !args.args.is_empty())
+    {
+        return Err("firmware has no command-line arguments; select it with --board".into());
+    }
+    let kernel = matches!(action, Actions::KernelTest { .. })
+        || (full_build && opts.board.is_none() && root.join(kernel::SOURCE_DIR).is_dir());
+    let userspace = match &action {
+        Actions::KernelTest { program, .. } => program.as_ref().map(|name| ExecutableSelection {
+            binaries: true,
+            tests: false,
+            name: Some(name.clone()),
+        }),
+        _ if firmware && (opts.board.is_some() || !full_build) => None,
+        // A firmware-only project can share src/libs without a host toolchain.
+        _ if firmware
+            && !write_report
+            && !kernel
+            && !root.join(BIN_DIR).is_dir()
+            && !root.join(TESTS_DIR).is_dir() =>
+        {
+            None
+        }
+        _ if kernel && !has_userspace(&root) => None,
+        _ => Some(executables),
+    };
+    let selection = project::BuildSelection {
+        userspace,
+        firmware,
+        kernel,
+    };
+
     let builds_project = matches!(
         action,
         Actions::Build { .. }
@@ -337,8 +376,11 @@ fn run_action(
     );
     let prepare_host = builds_project && expected.is_none() && opts.cross.is_none();
     #[cfg(target_os = "linux")]
-    if prepare_host && opts.board.is_none() && !matches!(action, Actions::Install { .. }) {
-        hpc::resolve(&root, &executables, opts.verbose, opts.provision)?;
+    if prepare_host
+        && !matches!(action, Actions::Install { .. })
+        && let Some(executables) = &selection.userspace
+    {
+        hpc::resolve(&root, executables, opts.verbose, opts.provision)?;
     }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 
@@ -398,53 +440,10 @@ fn run_action(
         return Err("kernel modules and firmware currently require Linux".into());
     }
     #[cfg(target_os = "linux")]
-    if opts.cross.is_none() && (opts.board.is_some() || Path::new(firmware::SOURCE_DIR).is_dir()) {
-        match &action {
-            Actions::Build { .. } if !selected_build => {
-                firmware::build(&opts)?;
-                if opts.board.is_some()
-                    || (!write_report
-                        && !Path::new(BIN_DIR).is_dir()
-                        && !Path::new(TESTS_DIR).is_dir()
-                        && !Path::new(kernel::SOURCE_DIR).is_dir())
-                {
-                    return Ok(ExitCode::SUCCESS);
-                }
-            }
-            Actions::Run(args) if opts.board.is_some() || !Path::new(BIN_DIR).is_dir() => {
-                if args.name.is_some() || !args.args.is_empty() {
-                    return Err(
-                        "firmware has no command-line arguments; select it with --board".into(),
-                    );
-                }
-                return firmware::run(&mut opts);
-            }
-            _ => {}
-        }
-    }
-    #[cfg(target_os = "linux")]
-    if let Actions::KernelTest { timeout, program } = action {
-        kernel::test(
-            &root,
-            &opts,
-            Duration::from_secs(timeout),
-            program.as_deref(),
-        )?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    #[cfg(target_os = "linux")]
-    if full_build && Path::new(kernel::SOURCE_DIR).is_dir() {
-        kernel::build(&root, &opts)?;
-        if !has_userspace(&root) {
-            return Ok(ExitCode::SUCCESS);
-        }
-    }
-
-    #[cfg(target_os = "linux")]
     if let Some(destination) = &destination {
         destination.recover_pending()?;
     }
-    if prepare_host {
+    if prepare_host && selection.userspace.is_some() {
         dependency::ensure_installed(&root, &opts)?;
     }
     // A package can change its flags without changing its version or the
@@ -453,12 +452,14 @@ fn run_action(
         opts.cache = false;
     }
     let generation = match action {
-        _ if builds_project || matches!(action, Actions::Lint) => Generation::Build,
+        _ if builds_project || matches!(action, Actions::Lint | Actions::KernelTest { .. }) => {
+            Generation::Build
+        }
         Actions::ExportCmake { .. } => Generation::Export,
         _ => Generation::Skip,
     };
     let project =
-        project::load_selected(&root, &opts, executables, generation).map_err(|error| {
+        project::load_selected(&root, &opts, &selection, generation).map_err(|error| {
             if expected.is_some() {
                 format!("frozen build: {error}")
             } else {
@@ -472,6 +473,17 @@ fn run_action(
             test,
             ..
         } => {
+            #[cfg(target_os = "linux")]
+            if selection.firmware {
+                firmware::build(&project, &opts)?;
+            }
+            #[cfg(target_os = "linux")]
+            if selection.kernel {
+                kernel::build(&project, &opts)?;
+            }
+            if selection.userspace.is_none() {
+                return Ok(ExitCode::SUCCESS);
+            }
             if libs && project.libs.is_empty() {
                 return Err("no project libraries found".into());
             }
@@ -494,6 +506,18 @@ fn run_action(
             build_with_report(&project, &opts, &targets, kind, write_report, expected)?;
             Ok(ExitCode::SUCCESS)
         }
+        #[cfg(target_os = "linux")]
+        Actions::KernelTest { timeout, program } => {
+            kernel::test(
+                &project,
+                &opts,
+                Duration::from_secs(timeout),
+                program.as_deref(),
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        #[cfg(target_os = "linux")]
+        Actions::Run(_) if selection.firmware => firmware::run(&project, &mut opts),
         Actions::Run(args) | Actions::Debug(args) => {
             run_bin(&project, &mut opts, &args, &invoked_from, debug)
         }
@@ -584,7 +608,7 @@ fn pick_target<'a>(
     name: Option<&str>,
     with_tests: bool,
 ) -> Result<&'a Target, String> {
-    // load_selected already restricted the project to the requested executables.
+    // Discovery already restricted the project to the requested executables.
     match name {
         Some(name) => project
             .targets()

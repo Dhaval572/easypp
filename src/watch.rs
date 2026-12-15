@@ -11,11 +11,7 @@
 //! needs no platform-specific API and is cheap for projects this size.
 
 use easypp_build::{builder, project};
-use easypp_core::{
-    layout::{ExecutableSelection, walk_all},
-    options::Options,
-    project_config, ui,
-};
+use easypp_core::{layout::walk_all, options::Options, project_config, ui};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -63,7 +59,7 @@ fn regenerate(root: &Path, opts: &Options, first: bool, inputs: &mut BTreeSet<Pa
     let project = match project::load_selected(
         root,
         opts,
-        ExecutableSelection::ALL,
+        &project::BuildSelection::USERSPACE,
         project::Generation::Watch(inputs),
     ) {
         Ok(project) => project,

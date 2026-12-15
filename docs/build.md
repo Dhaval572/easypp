@@ -113,7 +113,7 @@ CMake exports generate the bindings in their build directories.
 
 Put a Python script at `easypp/generate.py` when the project needs a custom
 generation step. Python 3 is required for projects with this script. Build,
-run, test, install, lint, and watch can execute the hook with your user
+run, test, kernel-test, install, lint, and watch can execute the hook with your user
 permissions.
 
 Easypp calls the script with two forms:
@@ -136,6 +136,13 @@ a template into a header for the program in `src/bin/demo/` declares:
   }
 ]
 ```
+
+Use an existing component path. For [firmware and kernel modules](platforms.md),
+use `src/firmware/<board>`, `src/kernel-module/<name>.c`, or
+`src/kernel-module/<name>`. A mixed build plans the jobs once before
+compiling any target. Selecting a board runs jobs for that board and
+project libraries. A user-space build such as `easypp build --binaries`
+skips board and kernel jobs.
 
 Paths in `inputs` are relative to the project root. `outputs` and optional
 `generated_inputs` are relative to the component's generated directory.
