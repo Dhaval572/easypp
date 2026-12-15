@@ -46,37 +46,43 @@ pub struct Plan {
     pub imports: BTreeSet<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
+    pub path: &'a Path,
+    pub component: &'a Path,
+    pub library: Option<&'a str>,
+}
+
 impl Modules {
-    pub fn discover(
-        sources: impl Iterator<Item = (PathBuf, Option<String>)>,
+    pub(crate) fn discover<'a>(
+        sources: impl Iterator<Item = Source<'a>>,
         opts: &Options,
         system: &easypp_deps::system::Snapshot,
         cache_enabled: bool,
-        flags: impl FnMut(&Path, Option<&str>) -> Vec<String>,
+        flags: impl FnMut(Source<'a>) -> Vec<String>,
     ) -> Result<Self, String> {
         let mut graph = Self::default();
         let mut lexical = cache::Lexical::load(opts, cache_enabled);
         let mut sources: Vec<_> = sources
-            .filter(|(path, _)| Lang::of(path) == Some(Lang::Cpp))
-            .filter_map(|(path, library)| {
-                let unit = lexical.parse(&path)?;
-                Some((path, library, unit))
-            })
+            .filter(|src| Lang::of(src.path) == Some(Lang::Cpp))
+            .filter_map(|src| lexical.parse(src.path).map(|unit| (src, unit)))
             .collect();
         lexical.save();
         // Direct declarations are a cheap indication that the project uses
         // named modules. The scanner can also find imports in included headers.
         if sources
             .iter()
-            .any(|(_, _, unit)| unit.provides.is_some() || !unit.imports.is_empty())
+            .any(|(_, unit)| unit.provides.is_some() || !unit.imports.is_empty())
         {
             scan_named_modules(&mut sources, opts, system, cache_enabled, flags);
         }
-        for (path, library, unit) in sources {
+        for (src, unit) in sources {
+            let path = src.path;
             if let Some(name) = &unit.provides
-                && let Some((previous, _)) = graph
-                    .providers
-                    .insert(name.clone(), (path.clone(), library))
+                && let Some((previous, _)) = graph.providers.insert(
+                    name.clone(),
+                    (path.to_path_buf(), src.library.map(str::to_owned)),
+                )
             {
                 return Err(format!(
                     "module '{name}' is provided by both {} and {}",
@@ -85,7 +91,7 @@ impl Modules {
                 ));
             }
             if unit.provides.is_some() || !unit.imports.is_empty() || !unit.headers.is_empty() {
-                graph.units.insert(path, unit);
+                graph.units.insert(path.to_path_buf(), unit);
             }
         }
         if opts.cross.is_some() && !graph.units.is_empty() {
@@ -329,12 +335,12 @@ struct ScanEntry<'a> {
     arguments: Vec<String>,
 }
 
-fn scan_named_modules(
-    sources: &mut [(PathBuf, Option<String>, Unit)],
+fn scan_named_modules<'a>(
+    sources: &mut [(Source<'a>, Unit)],
     opts: &Options,
     system: &easypp_deps::system::Snapshot,
     cache_enabled: bool,
-    mut flags: impl FnMut(&Path, Option<&str>) -> Vec<String>,
+    mut flags: impl FnMut(Source<'a>) -> Vec<String>,
 ) {
     if !toolchain::clang_cpp() {
         return;
@@ -349,10 +355,11 @@ fn scan_named_modules(
         .iter()
         .enumerate()
         // P1689 can't scan a header-unit import before its PCM exists.
-        .filter(|(_, (_, _, unit))| unit.headers.is_empty())
-        .map(|(index, (src, library, unit))| {
+        .filter(|(_, (_, unit))| unit.headers.is_empty())
+        .map(|(index, (source, unit))| {
             let output = format!("easypp-scan-{index}.o");
-            let mut arguments = flags(src, library.as_deref());
+            let src = source.path;
+            let mut arguments = flags(*source);
             if unit.provides.is_some()
                 || matches!(
                     src.extension().and_then(|s| s.to_str()),
@@ -544,11 +551,11 @@ fn scan_inputs(depfiles: &[PathBuf], root: &Path) -> Option<BTreeSet<PathBuf>> {
 }
 
 fn apply_scan_rules(
-    sources: &mut [(PathBuf, Option<String>, Unit)],
+    sources: &mut [(Source<'_>, Unit)],
     rules: impl IntoIterator<Item = cache::Rule>,
 ) {
     for rule in rules {
-        if let Some((_, _, unit)) = sources.get_mut(rule.index) {
+        if let Some((_, unit)) = sources.get_mut(rule.index) {
             unit.provides = rule.provides;
             unit.imports = rule.imports;
         }

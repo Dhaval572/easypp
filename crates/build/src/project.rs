@@ -435,72 +435,61 @@ fn discover(
     let mut bins = collect(executables.binaries, Kind::Bin)?;
     let mut tests = collect(executables.tests, Kind::Test)?;
     let mut scan_flags = HashMap::new();
+    use crate::modules::Source;
+    let library_sources = libs.values().flat_map(|lib| {
+        lib.build.sources.iter().map(|path| Source {
+            path,
+            component: &lib.dir,
+            library: Some(&lib.name),
+        })
+    });
+    let program_sources = bins.iter().chain(&tests).flat_map(|target| {
+        target.build.sources.iter().map(|path| Source {
+            path,
+            component: &target.entry,
+            library: None,
+        })
+    });
     let modules = crate::modules::Modules::discover(
-        libs.values()
-            .flat_map(|lib| {
-                lib.build
-                    .sources
-                    .iter()
-                    .cloned()
-                    .map(|src| (src, Some(lib.name.clone())))
-            })
-            .chain(
-                bins.iter()
-                    .chain(&tests)
-                    .flat_map(|target| target.build.sources.iter().cloned())
-                    .map(|src| (src, None)),
-            ),
+        library_sources.chain(program_sources),
         opts,
         system.snapshot(),
         cache.is_some(),
-        |src, owner| {
-            let component = owner
-                .map(|name| libs[name].dir.as_path())
-                .unwrap_or_else(|| {
-                    generated
-                        .owner(src)
-                        .or_else(|| {
-                            src.ancestors().find(|path| {
-                                path.parent().is_some_and(|parent| {
-                                    parent == Path::new(BIN_DIR) || parent == Path::new(TESTS_DIR)
-                                })
-                            })
-                        })
-                        .unwrap_or(src)
-                });
-            let flags = scan_flags
-                .entry(component.to_path_buf())
-                .or_insert_with(|| {
-                    // Resolve ordinary includes first so the scanner sees installed
-                    // package headers and any defines those packages supply.
-                    let empty = crate::modules::Modules::default();
-                    let mut pending = vec![component.to_path_buf()];
-                    let mut visited = HashSet::new();
-                    let mut dependencies = BTreeSet::new();
-                    while let Some(path) = pending.pop() {
-                        if !visited.insert(path.clone()) {
-                            continue;
-                        }
-                        let files = &inventory[&path];
-                        let scan = resolver.scan(
-                            files,
-                            None,
-                            &empty,
-                            None,
-                            None,
-                            generated.include_dir(&path),
-                        );
-                        dependencies.extend(
-                            scan.external
-                                .iter()
-                                .filter_map(|header| system.resolve(header)),
-                        );
-                        pending.extend(scan.libs.iter().map(|name| libs[name].dir.clone()));
+        |Source {
+             path: src,
+             component,
+             library,
+         }| {
+            let flags = scan_flags.entry(component).or_insert_with(|| {
+                // Resolve ordinary includes first so the scanner sees installed
+                // package headers and any defines those packages supply.
+                let empty = crate::modules::Modules::default();
+                let mut pending = vec![component];
+                let mut visited = HashSet::new();
+                let mut dependencies = BTreeSet::new();
+                while let Some(path) = pending.pop() {
+                    if !visited.insert(path) {
+                        continue;
                     }
-                    let mut flags: Vec<_> = generated.include_flags(component).collect();
-                    flags.extend(component_compile_flags(&system, opts, &dependencies, owner));
-                    flags
-                });
+                    let files = &inventory[path];
+                    let scan =
+                        resolver.scan(files, None, &empty, None, None, generated.include_dir(path));
+                    dependencies.extend(
+                        scan.external
+                            .iter()
+                            .filter_map(|header| system.resolve(header)),
+                    );
+                    pending.extend(scan.libs.iter().map(|name| libs[name].dir.as_path()));
+                }
+                let mut flags: Vec<_> = generated.include_flags(component).collect();
+                flags.extend(component_compile_flags(
+                    &system,
+                    opts,
+                    &dependencies,
+                    library,
+                ));
+                flags
+            });
             let mut flags = crate::builder::source_flags(opts, src, &system_includes, flags);
             flags.extend(project_config::compile_options(&configuration.compile, src).cloned());
             flags

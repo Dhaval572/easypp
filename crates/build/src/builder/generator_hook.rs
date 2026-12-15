@@ -102,13 +102,6 @@ impl Generated {
         )
     }
 
-    pub(crate) fn owner(&self, file: &Path) -> Option<&Path> {
-        self.components
-            .iter()
-            .find(|(_, part)| file.starts_with(&part.directory))
-            .map(|(component, _)| component.as_path())
-    }
-
     pub(crate) fn written_files(&self) -> impl Iterator<Item = &PathBuf> {
         self.components
             .values()
