@@ -295,7 +295,6 @@ impl Resolver {
             moc,
             defines_main,
             macro_sources,
-            generated: generated.map(Path::to_path_buf),
         }
     }
 }
@@ -311,5 +310,4 @@ pub(super) struct Scan {
     /// One of its own files defines main().
     pub(super) defines_main: bool,
     pub(super) macro_sources: Vec<PathBuf>,
-    pub(super) generated: Option<PathBuf>,
 }

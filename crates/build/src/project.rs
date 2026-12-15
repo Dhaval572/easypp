@@ -306,21 +306,6 @@ pub fn shared_export_symbol(name: &str) -> String {
     format!("{prefix}{identifier}_EXPORTS")
 }
 
-fn component_compile_flags(
-    system: &System,
-    opts: &Options,
-    deps: &BTreeSet<SysDep>,
-    library: Option<&str>,
-) -> Vec<String> {
-    let mut flags = system.compile_flags(deps);
-    if opts.shared
-        && let Some(name) = library
-    {
-        flags.push(format!("-D{}", shared_export_symbol(name)));
-    }
-    flags
-}
-
 /// Discovers the project from the current directory. With a cache,
 /// unchanged files are not re-read and the system is not re-detected.
 fn discover(
@@ -417,7 +402,7 @@ fn discover(
         opts,
         &system,
         &system_includes,
-        generated.library_root(),
+        &generated,
         &configuration.compile,
         cache.is_some(),
     );
@@ -484,18 +469,9 @@ fn discover(
                     );
                     pending.extend(scan.libs.iter().map(|name| libs[name].dir.as_path()));
                 }
-                let mut flags: Vec<_> = generated.include_flags(component).collect();
-                flags.extend(component_compile_flags(
-                    &system,
-                    opts,
-                    &dependencies,
-                    library,
-                ));
-                flags
+                includes.compile_flags(component, &dependencies, library)
             });
-            let mut flags = crate::builder::source_flags(opts, src, &system_includes, flags);
-            flags.extend(project_config::compile_options(&configuration.compile, src).cloned());
-            flags
+            includes.source_flags(src, flags)
         },
     )?;
     let scan = |entry: &Path, library: Option<&str>, build: &BuildInputs| {
@@ -539,7 +515,7 @@ fn discover(
                 .then(|| includes.codegen_include(&crate::builder::lib_key(&lib.name)))
                 .into_iter()
                 .collect();
-            (Some(lib.name.as_str()), scan, flags)
+            (lib.dir.as_path(), Some(lib.name.as_str()), scan, flags)
         }),
     );
     for (lib, scan) in scans {
@@ -585,7 +561,7 @@ fn discover(
                     flags.extend(includes.library_includes(&libs[&name]));
                 }
             }
-            (None, scan, flags)
+            (target.entry.as_path(), None, scan, flags)
         }),
     );
     for (target, scan) in scans {
@@ -651,10 +627,7 @@ fn discover(
         // Keep first-use order for linking and sorted dependencies for compiler flags.
         let mut used = BTreeSet::new();
         ordered.retain(|dep| used.insert(dep.clone()));
-        build.cflags.extend(generated.include_flags(entry));
-        build
-            .cflags
-            .extend(component_compile_flags(&system, opts, &used, library));
+        build.cflags = includes.compile_flags(entry, &used, library);
         let link = library.is_none() || opts.shared;
         let qml = sdk_metatypes
             .as_deref()

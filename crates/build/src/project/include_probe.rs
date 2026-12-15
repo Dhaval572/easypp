@@ -1,16 +1,17 @@
 //! Compiler dependency probes for macro-expanded includes and their cached results.
 
 use super::{
-    component_compile_flags,
+    Generated,
     includes::{Resolver, Scan},
+    shared_export_symbol,
 };
 use crate::builder;
 use easypp_core::project_config::{self, CompileRule};
 use easypp_core::{depfile, generated, options::Options, parallel, process, source::Lang, ui};
-use easypp_deps::system::System;
+use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,7 +21,7 @@ pub(super) struct IncludeProbe<'a> {
     opts: &'a Options,
     system: &'a System,
     system_includes: &'a [PathBuf],
-    generated_libraries: Option<&'a Path>,
+    generated: &'a Generated,
     compile: &'a [CompileRule],
     cache: Option<OnceCell<RefCell<ProbeCache>>>,
 }
@@ -30,7 +31,7 @@ impl<'a> IncludeProbe<'a> {
         opts: &'a Options,
         system: &'a System,
         system_includes: &'a [PathBuf],
-        generated_libraries: Option<&'a Path>,
+        generated: &'a Generated,
         compile: &'a [CompileRule],
         cache_enabled: bool,
     ) -> Self {
@@ -38,20 +39,43 @@ impl<'a> IncludeProbe<'a> {
             opts,
             system,
             system_includes,
-            generated_libraries,
+            generated,
             compile,
             cache: cache_enabled.then(OnceCell::new),
         }
+    }
+
+    /// Keep discovery and compilation on the same include paths and shared-library defines.
+    pub(super) fn compile_flags(
+        &self,
+        entry: &Path,
+        deps: &BTreeSet<SysDep>,
+        library: Option<&str>,
+    ) -> Vec<String> {
+        let mut flags: Vec<_> = self.generated.include_flags(entry).collect();
+        flags.extend(self.system.compile_flags(deps));
+        if self.opts.shared
+            && let Some(name) = library
+        {
+            flags.push(format!("-D{}", shared_export_symbol(name)));
+        }
+        flags
+    }
+
+    pub(super) fn source_flags(&self, src: &Path, flags: &[String]) -> Vec<String> {
+        let mut args = builder::source_flags(self.opts, src, self.system_includes, flags);
+        args.extend(project_config::compile_options(self.compile, src).cloned());
+        args
     }
 
     /// One worker queue for all components that need compiler expansion.
     pub(super) fn expand_macros<'s>(
         &self,
         resolver: &Resolver,
-        scans: impl Iterator<Item = (Option<&'s str>, &'s mut Scan, Vec<String>)>,
+        scans: impl Iterator<Item = (&'s Path, Option<&'s str>, &'s mut Scan, Vec<String>)>,
     ) {
         let scans: Vec<_> = scans
-            .filter(|(_, scan, _)| !scan.macro_sources.is_empty())
+            .filter(|(_, _, scan, _)| !scan.macro_sources.is_empty())
             .collect();
         if scans.is_empty() {
             return;
@@ -64,25 +88,13 @@ impl<'a> IncludeProbe<'a> {
         });
         let mut inputs = HashMap::new();
         let mut jobs = Vec::new();
-        for (index, (library, scan, extra_flags)) in scans.iter().enumerate() {
+        for (index, (entry, library, scan, extra_flags)) in scans.iter().enumerate() {
             let dependencies = scan
                 .external
                 .iter()
                 .filter_map(|header| self.system.resolve(header))
                 .collect();
-            let mut flags: Vec<_> = scan
-                .generated
-                .as_deref()
-                .into_iter()
-                .chain(self.generated_libraries)
-                .map(|dir| format!("-I{}", dir.display()))
-                .collect();
-            flags.extend(component_compile_flags(
-                self.system,
-                self.opts,
-                &dependencies,
-                *library,
-            ));
+            let mut flags = self.compile_flags(entry, &dependencies, *library);
             flags.extend_from_slice(extra_flags);
             for src in scan
                 .macro_sources
@@ -90,8 +102,7 @@ impl<'a> IncludeProbe<'a> {
                 .map(PathBuf::as_path)
                 .filter(|src| matches!(Lang::of(src), Some(Lang::C | Lang::Cpp)))
             {
-                let mut args = builder::source_flags(self.opts, src, self.system_includes, &flags);
-                args.extend(project_config::compile_options(self.compile, src).cloned());
+                let args = self.source_flags(src, &flags);
                 let key = cache.as_mut().map(|cache| cache.key(&args));
                 if let Some(entry) = cache.as_ref().and_then(|cache| cache.entries.get(src))
                     && Some(entry.key) == key
@@ -153,7 +164,7 @@ impl<'a> IncludeProbe<'a> {
                 }
             }
         }
-        for ((own, scan, _), paths) in scans.into_iter().zip(headers) {
+        for ((_, own, scan, _), paths) in scans.into_iter().zip(headers) {
             scan.libs.extend(
                 paths
                     .iter()
