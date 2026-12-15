@@ -366,7 +366,7 @@ pub(crate) fn generate(
     prune_generated(opts, selection, &generated);
     let easypp = std::env::current_exe()
         .map_err(|error| format!("cannot locate easypp for {SCRIPT}: {error}"))?;
-    let runner = JobRunner::new(opts);
+    let runner = JobRunner::new(opts, None);
     let completed = graph.run(opts.jobs, |plan| {
         match generation_job(plan, root, &python, &easypp) {
             Ok(Some(job)) => runner.run(job),
@@ -374,7 +374,7 @@ pub(crate) fn generate(
             Err(error) => runner.fail(error),
         }
     });
-    runner.finish(None, false)?;
+    runner.finish()?;
     if !completed {
         return Err(format!("{SCRIPT} could not schedule all jobs"));
     }
@@ -428,7 +428,6 @@ fn generation_job(
             cmd,
             stdout: false,
             track_auxiliary: false,
-            compiler: false,
         }),
     )
 }

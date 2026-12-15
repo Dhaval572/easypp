@@ -414,7 +414,6 @@ pub(super) fn run_codegen(
     }
     for stage in Stage::ALL {
         run_generated(
-            project,
             opts,
             project_steps
                 .iter()
@@ -430,7 +429,6 @@ pub(super) fn run_codegen(
 }
 
 fn run_generated<'a>(
-    project: &Project,
     opts: &Options,
     steps: impl Iterator<Item = &'a CodegenStep>,
 ) -> Result<(), String> {
@@ -450,12 +448,11 @@ fn run_generated<'a>(
             output: s.output.clone(),
             additional_outputs: s.additional_outputs.clone(),
             cmd: s.cmd.iter().map(Into::into).collect(),
-            compiler: false,
             stdout: s.stdout,
             track_auxiliary: s.track_auxiliary,
         })
         .collect();
-    run_jobs(jobs, opts, Some(project))
+    run_jobs(jobs, opts, None)
 }
 
 fn depfile_stale(path: &Path, output: &Path, tool: &str) -> bool {

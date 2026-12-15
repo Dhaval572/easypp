@@ -98,7 +98,6 @@ fn header_job(
         output,
         additional_outputs: vec![depfile],
         cmd: cmd.into_iter().map(Into::into).collect(),
-        compiler: true,
         stdout: false,
         track_auxiliary: false,
     })
@@ -168,7 +167,6 @@ fn source_job(
         output: obj,
         additional_outputs: std::iter::once(depfile).chain(bmi).collect(),
         cmd: cmd.into_iter().map(Into::into).collect(),
-        compiler: true,
         stdout: false,
         track_auxiliary: false,
     })
@@ -233,7 +231,7 @@ pub(super) fn compile_units<'a>(
         }
     }
 
-    let runner = JobRunner::new(opts);
+    let runner = JobRunner::new(opts, Some(project));
     let complete = parallel::for_each_ready(tasks, opts.jobs, |task| {
         // Check timestamps after the producers have finished. Any BMI they
         // rebuilt is now visible to the importer's freshness check.
@@ -245,7 +243,7 @@ pub(super) fn compile_units<'a>(
         };
         job.is_none_or(|job| runner.run(job))
     });
-    runner.finish(Some(project), true)?;
+    runner.finish()?;
     if !complete {
         return Err("could not schedule all compilation dependencies".into());
     }

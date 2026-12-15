@@ -20,8 +20,6 @@ pub(super) struct Job {
     pub(super) cmd: Vec<OsString>,
     pub(super) stdout: bool,
     pub(super) track_auxiliary: bool,
-    /// Compiler jobs get colour diagnostics.
-    pub(super) compiler: bool,
 }
 
 pub(super) fn outputs_up_to_date(
@@ -39,13 +37,9 @@ pub(super) fn outputs_up_to_date(
 pub(super) fn run_jobs(
     jobs: Vec<Job>,
     opts: &Options,
-    project: Option<&Project>,
+    compiling: Option<&Project>,
 ) -> Result<(), String> {
-    let Some(first) = jobs.first() else {
-        return Ok(());
-    };
-    let compiling = first.compiler;
-    let runner = JobRunner::new(opts);
+    let runner = JobRunner::new(opts, compiling);
     parallel::for_each_while(
         jobs.into_iter(),
         opts.jobs,
@@ -54,20 +48,23 @@ pub(super) fn run_jobs(
             runner.run(job);
         },
     );
-    runner.finish(project, compiling)
+    runner.finish()
 }
 
 pub(super) struct JobRunner<'a> {
     opts: &'a Options,
+    /// Compiler batches use the project for diagnostic hints.
+    compiling: Option<&'a Project>,
     failures: AtomicUsize,
     job_error: Mutex<Option<String>>,
     failed_output: Mutex<String>,
 }
 
 impl<'a> JobRunner<'a> {
-    pub(super) fn new(opts: &'a Options) -> Self {
+    pub(super) fn new(opts: &'a Options, compiling: Option<&'a Project>) -> Self {
         Self {
             opts,
+            compiling,
             failures: AtomicUsize::new(0),
             job_error: Mutex::new(None),
             failed_output: Mutex::new(String::new()),
@@ -102,7 +99,7 @@ impl<'a> JobRunner<'a> {
             &job.additional_outputs,
             &job.cmd,
             self.opts,
-            job.compiler,
+            self.compiling.is_some(),
         )?;
         let mut err = std::io::stderr().lock();
         if !job.stdout || !out.status.success() {
@@ -135,11 +132,15 @@ impl<'a> JobRunner<'a> {
         Ok(true)
     }
 
-    pub(super) fn finish(self, project: Option<&Project>, compiling: bool) -> Result<(), String> {
+    pub(super) fn finish(self) -> Result<(), String> {
         if let Some(error) = self.job_error.into_inner().unwrap() {
             return Err(error);
         }
-        if compiling && let Some(project) = project {
+        let failures = self.failures.into_inner();
+        if failures == 0 {
+            return Ok(());
+        }
+        let what = if let Some(project) = self.compiling {
             let diagnostics = self.failed_output.into_inner().unwrap();
             if project.cuda.is_some()
                 && let Some(hint) = crate::cuda::host_compiler_hint(&diagnostics)
@@ -149,10 +150,11 @@ impl<'a> JobRunner<'a> {
             for hint in hints::compile(project, &diagnostics) {
                 ui::help(&hint);
             }
-        }
-        let what = if compiling { "compile" } else { "be generated" };
-        match self.failures.into_inner() {
-            0 => Ok(()),
+            "compile"
+        } else {
+            "be generated"
+        };
+        match failures {
             1 => Err(format!("a file failed to {what}; fix the errors above")),
             n => Err(format!("{n} files failed to {what}; fix the errors above")),
         }
