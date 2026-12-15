@@ -51,7 +51,7 @@ pub struct Library {
     /// Internal libraries this library includes headers from.
     pub deps: BTreeSet<String>,
     /// System libraries this library includes headers from.
-    pub system: BTreeSet<SysDep>,
+    pub system: Vec<SysDep>,
     /// Flags for direct CMake-only dependencies that have no pkg-config entry.
     pub native_flags: Flags,
     pub(crate) header_libraries: BTreeMap<String, Option<SysDep>>,
@@ -90,7 +90,7 @@ impl Library {
                 .cloned()
                 .collect(),
             deps: BTreeSet::new(),
-            system: BTreeSet::new(),
+            system: Vec::new(),
             native_flags: Flags::default(),
             header_libraries: BTreeMap::new(),
             cflags: Vec::new(),
@@ -577,12 +577,13 @@ fn discover(
         lib.deps
             .extend(modules.libraries(&lib.sources, Some(&lib.name))?);
         lib.header_libraries = header_libraries;
-        lib.system = lib.header_libraries.values().flatten().cloned().collect();
+        let mut direct: BTreeSet<_> = lib.header_libraries.values().flatten().cloned().collect();
+        direct.extend(codegen.packages(&system)?);
         if crate::cuda::contains_sources(&lib.sources) {
-            lib.system.insert(SysDep::CudaRuntime);
+            direct.insert(SysDep::CudaRuntime);
         }
-        lib.system.extend(codegen.packages(&system)?);
-        lib.native_flags = system.native_flags(&lib.system);
+        lib.native_flags = system.native_flags(&direct);
+        lib.system = direct.into_iter().collect();
         lib.codegen = codegen;
     }
     let lib_order = topo_order(&libs)?;
@@ -894,32 +895,25 @@ fn discover_targets(
             ctx.soap,
         )?;
 
-        let mut system: Vec<SysDep> = Vec::new();
         let header_libraries = header_libraries(ctx.system, scan.external, &name, ctx.libs)?;
-        let own = header_libraries.values().flatten().cloned();
-        let from_libs = libs.iter().flat_map(|l| ctx.libs[l].system.iter().cloned());
-        for dep in own.chain(from_libs) {
-            // A GoogleTest/Catch2 test without its own main() gets the
-            // framework's (gtest_main, catch2-with-main).
-            let deps = if scan.defines_main {
-                vec![dep]
-            } else {
-                ctx.system.with_main(&dep)
-            };
-            for dep in deps {
-                if !system.contains(&dep) {
-                    system.push(dep);
-                }
-            }
+        let own = header_libraries.values().flatten();
+        let inherited = libs.iter().flat_map(|name| &ctx.libs[name].system);
+        let deps = own.chain(inherited);
+        // Only dependencies from includes or libraries can supply a missing main().
+        let mut system: Vec<_> = if scan.defines_main {
+            deps.cloned().collect()
+        } else {
+            deps.flat_map(|dep| ctx.system.with_main(dep)).collect()
+        };
+        system.extend(codegen.packages(ctx.system)?);
+        if crate::cuda::contains_sources(&sources) {
+            system.push(SysDep::CudaRuntime);
         }
-        let cuda = crate::cuda::contains_sources(&sources).then_some(SysDep::CudaRuntime);
-        for dep in codegen.packages(ctx.system)?.into_iter().chain(cuda) {
-            if !system.contains(&dep) {
-                system.push(dep);
-            }
-        }
+        // Keep first-use order for linking and sorted dependencies for compiler flags.
+        let mut used = BTreeSet::new();
+        system.retain(|dep| used.insert(dep.clone()));
         let mut cflags: Vec<_> = ctx.generated.include_flags(&entry).collect();
-        cflags.extend(ctx.system.compile_flags(&system.iter().cloned().collect()));
+        cflags.extend(ctx.system.compile_flags(&used));
         let link_flags = ctx.system.link_flags(&system);
 
         let targets = match kind {
