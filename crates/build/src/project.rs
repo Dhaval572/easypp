@@ -321,53 +321,38 @@ fn discover(
     let mut configuration = project_config::read(root)?;
     let mut libs = BTreeMap::new();
     let mut inventory = HashMap::new();
-    for entry in sorted_entries(Path::new(LIBS_DIR)) {
-        if project_config::excluded(&configuration.exclude, &entry) {
-            continue;
-        }
-        if !entry.is_dir() {
-            if Lang::of(&entry).is_some() {
-                ui::warn(&format!(
-                    "ignoring {}: library code must live in a folder, e.g. src/libs/<name>/",
-                    entry.display()
-                ));
-            }
-            continue;
-        }
-        let files = component_files(
-            &entry,
-            generated.files(&entry),
-            &configuration.exclude,
-            Path::new(""),
-        );
-        let lib = Library::new(file_name(&entry), entry.clone(), &files, false);
-        inventory.insert(entry, files);
-        libs.insert(lib.name.clone(), lib);
-    }
-
-    // Third-party: each folder (or its include/ sub-folder) is a system include
-    // path, and each folder is a library: header-only, or compiled from the
-    // sources in it or its src/ (see thirdparty_files).
     let mut system_includes = Vec::new();
-    let thirdparty = Path::new(THIRDPARTY_DIR);
-    if thirdparty.is_dir() {
-        system_includes.push(thirdparty.to_path_buf());
-        for entry in sorted_entries(thirdparty) {
-            if !entry.is_dir() || project_config::excluded(&configuration.exclude, &entry) {
+    for (base, third_party) in [(LIBS_DIR, false), (THIRDPARTY_DIR, true)] {
+        let base = Path::new(base);
+        if third_party && base.is_dir() {
+            system_includes.push(base.to_owned());
+        }
+        for entry in sorted_entries(base) {
+            if project_config::excluded(&configuration.exclude, &entry) {
+                continue;
+            }
+            if !entry.is_dir() {
+                if !third_party && Lang::of(&entry).is_some() {
+                    ui::warn(&format!(
+                        "ignoring {}: library code must live in a folder, e.g. src/libs/<name>/",
+                        entry.display()
+                    ));
+                }
                 continue;
             }
             let name = file_name(&entry);
-            if libs.contains_key(&name) {
+            if third_party && libs.contains_key(&name) {
                 return Err(format!(
                     "src/libs/{name} and src/thirdparty/{name} have the same name; rename one"
                 ));
             }
-            let mut files = thirdparty_files(&entry);
-            files.retain(|file| !project_config::excluded(&configuration.exclude, file));
-            let lib = Library::new(name, entry.clone(), &files, true);
-            system_includes.push(lib.include_root.clone());
-            libs.insert(lib.name.clone(), lib);
+            let files = component_files(&entry, &generated, &configuration.exclude, Path::new(""));
+            let lib = Library::new(name, entry.clone(), &files, third_party);
+            if third_party {
+                system_includes.push(lib.include_root.clone());
+            }
             inventory.insert(entry, files);
+            libs.insert(lib.name.clone(), lib);
         }
     }
 
@@ -731,18 +716,21 @@ fn compilation_sources(files: &[PathBuf]) -> Vec<PathBuf> {
 
 fn component_files(
     entry: &Path,
-    generated: &[PathBuf],
+    generated: &Generated,
     exclude: &[project_config::SourcePattern],
     root: &Path,
 ) -> Vec<PathBuf> {
-    let mut files = if entry.is_dir() {
+    let relative = entry.strip_prefix(root).unwrap_or(entry);
+    let mut files = if relative.starts_with(THIRDPARTY_DIR) {
+        thirdparty_files(entry)
+    } else if entry.is_dir() {
         walk(entry)
     } else {
         vec![entry.to_path_buf()]
     };
     files
         .retain(|file| !project_config::excluded(exclude, file.strip_prefix(root).unwrap_or(file)));
-    files.extend_from_slice(generated);
+    files.extend_from_slice(generated.files(relative));
     files
 }
 
@@ -772,7 +760,7 @@ fn collect_targets(
         if project_config::excluded(exclude, relative) {
             continue;
         }
-        let files = component_files(&entry, generated.files(relative), exclude, root);
+        let files = component_files(&entry, generated, exclude, root);
         let sources = compilation_sources(&files);
         if sources.is_empty()
             && !files
