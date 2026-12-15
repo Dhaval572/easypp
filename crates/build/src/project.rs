@@ -603,51 +603,49 @@ fn discover(
     let sdk_metatypes = tools
         .find(codegen::Tool::QmlTypeRegistrar)
         .and_then(qt::sdk_metatypes_directory);
-    for name in &lib_order {
-        let lib = &libs[name];
+    let resolve_flags = |build: &mut BuildInputs,
+                         entry: &Path,
+                         library: Option<&str>,
+                         ordered: &mut Vec<SysDep>| {
+        // Keep first-use order for linking and sorted dependencies for compiler flags.
+        let mut used = BTreeSet::new();
+        ordered.retain(|dep| used.insert(dep.clone()));
+        build.cflags.extend(generated.include_flags(entry));
+        build
+            .cflags
+            .extend(component_compile_flags(&system, opts, &used, library));
+        let link = library.is_none() || opts.shared;
         let qml = sdk_metatypes
             .as_deref()
-            .filter(|_| lib.build.codegen.qt.qml_module().is_some());
+            .filter(|_| build.codegen.qt.qml_module().is_some());
+        if link || qml.is_some() {
+            let flags = system.link_flags(ordered);
+            if let Some(directory) = qml {
+                build.codegen.qt.set_sdk_metatypes(directory, &flags);
+            }
+            if link {
+                build.link_flags = flags;
+            }
+        }
+    };
+    for name in &lib_order {
+        let lib = &libs[name];
         let closure = link_order(&lib.deps, &libs, &lib_order);
-        let deps = lib
+        let mut ordered = lib
             .build
             .system
             .iter()
-            .chain(closure.iter().flat_map(|name| &libs[name].build.system));
-        let mut used = BTreeSet::new();
-        let mut ordered = Vec::new();
-        for dep in deps {
-            if used.insert(dep.clone()) && (opts.shared || qml.is_some()) {
-                ordered.push(dep.clone());
-            }
-        }
+            .chain(closure.iter().flat_map(|name| &libs[name].build.system))
+            .cloned()
+            .collect();
         let lib = libs.get_mut(name).unwrap();
         lib.build.libs = closure;
-        lib.build.cflags.extend(generated.include_flags(&lib.dir));
-        lib.build
-            .cflags
-            .extend(component_compile_flags(&system, opts, &used, Some(name)));
-        if !opts.shared && qml.is_none() {
-            continue;
-        }
-        let flags = system.link_flags(&ordered);
-        if let Some(directory) = qml {
-            lib.build.codegen.qt.set_sdk_metatypes(directory, &flags);
-        }
-        if opts.shared {
-            lib.build.link_flags = flags;
-        }
+        resolve_flags(&mut lib.build, &lib.dir, Some(name), &mut ordered);
     }
-    if let Some(directory) = sdk_metatypes {
-        for target in bins.iter_mut().chain(&mut tests) {
-            if target.build.codegen.qt.qml_module().is_some() {
-                target
-                    .build
-                    .codegen
-                    .qt
-                    .set_sdk_metatypes(&directory, &target.build.link_flags);
-            }
-        }
+    for target in bins.iter_mut().chain(&mut tests) {
+        let mut ordered = std::mem::take(&mut target.build.system);
+        resolve_flags(&mut target.build, &target.entry, None, &mut ordered);
+        target.build.system = ordered;
     }
 
     let cuda = uses_cuda
@@ -884,14 +882,6 @@ fn discover_targets<'a>(
         if crate::cuda::contains_sources(&build.sources) {
             system.push(SysDep::CudaRuntime);
         }
-        // Keep first-use order for linking and sorted dependencies for compiler flags.
-        let mut used = BTreeSet::new();
-        system.retain(|dep| used.insert(dep.clone()));
-        build
-            .cflags
-            .extend(ctx.generated.include_flags(&target.entry));
-        build.cflags.extend(ctx.system.compile_flags(&used));
-        build.link_flags = ctx.system.link_flags(&system);
         build.system = system;
     }
     Ok(())
