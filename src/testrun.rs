@@ -56,7 +56,7 @@ pub fn snapshot(
     libraries: impl Iterator<Item = PathBuf>,
     binaries: &Path,
     catalogs: impl Iterator<Item = (PathBuf, PathBuf)>,
-) -> std::result::Result<tempfile::TempDir, String> {
+) -> Result<tempfile::TempDir, String> {
     let stage = tempfile::Builder::new()
         .prefix(".easypp-tests-")
         .tempdir_in(root)
@@ -101,7 +101,7 @@ enum Outcome {
     Error(String),
 }
 
-struct Result {
+struct TestResult {
     name: String,
     outcome: Outcome,
     output: Vec<u8>,
@@ -109,7 +109,7 @@ struct Result {
 }
 
 pub struct Suite {
-    results: Vec<Result>,
+    results: Vec<TestResult>,
     selected: usize,
     interrupted: bool,
     took: Duration,
@@ -213,7 +213,7 @@ pub struct ResultFile {
 }
 
 impl ResultFile {
-    pub fn new(path: &Path) -> std::result::Result<Self, String> {
+    pub fn new(path: &Path) -> Result<Self, String> {
         let path = std::env::current_dir()
             .map_err(|error| error.to_string())?
             .join(path);
@@ -248,7 +248,7 @@ impl ResultFile {
         }
     }
 
-    pub fn write_error(self, message: &str) -> std::result::Result<(), String> {
+    pub fn write_error(self, message: &str) -> Result<(), String> {
         let phase = match self.phase {
             Phase::Setup => "setup",
             Phase::Build => "build",
@@ -268,7 +268,7 @@ impl ResultFile {
         }))
     }
 
-    pub fn write_suite(self, suite: &Suite) -> std::result::Result<(), String> {
+    pub fn write_suite(self, suite: &Suite) -> Result<(), String> {
         if self.is_markdown() {
             return self.write(&suite.markdown());
         }
@@ -321,14 +321,14 @@ impl ResultFile {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
     }
 
-    fn write_json(self, report: serde_json::Value) -> std::result::Result<(), String> {
+    fn write_json(self, report: serde_json::Value) -> Result<(), String> {
         let mut content =
             serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
         content.push('\n');
         self.write(&content)
     }
 
-    fn write(mut self, content: &str) -> std::result::Result<(), String> {
+    fn write(mut self, content: &str) -> Result<(), String> {
         let error = |error| {
             format!(
                 "cannot write test results to {}: {error}",
@@ -352,12 +352,12 @@ pub fn run(
     jobs: usize,
     timeout: Duration,
     cross: Option<&cross::Target>,
-) -> std::result::Result<Suite, String> {
+) -> Result<Suite, String> {
     let s = if tests.len() == 1 { "" } else { "s" };
     eprintln!("\nrunning {} test{s}", tests.len());
 
     let start = Instant::now();
-    let results: Mutex<Vec<Result>> = Mutex::new(Vec::new());
+    let results: Mutex<Vec<TestResult>> = Mutex::new(Vec::new());
     let interrupted = crate::interrupt_handler("test")?;
 
     parallel::for_each_while(
@@ -384,23 +384,20 @@ pub fn run(
 
     let mut results = results.into_inner().unwrap();
     results.sort_by(|a, b| a.name.cmp(&b.name));
-    let failed: Vec<&Result> = results
-        .iter()
-        .filter(|r| !matches!(r.outcome, Outcome::Passed))
-        .collect();
-    for r in &failed {
+    let mut failed_count = 0;
+    for r in &results {
         let why = match &r.outcome {
             Outcome::Failed(status) => describe(*status),
             Outcome::Error(message) => message.clone(),
             Outcome::TimedOut => format!("killed after {}s; see --timeout", timeout.as_secs()),
             Outcome::Interrupted => "test run interrupted".into(),
-            Outcome::Passed => unreachable!(),
+            Outcome::Passed => continue,
         };
+        failed_count += 1;
         eprintln!("\n---- {} ({why}) ----", r.name);
         eprint!("{}", String::from_utf8_lossy(&r.output));
     }
 
-    let failed_count = failed.len();
     let suite = Suite {
         selected: tests.len(),
         interrupted: interrupted(),
@@ -428,7 +425,7 @@ fn run_one(
     timeout: Duration,
     cross: Option<&cross::Target>,
     interrupted: &impl Fn() -> bool,
-) -> Result {
+) -> TestResult {
     let start = Instant::now();
     let stopped = || {
         if interrupted() {
@@ -463,7 +460,7 @@ fn run_one(
         out.append_to(&mut output, "stdout");
         err.append_to(&mut output, "stderr");
     }
-    Result {
+    TestResult {
         name: test.name.clone(),
         outcome,
         output,
