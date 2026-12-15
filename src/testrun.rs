@@ -459,36 +459,80 @@ fn exit_outcome(status: ExitStatus) -> Outcome {
     }
 }
 
-#[cfg(unix)]
 fn supervise(
     mut child: std::process::Child,
     stopped: impl Fn() -> Option<Outcome>,
     out: &mut Capture,
     err: &mut Capture,
 ) -> io::Result<Outcome> {
-    let pid = Pid::from_child(&child);
     let mut stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
-    let waited = (|| -> io::Result<Option<Outcome>> {
-        nonblocking(&stdout)?;
-        nonblocking(&stderr)?;
-        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        loop {
-            // Leave the child PID allocated until the process group is cleaned up.
-            match waitid(WaitId::Pid(pid), options) {
-                Ok(Some(_)) => return Ok(None),
-                Ok(None) | Err(rustix::io::Errno::INTR) => {}
-                Err(e) => return Err(e.into()),
+    // Propagate setup failures inside the wait so we always reap the child.
+    #[cfg(unix)]
+    let setup = nonblocking(&stdout).and_then(|_| nonblocking(&stderr));
+    let mut drain = || {
+        out.drain(|buffer| read_pipe(&mut stdout, buffer))?;
+        err.drain(|buffer| read_pipe(&mut stderr, buffer))
+    };
+    #[cfg(unix)]
+    let outcome = {
+        let pid = Pid::from_child(&child);
+        let waited = (|| -> io::Result<Option<Outcome>> {
+            setup?;
+            let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            loop {
+                // Leave the child PID allocated until the process group is cleaned up.
+                match waitid(WaitId::Pid(pid), options) {
+                    Ok(Some(_)) => return Ok(None),
+                    Ok(None) | Err(rustix::io::Errno::INTR) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                if let Some(reason) = stopped() {
+                    return Ok(Some(reason));
+                }
+                drain()?;
+                std::thread::sleep(Duration::from_millis(5));
             }
-            if let Some(reason) = stopped() {
-                return Ok(Some(reason));
-            }
-            out.drain(&mut stdout)?;
-            err.drain(&mut stderr)?;
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    })();
+        })();
 
+        reap_group(&mut child, pid, waited)?
+    };
+    #[cfg(windows)]
+    let outcome = {
+        let outcome: io::Result<Outcome> = (|| {
+            loop {
+                drain()?;
+                if let Some(status) = child.try_wait()? {
+                    return Ok(exit_outcome(status));
+                }
+                if let Some(stopped) = stopped() {
+                    child
+                        .kill()
+                        .or_else(|error| child.try_wait()?.map(|_| ()).ok_or(error))?;
+                    child.wait()?;
+                    return Ok(stopped);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })();
+        if outcome.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        outcome?
+    };
+    if cfg!(windows) || !matches!(outcome, Outcome::Passed) {
+        drain()?;
+    }
+    Ok(outcome)
+}
+
+#[cfg(unix)]
+fn reap_group(
+    child: &mut std::process::Child,
+    pid: Pid,
+    waited: io::Result<Option<Outcome>>,
+) -> io::Result<Outcome> {
     // A test helper may outlive its parent even when the test exits normally.
     // ECHILD means the PID is no longer ours.
     let cleanup = if waited
@@ -512,50 +556,12 @@ fn supervise(
         Err(rustix::io::Errno::PERM) if stopped.is_none() => {}
         Err(error) => return Err(error.into()),
     }
-    let outcome = stopped.unwrap_or_else(|| exit_outcome(status));
-    if !matches!(outcome, Outcome::Passed) {
-        out.drain(&mut stdout)?;
-        err.drain(&mut stderr)?;
-    }
-    Ok(outcome)
+    Ok(stopped.unwrap_or_else(|| exit_outcome(status)))
 }
 
-#[cfg(windows)]
-fn supervise(
-    mut child: std::process::Child,
-    stopped: impl Fn() -> Option<Outcome>,
-    out: &mut Capture,
-    err: &mut Capture,
-) -> io::Result<Outcome> {
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
-    let mut drain = || {
-        out.drain_with(|buffer| read_pipe(&mut stdout, buffer))?;
-        err.drain_with(|buffer| read_pipe(&mut stderr, buffer))
-    };
-    let outcome: io::Result<Outcome> = (|| {
-        loop {
-            drain()?;
-            if let Some(status) = child.try_wait()? {
-                return Ok(exit_outcome(status));
-            }
-            if let Some(stopped) = stopped() {
-                child
-                    .kill()
-                    .or_else(|error| child.try_wait()?.map(|_| ()).ok_or(error))?;
-                child.wait()?;
-                return Ok(stopped);
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    })();
-    if outcome.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let outcome = outcome?;
-    drain()?;
-    Ok(outcome)
+#[cfg(unix)]
+fn read_pipe(pipe: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+    pipe.read(buffer)
 }
 
 #[cfg(windows)]
@@ -606,15 +612,7 @@ struct Capture {
 }
 
 impl Capture {
-    #[cfg(unix)]
-    fn drain(&mut self, pipe: &mut impl Read) -> io::Result<()> {
-        self.drain_with(|buffer| pipe.read(buffer))
-    }
-
-    fn drain_with(
-        &mut self,
-        mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
-    ) -> io::Result<()> {
+    fn drain(&mut self, mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> io::Result<()> {
         let mut buffer = [0; 8192];
         // A continuously writing child must leave time for the deadline check.
         for _ in 0..16 {
