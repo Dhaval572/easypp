@@ -400,47 +400,37 @@ pub(super) fn run_codegen(
     if plans.iter().any(|component| component.plan.uses("moc")) {
         project_steps.push(moc_predefines(opts));
     }
+    let steps = project_steps
+        .iter()
+        .chain(plans.iter().flat_map(|component| &component.plan.steps));
     for stage in Stage::ALL {
-        run_generated(
-            opts,
-            project_steps
-                .iter()
-                .filter(|step| step.stage == stage)
-                .chain(
-                    plans
-                        .iter()
-                        .flat_map(|component| component.plan.stage(stage)),
-                ),
-        )?;
+        let jobs = steps
+            .clone()
+            .filter(|step| step.stage == stage)
+            .filter_map(generation_job)
+            .collect();
+        run_jobs(jobs, opts, None)?;
     }
     Ok(())
 }
 
-fn run_generated<'a>(
-    opts: &Options,
-    steps: impl Iterator<Item = &'a CodegenStep>,
-) -> Result<(), String> {
-    let jobs = steps
-        .filter(|s| {
-            !outputs_up_to_date(&s.output, &s.additional_outputs, &s.cmd, &s.inputs)
-                || s.depfile
-                    .as_ref()
-                    .is_some_and(|path| depfile_stale(path, &s.output, s.tool))
-                || (s.track_auxiliary
-                    && auxiliary_outputs(&s.output)
-                        .is_none_or(|paths| paths.iter().any(|path| !path.is_file())))
-        })
-        .map(|s| Job {
-            verb: "Generating",
-            label: format!("{} {}", s.tool, s.input.display()),
-            output: s.output.clone(),
-            additional_outputs: s.additional_outputs.clone(),
-            cmd: s.cmd.iter().map(Into::into).collect(),
-            stdout: s.stdout,
-            track_auxiliary: s.track_auxiliary,
-        })
-        .collect();
-    run_jobs(jobs, opts, None)
+fn generation_job(s: &CodegenStep) -> Option<Job> {
+    let stale = !outputs_up_to_date(&s.output, &s.additional_outputs, &s.cmd, &s.inputs)
+        || s.depfile
+            .as_ref()
+            .is_some_and(|path| depfile_stale(path, &s.output, s.tool))
+        || (s.track_auxiliary
+            && auxiliary_outputs(&s.output)
+                .is_none_or(|paths| paths.iter().any(|path| !path.is_file())));
+    stale.then(|| Job {
+        verb: "Generating",
+        label: format!("{} {}", s.tool, s.input.display()),
+        output: s.output.clone(),
+        additional_outputs: s.additional_outputs.clone(),
+        cmd: s.cmd.iter().map(Into::into).collect(),
+        stdout: s.stdout,
+        track_auxiliary: s.track_auxiliary,
+    })
 }
 
 fn depfile_stale(path: &Path, output: &Path, tool: &str) -> bool {
