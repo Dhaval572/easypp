@@ -4,9 +4,8 @@ use crate::ui;
 use std::collections::HashSet;
 use std::fs::{self, File, Metadata, TryLockError};
 use std::hash::{Hash, Hasher};
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use walkdir::{DirEntry, WalkDir};
 
 pub const BUILD_DIR: &str = "build";
 pub const LIBS_DIR: &str = "src/libs";
@@ -72,32 +71,42 @@ pub fn find_root(start: &Path) -> Result<PathBuf, String> {
 
 /// Direct children of `dir`, sorted, skipping hidden entries. Empty if `dir` is missing.
 pub fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
-    entries(dir, false)
-}
-
-fn entries(dir: &Path, include_hidden: bool) -> Vec<PathBuf> {
     let Ok(read) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut entries: Vec<PathBuf> = read
         .filter_map(|e| e.ok())
-        .filter(|e| include_hidden || !e.file_name().to_string_lossy().starts_with('.'))
+        .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
         .map(|e| e.path())
         .collect();
     entries.sort();
     entries
 }
 
+// Follow source aliases, skipping cycles only on the current ancestry chain.
+fn files(dir: &Path, hidden: bool) -> impl Iterator<Item = DirEntry> + use<> {
+    WalkDir::new(dir)
+        .min_depth(1)
+        .follow_links(true)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(move |e| hidden || !e.file_name().as_encoded_bytes().starts_with(b"."))
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+}
+
 /// Visible files under `dir`, recursively, sorted.
 pub fn walk(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    walk_files(dir, false, &mut |path, _| out.push(path));
-    out
+    files(dir, false).map(DirEntry::into_path).collect()
 }
 
 /// Visit files under `dir`, including hidden entries, in sorted order.
 pub fn walk_all(dir: &Path, mut visit: impl FnMut(PathBuf, Metadata)) {
-    walk_files(dir, true, &mut visit);
+    for entry in files(dir, true) {
+        if let Ok(metadata) = entry.metadata() {
+            visit(entry.into_path(), metadata);
+        }
+    }
 }
 
 /// Include directory additions and removals in a search-path fingerprint.
@@ -129,57 +138,6 @@ pub fn hash_directory_tree(root: &Path, key: &mut impl Hasher) {
     }
 }
 
-fn walk_files(dir: &Path, include_hidden: bool, visit: &mut impl FnMut(PathBuf, Metadata)) {
-    if let Ok(metadata) = fs::metadata(dir)
-        && metadata.is_dir()
-    {
-        collect_files(dir, &metadata, include_hidden, &mut Vec::new(), visit);
-    }
-}
-
-#[cfg(unix)]
-type DirectoryIdentity = (u64, u64);
-#[cfg(windows)]
-type DirectoryIdentity = PathBuf;
-
-#[cfg(unix)]
-fn directory_identity(_: &Path, metadata: &Metadata) -> Option<DirectoryIdentity> {
-    Some((metadata.dev(), metadata.ino()))
-}
-
-#[cfg(windows)]
-fn directory_identity(path: &Path, _: &Metadata) -> Option<DirectoryIdentity> {
-    fs::canonicalize(path).ok()
-}
-
-fn collect_files(
-    dir: &Path,
-    metadata: &Metadata,
-    include_hidden: bool,
-    ancestors: &mut Vec<DirectoryIdentity>,
-    visit: &mut impl FnMut(PathBuf, Metadata),
-) {
-    // Detect a cycle on this branch while allowing two aliases to the same
-    // directory to keep their distinct paths.
-    let Some(identity) = directory_identity(dir, metadata) else {
-        return;
-    };
-    if ancestors.contains(&identity) {
-        return;
-    }
-    ancestors.push(identity);
-    for entry in entries(dir, include_hidden) {
-        if let Ok(metadata) = fs::metadata(&entry) {
-            if metadata.is_dir() {
-                collect_files(&entry, &metadata, include_hidden, ancestors, visit);
-            } else if metadata.is_file() {
-                visit(entry, metadata);
-            }
-        }
-    }
-    ancestors.pop();
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -196,9 +154,20 @@ mod tests {
         fs::create_dir(&external).unwrap();
         fs::write(sources.join("test.cpp"), "").unwrap();
         fs::write(external.join("test.hpp"), "").unwrap();
+        fs::write(sources.join(".hidden"), "").unwrap();
         symlink(&root, sources.join("parent")).unwrap();
         symlink(&external, root.join("alias")).unwrap();
 
+        let mut watched = Vec::new();
+        walk_all(&root, |file, _| watched.push(file));
+        assert_eq!(
+            watched,
+            [
+                root.join("alias/test.hpp"),
+                sources.join(".hidden"),
+                sources.join("test.cpp")
+            ]
+        );
         assert_eq!(
             walk(&root),
             [root.join("alias/test.hpp"), sources.join("test.cpp")]
