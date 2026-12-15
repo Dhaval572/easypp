@@ -1,5 +1,6 @@
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, mkdirat, open, openat, statat};
 use rustix::io::Errno;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
@@ -57,14 +58,18 @@ fn descend(
     Ok(directory)
 }
 
+fn open_parent(path: &Path, create: bool) -> io::Result<(OwnedFd, &OsStr)> {
+    let directory = open_directory(path.parent().unwrap_or(Path::new(".")), create)?;
+    Ok((directory, path.file_name().ok_or(Errno::INVAL)?))
+}
+
 pub fn publish_bytes(path: &Path, content: &[u8], replace: bool) -> io::Result<()> {
-    let directory = open_directory(path.parent().unwrap_or(Path::new(".")), false)?;
-    publish_at(&directory, path, content, replace)
+    let (directory, name) = open_parent(path, false)?;
+    publish_at(&directory, name, content, replace)
 }
 
 pub fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {
-    let directory = open_directory(path.parent().unwrap_or(Path::new(".")), true)?;
-    let name = path.file_name().ok_or(Errno::INVAL)?;
+    let (directory, name) = open_parent(path, true)?;
     if let Ok(stat) = statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW)
         && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
         && let Ok(fd) = openat(
@@ -84,15 +89,19 @@ pub fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {
             return Ok(());
         }
     }
-    publish_at(&directory, path, content.as_bytes(), true)
+    publish_at(&directory, name, content.as_bytes(), true)
 }
 
-fn publish_at(directory: &OwnedFd, path: &Path, content: &[u8], replace: bool) -> io::Result<()> {
+fn publish_at(
+    directory: &OwnedFd,
+    destination: &OsStr,
+    content: &[u8],
+    replace: bool,
+) -> io::Result<()> {
     use rustix::fs::{linkat, renameat, unlinkat};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let destination = path.file_name().ok_or(Errno::INVAL)?;
     let (temporary, mut file) = loop {
         let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!(".easypp-{}-{sequence}.tmp", std::process::id());
@@ -134,8 +143,7 @@ pub fn check_directory(path: &Path, create: bool) -> io::Result<()> {
 
 /// Open a new output file after unlinking any old directory entry.
 pub fn create_output(path: &Path) -> io::Result<File> {
-    let directory = open_directory(path.parent().unwrap_or(Path::new(".")), false)?;
-    let name = path.file_name().ok_or(Errno::INVAL)?;
+    let (directory, name) = open_parent(path, false)?;
     match rustix::fs::unlinkat(&directory, name, AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => {}
         Err(error) => return Err(error.into()),
@@ -150,8 +158,7 @@ pub fn create_output(path: &Path) -> io::Result<File> {
 }
 
 pub fn open_lockfile(path: &Path) -> io::Result<File> {
-    let directory = open_directory(path.parent().unwrap_or(Path::new(".")), false)?;
-    let name = path.file_name().ok_or(Errno::INVAL)?;
+    let (directory, name) = open_parent(path, false)?;
     let file = File::from(openat(
         &directory,
         name,
@@ -169,22 +176,14 @@ pub fn open_lockfile(path: &Path) -> io::Result<File> {
 }
 
 pub fn create_directory(path: &Path) -> io::Result<()> {
-    let directory = open_directory(path.parent().unwrap_or(Path::new(".")), true)?;
-    mkdirat(
-        &directory,
-        path.file_name().ok_or(Errno::INVAL)?,
-        Mode::from_raw_mode(0o777),
-    )?;
+    let (directory, name) = open_parent(path, true)?;
+    mkdirat(&directory, name, Mode::from_raw_mode(0o777))?;
     Ok(())
 }
 
 pub fn remove_file(path: &Path) -> io::Result<()> {
-    let directory = open_directory(path.parent().unwrap_or(Path::new(".")), false)?;
-    rustix::fs::unlinkat(
-        &directory,
-        path.file_name().ok_or(Errno::INVAL)?,
-        AtFlags::empty(),
-    )?;
+    let (directory, name) = open_parent(path, false)?;
+    rustix::fs::unlinkat(&directory, name, AtFlags::empty())?;
     Ok(())
 }
 
