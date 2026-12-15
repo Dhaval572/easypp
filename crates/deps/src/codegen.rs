@@ -232,7 +232,7 @@ impl Plan {
     }
 
     /// Generated sources compiled into the component itself.
-    pub fn sources(&self) -> impl Iterator<Item = &Path> {
+    pub fn sources(&self) -> impl Iterator<Item = &Path> + Clone {
         self.outputs(Role::Source).chain(
             self.steps
                 .iter()

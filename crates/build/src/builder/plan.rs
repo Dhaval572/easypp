@@ -70,25 +70,29 @@ impl DatabaseStamp {
 
 /// A library or program with everything needed to build it, including the
 /// files Qt's code generators produce for it.
-pub(super) struct Component {
-    /// Own sources plus generated ones, such as moc_*.cpp.
-    pub(super) sources: Vec<PathBuf>,
+pub(super) struct Component<'a> {
+    /// Project sources, including custom generator outputs, before framework codegen.
+    originals: &'a [PathBuf],
     /// Compiler flags for the component, including generated include paths.
     pub(super) cflags: Vec<String>,
     pub(super) plan: codegen::Plan,
 }
 
-impl Component {
-    /// Resource objects are compiled with the component but never put in static archives.
-    pub(super) fn all_sources(&self) -> impl Iterator<Item = &Path> + Clone {
-        self.sources
+impl Component<'_> {
+    pub(super) fn sources(&self) -> impl Iterator<Item = &Path> + Clone {
+        self.originals
             .iter()
             .map(PathBuf::as_path)
-            .chain(self.plan.resources())
+            .chain(self.plan.sources())
+    }
+
+    /// Resource objects are compiled with the component but never put in static archives.
+    pub(super) fn all_sources(&self) -> impl Iterator<Item = &Path> + Clone {
+        self.sources().chain(self.plan.resources())
     }
 
     pub(super) fn produces_library(&self, opts: &Options) -> bool {
-        !self.sources.is_empty() || (opts.shared && self.plan.resources().next().is_some())
+        self.sources().next().is_some() || (opts.shared && self.plan.resources().next().is_some())
     }
 }
 
@@ -120,15 +124,15 @@ pub fn qml_typeinfo_path(opts: &Options, target: &Target) -> PathBuf {
     gen_dir(opts, &target_key(target)).join(qt::QML_TYPEINFO)
 }
 
-fn component(
+fn component<'a>(
     project: &Project,
     opts: &Options,
     (key, collect_qml_metatypes): (&str, bool),
-    sources: &[PathBuf],
+    sources: &'a [PathBuf],
     system_cflags: &[String],
     inputs: &codegen::Inputs,
     closure: &[String],
-) -> Component {
+) -> Component<'a> {
     let gen_dir = gen_dir(opts, key);
     let mut cflags = system_cflags.to_vec();
     cflags.extend(inputs.include_flags(&gen_dir));
@@ -172,11 +176,7 @@ fn component(
         foreign_qml_metatypes: &foreign_qml_metatypes,
     });
     Component {
-        sources: sources
-            .iter()
-            .cloned()
-            .chain(plan.sources().map(Path::to_path_buf))
-            .collect(),
+        originals: sources,
         cflags,
         plan,
     }
@@ -185,8 +185,8 @@ fn component(
 pub struct BuildPlan<'a> {
     pub(super) project: &'a Project,
     pub(super) opts: &'a Options,
-    pub(super) libs: BTreeMap<&'a str, Component>,
-    programs: HashMap<(Kind, &'a str), Component>,
+    pub(super) libs: BTreeMap<&'a str, Component<'a>>,
+    programs: HashMap<(Kind, &'a str), Component<'a>>,
 }
 
 impl<'a> BuildPlan<'a> {
@@ -237,11 +237,11 @@ impl<'a> BuildPlan<'a> {
         }
     }
 
-    pub(super) fn program<'s>(&'s self, target: &'s Target) -> &'s Component {
+    pub(super) fn program<'s>(&'s self, target: &'s Target) -> &'s Component<'a> {
         &self.programs[&(target.kind, target.name.as_str())]
     }
 
-    pub(super) fn components(&self) -> impl Iterator<Item = &Component> {
+    pub(super) fn components(&self) -> impl Iterator<Item = &Component<'a>> {
         self.libs
             .values()
             .chain(self.project.targets().map(|target| self.program(target)))
@@ -253,39 +253,29 @@ impl<'a> BuildPlan<'a> {
         let plans: Vec<_> = self.components().collect();
         run_codegen(project, &plans, opts)?;
 
-        let units = || {
-            self.components().flat_map(|component| {
-                component
-                    .sources
-                    .iter()
-                    .map(|src| (src.as_path(), component.cflags.as_slice()))
-            })
-        };
+        let units = plans
+            .iter()
+            .flat_map(|c| c.sources().map(move |src| (src, c.cflags.as_slice())));
         compile_header_units(
             project,
             opts,
-            units().filter(|(src, _)| !project.modules.provides(src)),
+            units
+                .clone()
+                .filter(|(src, _)| !project.modules.provides(src)),
         )?;
         compile_units(
             project,
             opts,
-            units()
+            units
                 .filter(|(src, _)| project.modules.provides(src))
                 .chain(project.modules.standard_sources()),
         )
     }
 
-    fn editor_sources<'b>(&self, component: &'b Component) -> impl Iterator<Item = &'b PathBuf> {
-        component
-            .sources
-            .iter()
-            .filter(|src| src.starts_with("src") || self.project.generated.owner(src).is_some())
-    }
-
     fn editor_entries<'b>(&self, directory: &'b str) -> Vec<CompileEntry<'b>> {
         self.components()
             .flat_map(|component| {
-                self.editor_sources(component).map(|src| {
+                component.originals.iter().map(|src| {
                     let obj = object_path(self.opts, src);
                     CompileEntry {
                         directory,
@@ -311,7 +301,7 @@ impl<'a> BuildPlan<'a> {
         let generated = output.join("gen");
         for component in self.components() {
             let mut classes = HashMap::new();
-            for src in self.editor_sources(component) {
+            for src in component.originals {
                 let class = CompileClass::of(src, &generated);
                 let arguments = classes.entry(class).or_insert_with(|| {
                     let mut flags = DefaultHasher::new();

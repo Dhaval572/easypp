@@ -22,8 +22,7 @@ pub(super) fn build(plan: &BuildPlan<'_>, libraries: &[&str]) -> Result<(), Stri
             }
             let output = archive_path(opts, name);
             let objects: Vec<_> = library
-                .sources
-                .iter()
+                .sources()
                 .map(|src| object_path(opts, src))
                 .collect();
             let mut command = vec![ar.to_owned(), "rcs".into(), path_str(&output)];

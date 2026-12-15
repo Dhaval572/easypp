@@ -267,15 +267,12 @@ fn build_targets(
             None
         };
 
-        let standard_modules: BTreeSet<&Path> = project.modules.required_standard_sources(
-            own.sources
-                .iter()
-                .chain(archived.flat_map(|lib| &lib.sources))
-                .map(PathBuf::as_path),
-        );
+        let standard_modules: BTreeSet<&Path> = project
+            .modules
+            .required_standard_sources(own.sources().chain(archived.flat_map(Component::sources)));
         objects.extend(standard_modules.iter().map(|path| object_path(opts, path)));
 
-        let mut sources = own.sources.iter().chain(used.flat_map(|lib| &lib.sources));
+        let mut sources = own.sources().chain(used.flat_map(Component::sources));
         let any_cuda = target.system.contains(&SysDep::CudaRuntime);
         let any_cpp = any_cuda || sources.any(|s| Lang::of(s) == Some(Lang::Cpp));
         let link_lang = if any_cpp { Lang::Cpp } else { Lang::C };
