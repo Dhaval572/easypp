@@ -1,12 +1,10 @@
 //! Bake the shader sources owned by a component and embed their Qt shader packs.
 
-use super::rcc_step;
-use crate::codegen::{Context, Inputs, Plan, Role, Stage, Step, Tool};
+use super::Manifest;
+use crate::codegen::{Context, Inputs, Plan, Step, Tool};
 use easypp_core::process;
 use easypp_core::source::{include_target, include_tokens};
-use quick_xml::escape::escape;
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -118,22 +116,13 @@ pub fn bundle(
         || "/shaders".to_owned(),
         |module| format!("/qt/qml/{}/shaders", module.uri.replace('.', "/")),
     );
-    let mut contents = format!("<RCC><qresource prefix=\"{}\">\n", escape(&prefix));
-    let mut packs = Vec::new();
+    let mut manifest = Manifest::new(gen_dir.join("easypp_shaders.qrc"), &prefix);
     for input in &component.shaders {
-        packs.push(plan.push(bake(input)).output.clone());
+        let pack = &plan.push(bake(input)).output;
         let relative = input.relative.to_string_lossy();
-        let _ = writeln!(
-            contents,
-            "  <file alias=\"{}\">shaders/{}</file>",
-            escape(relative.as_ref()),
-            escape(relative.as_ref()),
-        );
+        manifest.add(&relative, &format!("shaders/{relative}"), pack.clone());
     }
-    contents.push_str("</qresource></RCC>\n");
-    let manifest = gen_dir.join("easypp_shaders.qrc");
-    plan.write(manifest.clone(), contents, Role::Other);
-    plan.push(rcc_step(rcc, "rcc (shaders)", name, &manifest, &output, packs).stage(Stage::Bundle));
+    manifest.compile(plan, rcc, "rcc (shaders)", name, &output);
 }
 
 fn shader_dependencies(source: &Path) -> Vec<PathBuf> {

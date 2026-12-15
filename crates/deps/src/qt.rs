@@ -459,6 +459,47 @@ fn rcc_step(
         .arg(output)
 }
 
+/// Keep each generated resource entry and its rebuild dependency together.
+struct Manifest {
+    path: PathBuf,
+    xml: String,
+    inputs: Vec<PathBuf>,
+}
+
+impl Manifest {
+    fn new(path: PathBuf, prefix: &str) -> Self {
+        Self {
+            path,
+            xml: format!("<RCC><qresource prefix=\"{}\">\n", escape(prefix)),
+            inputs: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, alias: &str, relative: &str, source: PathBuf) {
+        let _ = writeln!(
+            self.xml,
+            "  <file alias=\"{}\">{}</file>",
+            escape(alias),
+            escape(relative)
+        );
+        self.inputs.push(source);
+    }
+
+    fn compile(
+        mut self,
+        plan: &mut Plan,
+        rcc: &Path,
+        label: &'static str,
+        name: String,
+        output: &Path,
+    ) {
+        self.xml.push_str("</qresource></RCC>\n");
+        let step = rcc_step(rcc, label, name, &self.path, output, self.inputs);
+        plan.write(self.path, self.xml, Role::Other);
+        plan.push(step.stage(Stage::Bundle));
+    }
+}
+
 /// Plans uic, moc, rcc, QML registration and translation bundles.
 pub(crate) fn plan(
     plan: &mut Plan,
@@ -568,12 +609,10 @@ pub(crate) fn plan(
         ));
     }
     if let Some(qml) = &files.qml {
-        let manifest = gen_dir.join(QML_MANIFEST);
+        let mut manifest = Manifest::new(gen_dir.join(QML_MANIFEST), &qml.prefix);
         let output = unique("qrc_easypp_qml".into(), ".cpp");
         let name = format!("easypp_qml_{}", component_identifier(gen_dir));
-        let mut contents = format!("<RCC><qresource prefix=\"{}\">\n", escape(&qml.prefix));
         let back_to_root = "../".repeat(gen_dir.components().count());
-        let mut inputs = qml.files.clone();
         if let Some(module) = module {
             let registration = gen_dir.join("easypp_qml_registration.cpp");
             let typeinfo = gen_dir.join(QML_TYPEINFO);
@@ -613,36 +652,16 @@ pub(crate) fn plan(
                         .chain(foreign.cloned()),
                 ),
             );
-            inputs.push(typeinfo);
-            let _ = writeln!(contents, "  <file>{QML_TYPEINFO}</file>");
+            manifest.add(QML_TYPEINFO, QML_TYPEINFO, typeinfo);
         }
         for file in &qml.files {
             let alias = file
                 .strip_prefix(&qml.base)
-                .expect("QML file under component")
-                .to_string_lossy()
-                .into_owned();
+                .expect("QML file under component");
             let source = format!("{back_to_root}{}", file.display());
-            let _ = writeln!(
-                contents,
-                "  <file alias=\"{}\">{}</file>",
-                escape(alias.as_str()),
-                escape(&source)
-            );
+            manifest.add(&alias.to_string_lossy(), &source, file.clone());
         }
-        contents.push_str("</qresource></RCC>\n");
-        plan.write(manifest.clone(), contents, Role::Other);
-        plan.push(
-            rcc_step(
-                ctx.tools.path(Tool::Rcc),
-                "rcc (QML)",
-                name,
-                &manifest,
-                &output,
-                inputs,
-            )
-            .stage(Stage::Bundle),
-        );
+        manifest.compile(plan, ctx.tools.path(Tool::Rcc), "rcc (QML)", name, &output);
     }
     if !translations.is_empty() {
         let output = unique("qrc_easypp_translations".into(), ".cpp");

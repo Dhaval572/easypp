@@ -1,6 +1,5 @@
 use crate::codegen::{Plan, Role, Stage, Step, Tool};
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -82,8 +81,7 @@ pub fn plan<P: AsRef<Path>>(
 ) {
     let gen_dir = output.parent().unwrap();
     let mut domains = BTreeSet::new();
-    let mut catalogs = Vec::new();
-    let mut contents = String::from("<RCC><qresource prefix=\"/i18n\">\n");
+    let mut manifest = super::Manifest::new(gen_dir.join("easypp_translations.qrc"), "/i18n");
     for input in inputs {
         let source = source_path(&input.source);
         let relative = format!("{}/{}.qm", input.locale, input.catalog);
@@ -112,16 +110,9 @@ pub fn plan<P: AsRef<Path>>(
                 .arg("-qm")
                 .arg(&qm),
         );
-        let _ = writeln!(
-            contents,
-            "  <file alias=\"{relative}\">translations/{relative}</file>"
-        );
-        catalogs.push(qm);
+        manifest.add(&relative, &format!("translations/{relative}"), qm);
         domains.insert(&input.catalog);
     }
-    contents.push_str("</qresource></RCC>\n");
-    let manifest = gen_dir.join("easypp_translations.qrc");
-    plan.write(manifest.clone(), contents, Role::Other);
 
     let loader = gen_dir.join("easypp_translation_loader.cpp");
     let domains = domains
@@ -133,15 +124,11 @@ pub fn plan<P: AsRef<Path>>(
     // Startup functions in static archives are otherwise discarded when they
     // do not supply a referenced symbol, just like rcc registration objects.
     plan.write(loader, source, Role::Resource);
-    plan.push(
-        super::rcc_step(
-            tool_path(Tool::Rcc).as_ref(),
-            "rcc (translations)",
-            name,
-            &manifest,
-            output,
-            catalogs,
-        )
-        .stage(Stage::Bundle),
+    manifest.compile(
+        plan,
+        tool_path(Tool::Rcc).as_ref(),
+        "rcc (translations)",
+        name,
+        output,
     );
 }
