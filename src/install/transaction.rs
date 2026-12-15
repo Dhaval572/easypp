@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 mod manifest;
 use manifest::{Manifest, Signature};
@@ -82,51 +82,34 @@ pub(super) fn recover_staged(root: &Path, prefix: &Path) -> io::Result<()> {
     }
 }
 
+pub(super) enum Installation<'a> {
+    Managed(&'a Path),
+    Staged(&'a Path),
+}
+
 pub(super) fn install_into<'a>(
     prefix: &Path,
-    project: &Path,
+    installation: Installation<'_>,
     files: impl IntoIterator<Item = (&'a Path, Payload<'a>)>,
     owner: u32,
     overwrite: bool,
     cancelled: &impl Fn() -> bool,
-) -> io::Result<()> {
-    let result = (|| {
-        fs::create_dir_all(prefix)?;
-        let root = lock_prefix(prefix)?;
-        install_files(
-            &root,
-            prefix,
-            Some(project),
-            files,
-            owner,
-            overwrite,
-            cancelled,
-        )
-    })();
-    result.map_err(|e| install_error(prefix, e))
-}
-
-pub(super) fn stage_into<'a>(
-    staging: &Path,
-    prefix: &Path,
-    files: impl IntoIterator<Item = (&'a Path, Payload<'a>)>,
-    owner: u32,
-    overwrite: bool,
-    cancelled: &impl Fn() -> bool,
-) -> io::Result<()> {
-    let path = staging.join(prefix);
-    let result = (|| {
-        let root = lock_staged(staging, prefix, true)?;
-        install_files(&root, &path, None, files, owner, overwrite, cancelled)
-    })();
-    result.map_err(|e| install_error(&path, e))
-}
-
-fn install_error(prefix: &Path, error: io::Error) -> io::Error {
-    io::Error::new(
-        error.kind(),
-        format!("cannot install in {}: {error}", prefix.display()),
-    )
+) -> io::Result<PathBuf> {
+    let (path, project, lock) = match installation {
+        Installation::Managed(project) => {
+            let lock = fs::create_dir_all(prefix).and_then(|_| lock_prefix(prefix));
+            (prefix.to_owned(), Some(project), lock)
+        }
+        Installation::Staged(root) => (root.join(prefix), None, lock_staged(root, prefix, true)),
+    };
+    lock.and_then(|root| install_files(&root, &path, project, files, owner, overwrite, cancelled))
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("cannot install in {}: {e}", path.display()),
+            )
+        })?;
+    Ok(path)
 }
 
 fn install_files<'a>(

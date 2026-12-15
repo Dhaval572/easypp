@@ -12,7 +12,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod transaction;
-use transaction::{Payload, install_into, permission_blocked, uninstall_from};
+use transaction::{
+    Installation::{Managed, Staged},
+    Payload, install_into, permission_blocked, uninstall_from,
+};
 
 const LAUNCHER: &str = include_str!("launch.sh");
 const SYSTEM_PREFIX: &str = "/usr/local";
@@ -156,9 +159,8 @@ pub fn run(
     let interrupted = interrupt_flag()?;
     let cancelled = || interrupted.load(Ordering::Relaxed);
 
-    let system = Path::new(SYSTEM_PREFIX);
-    let payloads = || {
-        files
+    let install = |prefix: &Path, installation, launcher: bool| {
+        let payloads = files
             .iter()
             .map(|(dest, src)| (dest.as_path(), Payload::File(src)))
             .chain(
@@ -166,44 +168,29 @@ pub fn run(
                     .iter()
                     .map(|(dest, text)| (dest.as_path(), Payload::Text(text))),
             )
+            .chain(launcher.then_some((Path::new("launch.sh"), Payload::Launcher)));
+        install_into(prefix, installation, payloads, owner, overwrite, &cancelled)
     };
-    let prefix = match destination {
-        Destination::Default => {
-            match install_into(system, &root, payloads(), owner, overwrite, &cancelled) {
-                Ok(()) => system.to_path_buf(),
-                Err(e) if permission_blocked(&e) => {
-                    ui::warn(&format!("{e}; installing in ~/easypp"));
-                    let prefix = home_prefix()
-                        .ok_or("set HOME to an absolute path to install in ~/easypp")?;
-                    install_into(
-                        &prefix,
-                        &root,
-                        payloads().chain([(Path::new("launch.sh"), Payload::Launcher)]),
-                        owner,
-                        overwrite,
-                        &cancelled,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    if !project.bins.is_empty() {
-                        ui::help(
-                            "run ~/easypp/launch.sh (pass a program name if you have installed several)",
-                        );
-                    }
-                    prefix
-                }
-                Err(e) => return Err(e.to_string()),
+    let result = match destination {
+        Destination::Default => install(Path::new(SYSTEM_PREFIX), Managed(&root), false),
+        Destination::Explicit(prefix) => install(prefix, Managed(&root), false),
+        Destination::Staged { root, prefix } => install(prefix, Staged(root), false),
+    };
+    let prefix = match result {
+        Ok(path) => path,
+        Err(e) if matches!(destination, Destination::Default) && permission_blocked(&e) => {
+            ui::warn(&format!("{e}; installing in ~/easypp"));
+            let home =
+                home_prefix().ok_or("set HOME to an absolute path to install in ~/easypp")?;
+            let path = install(&home, Managed(&root), true).map_err(|e| e.to_string())?;
+            if !project.bins.is_empty() {
+                ui::help(
+                    "run ~/easypp/launch.sh (pass a program name if you have installed several)",
+                );
             }
+            path
         }
-        Destination::Explicit(prefix) => {
-            install_into(prefix, &root, payloads(), owner, overwrite, &cancelled)
-                .map_err(|e| e.to_string())?;
-            prefix.clone()
-        }
-        Destination::Staged { root, prefix } => {
-            transaction::stage_into(root, prefix, payloads(), owner, overwrite, &cancelled)
-                .map_err(|e| e.to_string())?;
-            root.join(prefix)
-        }
+        Err(e) => return Err(e.to_string()),
     };
     ui::status(
         "Installed",
@@ -492,7 +479,7 @@ mod tests {
         ];
         install_into(
             &prefix,
-            &dir,
+            Managed(&dir),
             files,
             rustix::process::getuid().as_raw(),
             false,
@@ -530,7 +517,7 @@ mod tests {
         assert!(
             install_into(
                 &prefix,
-                &dir,
+                Managed(&dir),
                 files,
                 rustix::process::getuid().as_raw(),
                 true,
