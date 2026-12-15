@@ -319,7 +319,7 @@ pub fn test(
     program: Option<&str>,
 ) -> Result<(), String> {
     let (kernel, target, arch) = target_kernel(opts)?;
-    target.check_sysroot()?;
+    target.require_sysroot()?;
     let image = kernel.join(&arch.image);
     if !image.is_file() {
         return Err(format!(
@@ -368,7 +368,7 @@ fn make_initramfs(
     let target = opts.cross.as_ref().ok_or("kernel-test needs --target")?;
     let gcc = format!("{}-gcc", target.triple);
     let mut arg = std::ffi::OsString::from("--sysroot=");
-    arg.push(&target.sysroot);
+    arg.push(target.require_sysroot()?);
     let status = opts
         .build_command(&gcc)
         .args(["-static", "-O2", "-Wall", "-Wextra", "-Werror"])

@@ -56,7 +56,7 @@ pub struct BuildArgs {
     /// validates it. Linux targets run and test under QEMU.
     #[arg(long, global = true, value_name = "TRIPLE")]
     pub(crate) target: Option<String>,
-    /// Target Linux SDK and QEMU runtime root (default: /usr/TRIPLE).
+    /// Override the automatically detected target SDK and QEMU runtime root.
     #[arg(long, global = true, requires = "target", value_name = "DIR")]
     sysroot: Option<PathBuf>,
     /// Configured build tree for the target Linux kernel.

@@ -48,10 +48,7 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
         }
     }
     if let Some(target) = &opts.cross {
-        ui::status(
-            "Target",
-            &format!("{} ({})", target.triple, target.sysroot.display()),
-        );
+        ui::status("Target", &target.description());
         match target.emulator() {
             Ok(emulator) => {
                 ok &= tool(&emulator.to_string_lossy(), "Install QEMU user-mode tools.");
@@ -73,7 +70,7 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
     let target_flags: Vec<_> = opts
         .cross
         .iter()
-        .flat_map(|target| target.link_flags())
+        .flat_map(|target| target.link_flags(Lang::Cpp))
         .collect();
     if cxx_ready {
         let mut flags = vec![CPP_STD.to_owned()];

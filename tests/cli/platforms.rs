@@ -451,3 +451,77 @@ int main(void) {
         "{unknown}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn cross_sdk_discovery_and_override() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("compiler-sdk");
+    p.write("src/bin/demo.c", "int main(void) { return 0; }\n")
+        .write("resource/include/stddef.h", "")
+        .write("resource/lib/.keep", "")
+        .write(
+            "driver",
+            r#"#!/bin/sh
+echo "$*" >> driver.log
+case "$*" in
+  "--target=aarch64-linux-customabi -print-resource-dir") echo "$PWD/resource";;
+  "--target=aarch64-linux-customabi -print-sysroot") test -d sdk && echo "$PWD/sdk";;
+esac
+"#,
+        );
+    let driver = p.dir.join("driver");
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    let info = |args: &[&str]| {
+        p.write("driver.log", "");
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CC", &driver)
+            .env("CXX", &driver)
+            .args(["info", "--target", "aarch64-linux-customabi"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        (
+            text(&out),
+            fs::read_to_string(p.dir.join("driver.log")).unwrap(),
+        )
+    };
+    let (out, log) = info(&[]);
+    assert!(out.contains("No external sysroot"), "{out}");
+    assert!(!log.contains("--sysroot="), "{log}");
+    p.write("resource/include/stdlib.h", "");
+    let (out, log) = info(&[]);
+    assert!(out.contains("/resource)"), "{out}");
+    assert!(
+        log.contains(&format!("--sysroot={}/resource", p.dir.display())),
+        "{log}"
+    );
+    p.write("sdk/.keep", "");
+    assert!(info(&[]).0.contains("/sdk)"));
+    let (out, log) = info(&["--sysroot", "resource"]);
+    assert!(out.contains("/resource)"), "{out}");
+    assert!(!log.contains("-print-sysroot"), "{log}");
+}
+
+#[test]
+fn matching_gnu_cross_drivers_select_the_target_themselves() {
+    if !have_arm64_qemu() || !have("aarch64-linux-gnu-gcc") {
+        return;
+    }
+    let p = Project::temporary("gnu-cross");
+    p.write("src/bin/demo/a.c", "int answer(void) { return 42; }\n")
+        .write(
+            "src/bin/demo/b.cpp",
+            "extern \"C\" int answer();\nint main() { return answer() != 42; }\n",
+        );
+    let out = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("CC", "aarch64-linux-gnu-gcc")
+        .env("CXX", "aarch64-linux-gnu-g++")
+        .args(["run", "--target", "aarch64-linux-gnu"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}

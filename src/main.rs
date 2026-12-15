@@ -162,9 +162,7 @@ fn run_action(
         return Ok(ExitCode::SUCCESS);
     }
     let mut opts = Options::try_from(build)?;
-    if opts.cross.is_none() {
-        toolchain::validate_flags()?;
-    }
+    toolchain::validate_flags(&opts)?;
     #[cfg(not(target_os = "linux"))]
     if opts.cross.is_some()
         || opts.board.is_some()
@@ -821,11 +819,7 @@ fn print_info(project: &Project, opts: &Options) {
     };
     println!("project: {}\n", project.root.display());
     if let Some(target) = &opts.cross {
-        println!(
-            "target: {} (sysroot {})\n",
-            target.triple,
-            target.sysroot.display()
-        );
+        println!("target: {}\n", target.description());
     }
     if let Some(cuda) = &project.cuda {
         println!(

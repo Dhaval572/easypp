@@ -1,5 +1,5 @@
-//! Linux cross toolchains driven by clang `--target`, run under QEMU user mode.
-use crate::toolchain;
+//! Target toolchains and optional SDKs, with QEMU user mode for Linux.
+use crate::{source::Lang, toolchain, ui};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
@@ -53,12 +53,11 @@ fn arch_entry(arch: &str) -> Option<&'static Arch> {
     })
 }
 
-/// A Linux target named by its GNU triple, such as `aarch64-linux-gnu`,
-/// `arm-linux-gnueabihf`, or `riscv64-linux-gnu`.
+/// A compiler target and its external SDK, if one is available.
 #[derive(Debug)]
 pub struct Target {
     pub triple: String,
-    pub sysroot: PathBuf,
+    pub sysroot: Option<PathBuf>,
 }
 
 /// A basic spelling check only. The selected compiler validates the target
@@ -78,24 +77,84 @@ fn validate_triple(triple: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A compiler resource directory often contains only built-in headers.
+/// Use it as an SDK only when it also contains a libc and library layout.
+fn compiler_sysroot(triple: &str) -> Option<PathBuf> {
+    for lang in [Lang::C, Lang::Cpp] {
+        let driver = toolchain::cross_driver(lang);
+        let query = |flag: &str| {
+            let out = driver
+                .command()
+                .args(driver.target_args(triple))
+                .arg(flag)
+                .output()
+                .ok()?;
+            let path = Path::new(std::str::from_utf8(&out.stdout).ok()?.trim());
+            if !out.status.success() || !path.is_absolute() {
+                return None;
+            }
+            path.canonicalize()
+                .ok()
+                .filter(|dir| dir.is_dir() && dir != Path::new("/"))
+        };
+        if let Some(root) = query("-print-sysroot") {
+            return Some(root);
+        }
+        if let Some(resource) = query("-print-resource-dir") {
+            for root in [resource.join(triple), resource.join("sysroot"), resource] {
+                if (root.join("usr/include/stdlib.h").is_file()
+                    || root.join("include/stdlib.h").is_file())
+                    && ["lib", "lib64", "usr/lib", "usr/lib64"]
+                        .iter()
+                        .any(|dir| root.join(dir).is_dir())
+                    && let Ok(root) = root.canonicalize()
+                    && root != Path::new("/")
+                {
+                    return Some(root);
+                }
+            }
+        }
+    }
+    None
+}
+
 impl Target {
     pub fn new(triple: String, path: Option<PathBuf>, kernel_build: bool) -> Result<Self, String> {
         validate_triple(&triple)?;
-        // Zig carries its own libc and headers, so a zig cross build has no
-        // sysroot to check even when the user passes --sysroot.
-        let allow_missing = (kernel_build && path.is_none()) || toolchain::zig_cross();
-        let requested = path.unwrap_or_else(|| Path::new("/usr").join(&triple));
-        let sysroot = requested.canonicalize().unwrap_or(requested);
-        if sysroot == Path::new("/") {
-            return Err(format!(
-                "The {triple} sysroot must be a separate target directory. Pass --sysroot DIR."
+        let default = Path::new("/usr").join(&triple);
+        let sysroot = if let Some(dir) = path.or_else(|| default.is_dir().then_some(default)) {
+            let root = dir
+                .canonicalize()
+                .ok()
+                .filter(|p| p.is_dir())
+                .ok_or_else(|| {
+                    format!(
+                        "{triple} sysroot {} is unavailable. Pass --sysroot DIR.",
+                        dir.display()
+                    )
+                })?;
+            if root == Path::new("/") {
+                return Err(format!(
+                    "The {triple} sysroot must be a separate target directory. Pass --sysroot DIR."
+                ));
+            }
+            Some(root)
+        } else {
+            compiler_sysroot(&triple)
+        };
+        if sysroot.is_none() && !kernel_build {
+            ui::warn(&format!(
+                "No external sysroot found for {triple}. Using compiler defaults. Install the target SDK or pass --sysroot DIR if headers or libraries are missing."
             ));
         }
-        let target = Self { triple, sysroot };
-        if !allow_missing {
-            target.check_sysroot()?;
+        Ok(Self { triple, sysroot })
+    }
+
+    pub fn description(&self) -> String {
+        match &self.sysroot {
+            Some(root) => format!("{} (sysroot {})", self.triple, root.display()),
+            None => format!("{} (compiler defaults)", self.triple),
         }
-        Ok(target)
     }
 
     /// The architecture component of the triple, such as `aarch64`.
@@ -125,28 +184,28 @@ impl Target {
             .collect()
     }
 
-    pub fn check_sysroot(&self) -> Result<(), String> {
-        if !self.sysroot.is_dir() {
-            return Err(format!(
-                "{} sysroot {} is unavailable. Install the {} Linux SDK or pass --sysroot DIR.",
-                self.triple,
-                self.sysroot.display(),
+    pub fn require_sysroot(&self) -> Result<&Path, String> {
+        self.sysroot.as_deref().ok_or_else(|| {
+            format!(
+                "Kernel tests need the {} Linux SDK. Install it or pass --sysroot DIR.",
                 self.triple
-            ));
-        }
-        Ok(())
+            )
+        })
     }
 
-    pub fn flags(&self) -> [String; 2] {
-        [
-            format!("--target={}", self.triple),
-            format!("--sysroot={}", self.sysroot.display()),
-        ]
+    pub fn flags(&self, lang: Lang) -> Vec<String> {
+        let mut flags = toolchain::cross_driver(lang).target_args(&self.triple);
+        if let Some(root) = &self.sysroot {
+            flags.push(format!("--sysroot={}", root.display()));
+        }
+        flags
     }
 
     pub fn build_dir(&self) -> PathBuf {
         let mut hash = DefaultHasher::new();
-        self.sysroot.hash(&mut hash);
+        if let Some(root) = &self.sysroot {
+            root.hash(&mut hash);
+        }
         Path::new(crate::layout::BUILD_DIR)
             .join(&self.triple)
             .join(format!("{:016x}", hash.finish()))
@@ -162,23 +221,30 @@ impl Target {
     }
 
     pub fn pkg_config_dirs(&self) -> Vec<PathBuf> {
+        let Some(root) = &self.sysroot else {
+            return Vec::new();
+        };
         self.lib_dirs()
             .chain(["usr/share", "share"].map(PathBuf::from))
-            .map(|dir| self.sysroot.join(dir).join("pkgconfig"))
+            .map(|dir| root.join(dir).join("pkgconfig"))
             .collect()
     }
 
-    /// `-L` entries for the sysroot library directories that exist.
-    pub fn search_dirs(&self) -> Vec<String> {
-        self.lib_dirs()
-            .map(|dir| self.sysroot.join(dir))
-            .filter(|dir| dir.is_dir())
-            .map(|dir| format!("-L{}", dir.display()))
-            .collect()
-    }
-
-    pub fn link_flags(&self) -> impl Iterator<Item = String> + '_ {
-        self.flags().into_iter().chain(self.search_dirs())
+    pub fn link_flags(&self, lang: Lang) -> Vec<String> {
+        let mut flags = self.flags(lang);
+        // Zig applies --sysroot to absolute -L paths itself.
+        if let Some(root) = &self.sysroot
+            && !toolchain::is_zig(lang)
+        {
+            for dir in self
+                .lib_dirs()
+                .map(|dir| root.join(dir))
+                .filter(|dir| dir.is_dir())
+            {
+                flags.push(format!("-L{}", dir.display()));
+            }
+        }
+        flags
     }
 
     pub fn pkg_config(&self, dirs: &[PathBuf]) -> Command {
@@ -189,7 +255,10 @@ impl Target {
                 "PKG_CONFIG_LIBDIR",
                 std::env::join_paths(dirs).unwrap_or_default(),
             )
-            .env("PKG_CONFIG_SYSROOT_DIR", &self.sysroot);
+            .env(
+                "PKG_CONFIG_SYSROOT_DIR",
+                self.sysroot.as_deref().unwrap_or(Path::new("")),
+            );
         command
     }
 
@@ -211,7 +280,10 @@ pub fn command(target: Option<&Target>, exe: &Path) -> Result<Command, String> {
     match target {
         Some(target) => {
             let mut command = Command::new(target.emulator()?);
-            command.arg("-L").arg(&target.sysroot).arg(exe);
+            if let Some(root) = &target.sysroot {
+                command.arg("-L").arg(root);
+            }
+            command.arg(exe);
             Ok(command)
         }
         None => Ok(Command::new(exe)),
@@ -225,7 +297,7 @@ mod tests {
     fn target(triple: &str) -> Target {
         Target {
             triple: triple.into(),
-            sysroot: PathBuf::from("/nonexistent"),
+            sysroot: Some(PathBuf::from("/nonexistent")),
         }
     }
 

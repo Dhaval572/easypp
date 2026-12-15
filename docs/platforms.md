@@ -119,13 +119,29 @@ for a project with a kernel module, a C++ library, and a client.
 
 ## Cross-compiling for Linux in QEMU
 
-`--target TRIPLE` builds for another Linux architecture with Clang and runs
-programs and tests through QEMU user mode. Any GNU Linux triple works, such
-as `aarch64-linux-gnu`, `arm-linux-gnueabihf`, `riscv64-linux-gnu`, or
-`powerpc64le-linux-gnu`. The default sysroot is `/usr/<triple>`, and the
-emulator is `qemu-<arch>` (for example `qemu-riscv64`). Architectures whose
-QEMU name differs from the triple, such as `i686` or `powerpc64le`, are
-mapped in [`targets.toml`](../crates/core/src/targets.toml).
+Use `--target TRIPLE` to cross-compile with Clang or the drivers selected
+by `CC` and `CXX`. The compiler validates the target and ABI. For example,
+Zig can build a Linux musl program with its bundled libc.
+
+```sh
+CC="zig cc" CXX="zig c++" easypp build --target aarch64-linux-musl
+```
+
+An explicit `--sysroot DIR` takes precedence. Otherwise easypp looks for
+`/usr/<triple>`, asks the compiler for its sysroot, and checks its resource
+directory for an SDK. It checks the `<triple>` and `sysroot` subdirectories
+and the resource directory itself for a libc header and library directory.
+If no SDK is found, easypp warns and lets the compiler supply its own
+headers and libraries. If those are missing, install the target SDK or
+pass `--sysroot DIR`.
+
+For Linux, `run` and `test` use `qemu-<arch>` (for example
+`qemu-riscv64`). Architectures whose QEMU name differs from the triple,
+such as `i686` or `powerpc64le`, are mapped in
+[`targets.toml`](../crates/core/src/targets.toml). When a sysroot is
+available, easypp uses it for target `pkg-config` metadata and passes it
+to QEMU as the guest loader prefix. Dynamically linked binaries need a
+matching guest loader and libraries.
 
 The examples below use ARM64. Install Clang, an ARM64 Linux GCC toolchain
 and sysroot, and QEMU user-mode tools. On Arch Linux the additional packages are `aarch64-linux-gnu-gcc`
@@ -140,10 +156,7 @@ easypp run --target aarch64-linux-gnu
 easypp test --target aarch64-linux-gnu
 ```
 
-Pass `--sysroot DIR` to use another compatible Linux SDK and runtime root
-for the target. easypp uses that
-root for target `pkg-config` metadata and passes it to QEMU as the guest
-loader prefix. Native and target outputs and discovery databases are separate.
+Native and target outputs and discovery databases are separate.
 `easypp clean --target aarch64-linux-gnu` removes the selected target's
 outputs. Debug cross builds use debug information with sanitizers disabled.
 

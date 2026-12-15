@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 16; // Recognize installed KD SOAP targets.
+const RULES_VERSION: u32 = 17; // Probe the selected cross drivers.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -152,12 +152,24 @@ impl Snapshot {
     }
 
     pub(super) fn detect_cross(target: &cross::Target) -> Self {
-        let flags = target.flags();
-        let includes = compiler_include_dirs(Some(&flags));
-        let mut libs = compiler_lib_dirs(toolchain::cross_driver(Lang::C), &flags);
-        libs.retain(|dir| dir.starts_with(&target.sysroot));
-        let mut snapshot =
-            Self::compiler_paths(includes, libs, |dir| !dir.starts_with(&target.sysroot));
+        let includes = compiler_include_dirs(Some(target));
+        let in_sdk = |dir: &Path| {
+            target
+                .sysroot
+                .as_ref()
+                .is_some_and(|root| dir.starts_with(root))
+        };
+        let mut libs = Vec::new();
+        if target.sysroot.is_some() {
+            for lang in [Lang::Cpp, Lang::C] {
+                for dir in compiler_lib_dirs(toolchain::cross_driver(lang), &target.flags(lang)) {
+                    if in_sdk(&dir) && !libs.contains(&dir) {
+                        libs.push(dir);
+                    }
+                }
+            }
+        }
+        let mut snapshot = Self::compiler_paths(includes, libs, |dir| !in_sdk(dir));
         snapshot.pc_dirs = target.pkg_config_dirs();
         // Keep pkg_config false so resolution uses only the flags captured for this sysroot.
         if process::in_path("pkg-config") {
@@ -341,14 +353,14 @@ fn existing(dirs: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     out
 }
 
-/// Merge Clang's C++ and C include search lists in that order.
-fn compiler_include_dirs(cross_flags: Option<&[String]>) -> Vec<PathBuf> {
+/// Merge the selected drivers' C++ and C include search lists in that order.
+fn compiler_include_dirs(target: Option<&cross::Target>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for (lang, name) in [(Lang::Cpp, "c++"), (Lang::C, "c")] {
         let mut command;
-        if let Some(flags) = cross_flags {
-            command = toolchain::cross_driver(Lang::C).command();
-            command.args(flags);
+        if let Some(target) = target {
+            command = toolchain::cross_driver(lang).command();
+            command.args(target.flags(lang));
         } else {
             command = toolchain::host(lang).command();
             command.args(toolchain::compile_flags(lang));

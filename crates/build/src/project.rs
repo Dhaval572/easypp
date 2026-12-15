@@ -227,13 +227,6 @@ pub fn load_selected(
     executables: ExecutableSelection,
     generation: Generation,
 ) -> Result<Project, String> {
-    if let Some(target) = &opts.cross {
-        // A zig driver carries its own libc and headers, so it needs no
-        // sysroot even for targets the host toolchain cannot serve.
-        if !easypp_core::toolchain::zig_cross() {
-            target.check_sysroot()?;
-        }
-    }
     dependency::require_installed(root, opts)?;
     let generated = generator_hook::generate(root, opts, &executables, generation)?;
     let mut cache = if opts.cache {

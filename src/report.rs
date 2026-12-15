@@ -210,7 +210,7 @@ fn snapshot(
         "linkage": if opts.shared { "shared" } else { "static" },
         "sanitizers": opts.sanitizers(),
         "target": opts.cross.as_ref().map_or_else(|| format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS), |target| target.triple.clone()),
-        "sysroot": opts.cross.as_ref().map(|target| target.sysroot.to_string_lossy()),
+        "sysroot": opts.cross.as_ref().and_then(|target| target.sysroot.as_deref()).map(Path::to_string_lossy),
         "compilers": {
             "c": compiler(toolchain::driver(opts, Lang::C).command()),
             "cpp": compiler(toolchain::driver(opts, Lang::Cpp).command()),

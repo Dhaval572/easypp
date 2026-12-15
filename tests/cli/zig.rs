@@ -159,3 +159,34 @@ fn zig_driver_arguments_cross_compile() {
         "expected arm64 Mach-O"
     );
 }
+
+#[test]
+fn zig_cross_builds_arm64_musl() {
+    if !have_zig() {
+        return;
+    }
+    let p = Project::temporary("zig-cross-musl");
+    p.write("src/bin/demo/a.c", "#include <stdlib.h>\nint answer(void) { return abs(-42); }\n")
+        .write("src/bin/demo/b.cpp", "#include <cstdio>\nextern \"C\" int answer();\nint main() { std::printf(\"ARM64 %d\\n\", answer()); }\n");
+    let triple = "aarch64-linux-musl";
+    let out = zig_run(
+        &p,
+        &["build", "-v", "--target", triple],
+        "zig cc",
+        "zig c++",
+    );
+    assert!(out.contains("-target aarch64-linux-musl"), "{out}");
+    let build = fs::read_dir(p.dir.join("build").join(triple))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let elf = fs::read(build.join("debug/bin/demo")).unwrap();
+    assert_eq!(&elf[18..20], &[183, 0]); // EM_AARCH64
+    if have("qemu-aarch64") || have("qemu-aarch64-static") {
+        zig_run(&p, &["doctor", "--target", triple], "zig cc", "zig c++");
+        let run = zig_run(&p, &["run", "--target", triple], "zig cc", "zig c++");
+        assert!(run.contains("ARM64 42"), "{run}");
+    }
+}

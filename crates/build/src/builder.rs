@@ -259,7 +259,7 @@ fn build_targets<'a>(
         let link_lang = if any_cpp { Lang::Cpp } else { Lang::C };
         let mut cmd = toolchain::driver(opts, link_lang).argv();
         if let Some(target) = &opts.cross {
-            cmd.extend(toolchain::target_link_flags(opts, target, link_lang));
+            cmd.extend(target.link_flags(link_lang));
         }
         if guest_exe.is_some() {
             cmd.push("-static".into());
@@ -390,7 +390,7 @@ fn link_shared_library(plan: &BuildPlan<'_>, name: &str) -> Result<(), String> {
     let mut cmd = toolchain::driver(opts, lang).argv();
     cmd.push("-shared".into());
     if let Some(target) = &opts.cross {
-        cmd.extend(toolchain::target_link_flags(opts, target, lang));
+        cmd.extend(target.link_flags(lang));
     }
     cmd.extend([
         "-Xlinker".into(),
