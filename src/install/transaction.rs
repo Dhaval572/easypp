@@ -324,19 +324,13 @@ struct Record {
 impl Record {
     fn path(&self) -> io::Result<&Path> {
         let path = Path::new(OsStr::from_bytes(&self.path));
-        let mut components = path.components();
-        let allowed = match components.next() {
-            Some(Component::Normal(first))
-                if matches!(first.as_bytes(), b"bin" | b"lib" | b"include" | b"share") =>
-            {
-                components.next().is_some()
-                    && path
-                        .components()
-                        .all(|component| matches!(component, Component::Normal(_)))
+        let mut parts = path.components();
+        let allowed = match (parts.next(), parts.next()) {
+            (Some(Component::Normal(first)), Some(Component::Normal(_))) => {
+                matches!(first.as_bytes(), b"bin" | b"lib" | b"include" | b"share")
+                    && parts.all(|part| matches!(part, Component::Normal(_)))
             }
-            Some(Component::Normal(first)) => {
-                (first == "launch.sh" || first == manifest::NAME) && components.next().is_none()
-            }
+            (Some(Component::Normal(file)), None) => file == "launch.sh" || file == manifest::NAME,
             _ => false,
         };
         if !allowed || self.path.contains(&0) {
@@ -345,6 +339,28 @@ impl Record {
             ));
         }
         Ok(path)
+    }
+
+    fn destination(
+        &self,
+        root: &File,
+        owner: u32,
+        create: bool,
+    ) -> io::Result<(&Path, OwnedFd, &OsStr)> {
+        let path = self.path()?;
+        let dir = destination_dir(root, path, create)?;
+        let name = path.file_name().unwrap();
+        let current = file_stat(&dir, name)?.map(Identity::from);
+        if current != self.original {
+            return Err(io::Error::other(format!(
+                "{} changed during installation",
+                path.display()
+            )));
+        }
+        if current.is_some() {
+            authorize_replacement(&dir, path, owner, true)?;
+        }
+        Ok((path, dir, name))
     }
 }
 
@@ -463,11 +479,8 @@ fn publish(
     let mut staged = Vec::with_capacity(planned.len());
     for (index, (record, payload)) in planned.iter().enumerate() {
         check_cancelled(cancelled)?;
-        let path = record.path()?;
-        let dir = destination_dir(root, path, true)?;
-        let name = path.file_name().unwrap();
+        let (path, dir, name) = record.destination(root, owner, true)?;
         let (new, backup) = staging_names(id, index);
-        verify_destination(&dir, record, owner)?;
         if matches!(payload, Payload::Remove(_)) {
             staged.push(None);
             continue;
@@ -524,10 +537,7 @@ fn publish(
 
     for (index, ((record, payload), identity)) in planned.iter().zip(staged).enumerate() {
         check_cancelled(cancelled)?;
-        let path = record.path()?;
-        let dir = destination_dir(root, path, false)?;
-        verify_destination(&dir, record, owner)?;
-        let name = path.file_name().unwrap();
+        let (path, dir, name) = record.destination(root, owner, false)?;
         let (new, backup) = staging_names(id, index);
         if let Payload::Remove(signature) = payload {
             let current = file_stat(&dir, name)?.ok_or_else(|| {
@@ -559,21 +569,6 @@ fn publish(
     check_cancelled(cancelled)?;
     // This rename is the commit point. Recovery only discards backups afterward.
     renameat(journal, "ready", journal, "committed")?;
-    Ok(())
-}
-
-fn verify_destination(dir: &OwnedFd, record: &Record, owner: u32) -> io::Result<()> {
-    let path = record.path()?;
-    let current = file_stat(dir, path.file_name().unwrap())?.map(Identity::from);
-    if current != record.original {
-        return Err(io::Error::other(format!(
-            "{} changed during installation",
-            path.display()
-        )));
-    }
-    if current.is_some() {
-        authorize_replacement(dir, path, owner, true)?;
-    }
     Ok(())
 }
 
