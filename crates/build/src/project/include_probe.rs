@@ -3,7 +3,7 @@
 use super::{Discovery, includes::Scan, shared_export_symbol};
 use crate::builder;
 use easypp_core::project_config;
-use easypp_core::{depfile, generated, options::Options, parallel, process, source::Lang, ui};
+use easypp_core::{depfile, generated, options::Options, parallel, process, ui};
 use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
@@ -64,12 +64,8 @@ impl Discovery<'_> {
                 .collect();
             let mut flags = self.compile_flags(entry, &dependencies, *library);
             flags.extend_from_slice(extra_flags);
-            for src in scan
-                .macro_sources
-                .iter()
-                .map(PathBuf::as_path)
-                .filter(|src| matches!(Lang::of(src), Some(Lang::C | Lang::Cpp)))
-            {
+            for src in &scan.macro_sources {
+                let src = src.as_path();
                 let args = self.source_flags(src, &flags);
                 let key = cache.as_mut().map(|cache| cache.key(&args));
                 if let Some(entry) = cache.as_ref().and_then(|cache| cache.entries.get(src))

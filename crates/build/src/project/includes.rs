@@ -4,7 +4,7 @@ use super::{BuildInputs, Discovery, Library};
 use crate::{cache::IncludeIndex, modules::Modules};
 use easypp_core::{
     layout::LIBS_DIR,
-    source::{DEFINES_MAIN, MACRO_INCLUDE, MOC_MARKER, include_target, include_tokens},
+    source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, include_target, include_tokens},
     ui,
 };
 use easypp_deps::system::{SysDep, System};
@@ -24,6 +24,10 @@ pub(super) struct Resolver {
     index: RefCell<IncludeIndex>,
 }
 
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
 impl Resolver {
     pub(super) fn new(
         libs: &BTreeMap<String, Library>,
@@ -37,10 +41,7 @@ impl Resolver {
             canonical_generated_root: generated_root.and_then(|path| path.canonicalize().ok()),
             libs: libs
                 .values()
-                .map(|l| {
-                    let canonical = fs::canonicalize(&l.dir).unwrap_or_else(|_| l.dir.clone());
-                    (l.name.clone(), (l.dir.clone(), canonical))
-                })
+                .map(|l| (l.name.clone(), (l.dir.clone(), canonical(&l.dir))))
                 .collect(),
             thirdparty: thirdparty.to_vec(),
             configured_includes,
@@ -116,8 +117,7 @@ impl Resolver {
 
     /// True if `file` defines `main()`.
     pub(super) fn defines_main(&self, file: &Path) -> bool {
-        let canonical = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
-        self.file_includes(&canonical)
+        self.file_includes(&canonical(file))
             .iter()
             .any(|i| i == DEFINES_MAIN)
     }
@@ -206,18 +206,12 @@ impl Discovery<'_> {
         let check_header = build.and(self.check_header);
         let files = &self.inventory[entry];
         let generated = self.generated.include_dir(entry);
-        let mut found = BTreeSet::new();
-        let mut external = BTreeSet::new();
+        let mut scan = Scan::default();
         let mut visited: HashSet<PathBuf> = HashSet::new();
-        let mut work: Vec<PathBuf> = files
-            .iter()
-            .map(|f| fs::canonicalize(f).unwrap_or_else(|_| f.clone()))
-            .collect();
+        let mut work: Vec<PathBuf> = files.iter().map(|f| canonical(f)).collect();
         visited.extend(work.iter().cloned());
         // The component's own files, to report which of them need moc.
         let own: HashMap<PathBuf, &PathBuf> = work.iter().cloned().zip(files).collect();
-        let mut moc = Vec::new();
-        let mut defines_main = false;
         let mut macro_include = false;
         let mut library_headers = Vec::new();
 
@@ -235,12 +229,12 @@ impl Discovery<'_> {
             {
                 if include == MOC_MARKER {
                     if let Some(original) = own.get(&file) {
-                        moc.push((*original).clone());
+                        scan.moc.push((*original).clone());
                     }
                     continue;
                 }
                 if include == DEFINES_MAIN {
-                    defines_main = defines_main || own.contains_key(&file);
+                    scan.defines_main |= own.contains_key(&file);
                     continue;
                 }
                 if include == MACRO_INCLUDE {
@@ -259,13 +253,13 @@ impl Discovery<'_> {
                         let source = own.get(&file).copied().unwrap_or(&file);
                         check(self.system, include, source);
                     }
-                    external.insert(include.to_string());
+                    scan.external.insert(include.to_string());
                     continue;
                 };
                 match resolver.owner(&header) {
                     Some(lib) => {
                         if Some(lib) != own_lib {
-                            found.insert(lib.to_string());
+                            scan.libs.insert(lib.to_string());
                         }
                         if build.is_some() && visited.insert(header.clone()) {
                             library_headers.push(header);
@@ -279,34 +273,25 @@ impl Discovery<'_> {
                 }
             }
         }
-        let macro_sources = if let Some(build) = build
+        if let Some(build) = build
             && (macro_include || resolver.has_macro_include(library_headers, &mut visited))
         {
-            build
-                .sources
-                .iter()
-                .filter(|src| {
-                    let canonical = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
-                    resolver
-                        .has_macro_include(vec![canonical.clone()], &mut HashSet::from([canonical]))
-                })
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        moc.sort();
-        Scan {
-            libs: found,
-            external,
-            moc,
-            defines_main,
-            macro_sources,
+            for src in &build.sources {
+                if matches!(Lang::of(src), Some(Lang::C | Lang::Cpp)) {
+                    let path = canonical(src);
+                    if resolver.has_macro_include(vec![path.clone()], &mut HashSet::from([path])) {
+                        scan.macro_sources.push(src.clone());
+                    }
+                }
+            }
         }
+        scan.moc.sort();
+        scan
     }
 }
 
 /// What scanning a component's files found.
+#[derive(Default)]
 pub(super) struct Scan {
     /// Internal libraries it includes from.
     pub(super) libs: BTreeSet<String>,
