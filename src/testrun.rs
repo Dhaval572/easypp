@@ -414,7 +414,7 @@ fn run_one(
             None
         }
     };
-    let (mut out, mut err) = (Capture::default(), Capture::default());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
     let outcome = cross::command(cross, &test.exe)
         .and_then(|mut command| {
             crate::runtime_data(&mut command, root, &test.exe);
@@ -438,11 +438,12 @@ fn run_one(
                 .map_err(|e| format!("cannot supervise {}: {e}", test.name))
         })
         .unwrap_or_else(Outcome::Error);
-    let mut output = Vec::new();
-    if !matches!(outcome, Outcome::Passed) {
-        out.append_to(&mut output, "stdout");
-        err.append_to(&mut output, "stderr");
-    }
+    let output = if matches!(outcome, Outcome::Passed) {
+        Vec::new()
+    } else {
+        out.extend(err);
+        out
+    };
     TestResult {
         name: test.name,
         outcome,
@@ -462,8 +463,8 @@ fn exit_outcome(status: ExitStatus) -> Outcome {
 fn supervise(
     mut child: std::process::Child,
     stopped: impl Fn() -> Option<Outcome>,
-    out: &mut Capture,
-    err: &mut Capture,
+    out: &mut Vec<u8>,
+    err: &mut Vec<u8>,
 ) -> io::Result<Outcome> {
     let mut stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
@@ -471,8 +472,8 @@ fn supervise(
     #[cfg(unix)]
     let setup = nonblocking(&stdout).and_then(|_| nonblocking(&stderr));
     let mut drain = || {
-        out.drain(|buffer| read_pipe(&mut stdout, buffer))?;
-        err.drain(|buffer| read_pipe(&mut stderr, buffer))
+        drain_pipe(out, "stdout", |buffer| read_pipe(&mut stdout, buffer))?;
+        drain_pipe(err, "stderr", |buffer| read_pipe(&mut stderr, buffer))
     };
     #[cfg(unix)]
     let outcome = {
@@ -605,40 +606,34 @@ fn nonblocking(pipe: &impl AsFd) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
-struct Capture {
-    bytes: Vec<u8>,
-    truncated: bool,
-}
-
-impl Capture {
-    fn drain(&mut self, mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> io::Result<()> {
-        let mut buffer = [0; 8192];
-        // A continuously writing child must leave time for the deadline check.
-        for _ in 0..16 {
-            match read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let keep = n.min(OUTPUT_LIMIT - self.bytes.len());
-                    self.bytes.extend_from_slice(&buffer[..keep]);
-                    self.truncated |= keep < n;
+fn drain_pipe(
+    bytes: &mut Vec<u8>,
+    stream: &str,
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> io::Result<()> {
+    let mut buffer = [0; 8192];
+    // A continuously writing child must leave time for the deadline check.
+    for _ in 0..16 {
+        match read(&mut buffer) {
+            Ok(0) => break,
+            // Once the marker extends past the limit, just drain the pipe.
+            Ok(_) if bytes.len() > OUTPUT_LIMIT => continue,
+            Ok(n) => {
+                let keep = n.min(OUTPUT_LIMIT - bytes.len());
+                bytes.extend_from_slice(&buffer[..keep]);
+                if keep < n {
+                    writeln!(
+                        bytes,
+                        "\n[easypp: {stream} truncated after {OUTPUT_LIMIT} bytes]"
+                    )?;
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
             }
-        }
-        Ok(())
-    }
-
-    fn append_to(self, output: &mut Vec<u8>, stream: &str) {
-        output.extend(self.bytes);
-        if self.truncated {
-            output.extend(
-                format!("\n[easypp: {stream} truncated after {OUTPUT_LIMIT} bytes]\n").bytes(),
-            );
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
         }
     }
+    Ok(())
 }
 
 #[cfg(unix)]
