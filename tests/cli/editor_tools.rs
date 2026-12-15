@@ -53,6 +53,9 @@ fn export_cmake_builds() {
         "int exported_helper() { return 1; }\n",
     );
     p.write("src/bin/tool/main.c", "int main(void) { return 0; }\n")
+        // A single "_lib" suffix would still collide with another library.
+        .write("src/libs/tool/tool.c", "int tool(void) { return 1; }\n")
+        .write("src/libs/tool_lib/other.c", "int other(void) { return 2; }\n")
         .write(
             "src/tests/check-root/main.c",
             "#include <stdio.h>\nint main(void) { FILE *file = fopen(\"root.marker\", \"r\"); return file ? fclose(file) : 1; }\n",

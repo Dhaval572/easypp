@@ -258,29 +258,19 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
     let targets: Vec<&Target> = project.targets().collect();
     let packages = package::libraries(project);
 
-    // Library target names: a library may share its name with a program
-    // (the Game of Life example has both), which CMake does not allow.
-    let program_names: BTreeSet<&str> = targets.iter().map(|t| t.name.as_str()).collect();
-    let lib_target: BTreeMap<&str, String> = project
-        .libs
-        .keys()
-        .map(|n| {
-            let target = if program_names.contains(n.as_str()) {
-                format!("{n}_lib")
-            } else {
-                n.clone()
-            };
-            (n.as_str(), target)
-        })
-        .collect();
+    // CMake puts programs, libraries and generated helpers in one namespace.
+    let mut reserved: BTreeSet<_> = targets.iter().map(|t| t.name.clone()).collect();
+    let mut lib_target = BTreeMap::new();
+    for name in project.libs.keys() {
+        let mut target = name.clone();
+        while !reserved.insert(target.clone()) {
+            target.push_str("_lib");
+        }
+        lib_target.insert(name.as_str(), target);
+    }
     let available_prefix = |preferred: &str| {
         let mut prefix = preferred.to_owned();
-        while program_names
-            .iter()
-            .copied()
-            .chain(lib_target.values().map(String::as_str))
-            .any(|name| name.starts_with(&prefix))
-        {
+        while reserved.iter().any(|name| name.starts_with(&prefix)) {
             prefix.push('_');
         }
         prefix
@@ -290,16 +280,12 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
     let qml_prefix = available_prefix("easypp_qml_archive_");
     let libraries = LibraryTargets {
         generator_prefix: available_prefix("easypp_generate_"),
-        qml_interfaces: project
-            .libs
-            .values()
-            .filter(|lib| !shared && lib.build.codegen.qt.qml_module().is_some())
-            .map(|lib| {
-                (
-                    lib.name.as_str(),
-                    format!("{qml_prefix}{}", lib_target[lib.name.as_str()]),
-                )
+        qml_interfaces: lib_target
+            .iter()
+            .filter(|&(&name, _)| {
+                !shared && project.libs[name].build.codegen.qt.qml_module().is_some()
             })
+            .map(|(&name, target)| (name, format!("{qml_prefix}{target}")))
             .collect(),
         build: lib_target,
         foreign_metatypes: project.qml_dependencies(),
