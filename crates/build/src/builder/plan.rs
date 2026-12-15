@@ -133,14 +133,16 @@ fn component<'a>(
     let mut cflags = build.cflags.clone();
     cflags.extend(inputs.include_flags(&gen_dir));
     // Headers of used libraries may include their generated headers.
-    for lib in &build.libs {
-        cflags.extend(project.generated.include_flag(&project.libs[lib].dir));
-        cflags.extend(
-            project.libs[lib]
-                .build
-                .codegen
-                .public_include_flags(&self::gen_dir(opts, &lib_key(lib))),
-        );
+    let mut foreign_qml_metatypes = Vec::new();
+    for name in &build.libs {
+        let lib = &project.libs[name];
+        let dir = self::gen_dir(opts, &lib_key(name));
+        let codegen = &lib.build.codegen;
+        cflags.extend(project.generated.include_flag(&lib.dir));
+        cflags.extend(codegen.public_include_flags(&dir));
+        if inputs.qt.qml_module().is_some() && codegen.qt.has_moc_headers() {
+            foreign_qml_metatypes.push(dir.join(qt::QML_METATYPES));
+        }
     }
     let mut moc_flags = base_includes();
     moc_flags.extend(cflags.iter().cloned());
@@ -154,16 +156,6 @@ fn component<'a>(
                 .map(|dir| format!("-I{}", dir.display())),
         );
     }
-    let foreign_qml_metatypes = if inputs.qt.qml_module().is_some() {
-        build
-            .libs
-            .iter()
-            .filter(|lib| project.libs[*lib].build.codegen.qt.has_moc_headers())
-            .map(|lib| self::gen_dir(opts, &lib_key(lib)).join(qt::QML_METATYPES))
-            .collect()
-    } else {
-        Vec::new()
-    };
     let plan = inputs.plan(&codegen::Context {
         release: opts.release,
         tools: &project.tools,
