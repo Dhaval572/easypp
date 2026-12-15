@@ -88,11 +88,6 @@ pub(crate) fn install(
     flags: &[String],
     opts: &Options,
 ) -> Result<(), String> {
-    if !opts.provision {
-        return Err(
-            "The deps command installs packages and cannot be used with --no-provision.".into(),
-        );
-    }
     if requested.iter().any(|r| {
         r.split_once('/')
             .is_none_or(|(name, version)| name.is_empty() || version.is_empty())
