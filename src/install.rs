@@ -8,8 +8,6 @@ use easypp_core::{options::Options, source::Lang, ui};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 mod transaction;
 use transaction::{
@@ -86,14 +84,6 @@ fn absolute_path(path: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(path.components().collect())
 }
 
-fn interrupt_flag() -> Result<Arc<AtomicBool>, String> {
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let signal = Arc::clone(&interrupted);
-    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
-        .map_err(|e| format!("cannot handle installation interruption: {e}"))?;
-    Ok(interrupted)
-}
-
 pub fn run(
     project: &Project,
     opts: &Options,
@@ -145,8 +135,7 @@ pub fn run(
     }
 
     let owner = rustix::process::getuid().as_raw();
-    let interrupted = interrupt_flag()?;
-    let cancelled = || interrupted.load(Ordering::Relaxed);
+    let cancelled = crate::interrupt_handler("installation")?;
 
     let install = |prefix: &Path, installation, launcher: bool| {
         let payloads = files
@@ -198,8 +187,7 @@ pub fn uninstall(root: &Path, destination: &Destination) -> Result<(), String> {
     }
     let root = canonical_project(root)?;
     let owner = rustix::process::getuid().as_raw();
-    let interrupted = interrupt_flag()?;
-    let cancelled = || interrupted.load(Ordering::Relaxed);
+    let cancelled = crate::interrupt_handler("installation")?;
     let mut found = false;
     for prefix in destination.managed_prefixes() {
         let removal = uninstall_from(&prefix, &root, owner, &cancelled)

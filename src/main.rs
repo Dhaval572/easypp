@@ -33,6 +33,19 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
+fn interrupt_handler(operation: &str) -> Result<impl Fn() -> bool, String> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&interrupted);
+    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
+        .map_err(|e| format!("cannot handle {operation} interruption: {e}"))?;
+    Ok(move || interrupted.load(Ordering::Relaxed))
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => code,

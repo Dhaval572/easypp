@@ -16,8 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
@@ -359,15 +358,12 @@ pub fn run(
 
     let start = Instant::now();
     let results: Mutex<Vec<Result>> = Mutex::new(Vec::new());
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&interrupted);
-    ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))
-        .map_err(|e| format!("cannot handle test interruption: {e}"))?;
+    let interrupted = crate::interrupt_handler("test")?;
 
     parallel::for_each_while(
         tests.iter(),
         jobs,
-        || !interrupted.load(Ordering::Relaxed),
+        || !interrupted(),
         |test| {
             let result = run_one(test, args, root, timeout, cross, &interrupted);
             let label = match result.outcome {
@@ -407,7 +403,7 @@ pub fn run(
     let failed_count = failed.len();
     let suite = Suite {
         selected: tests.len(),
-        interrupted: interrupted.load(Ordering::Relaxed),
+        interrupted: interrupted(),
         took: start.elapsed(),
         results,
     };
@@ -431,11 +427,11 @@ fn run_one(
     root: &Path,
     timeout: Duration,
     cross: Option<&cross::Target>,
-    interrupted: &AtomicBool,
+    interrupted: &impl Fn() -> bool,
 ) -> Result {
     let start = Instant::now();
     let stopped = || {
-        if interrupted.load(Ordering::Relaxed) {
+        if interrupted() {
             Some(Outcome::Interrupted)
         } else if start.elapsed() >= timeout {
             Some(Outcome::TimedOut)
