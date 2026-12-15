@@ -119,17 +119,6 @@ pub fn run(
     }
     let metadata = library_metadata(project, opts, &plan, &mut files)?;
     let data = Path::new("data");
-    let mut add_data = |source: PathBuf, destination: PathBuf| {
-        if let Some(other) = files.insert(destination.clone(), source.clone()) {
-            return Err(format!(
-                "{} and {} would both install as {}",
-                other.display(),
-                source.display(),
-                destination.display()
-            ));
-        }
-        Ok(())
-    };
     match data.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot inspect data: {e}")),
@@ -142,14 +131,14 @@ pub fn run(
                 ));
             }
             let dest = data_destination(path.strip_prefix(data).unwrap());
-            add_data(path, dest)
+            add_file(&mut files, dest, path)
         })?,
     }
     let generated = builder::generated_share(opts);
     for catalog in &project.gettext {
         let destination = Path::new("share").join(catalog.destination());
         let source = generated.join(catalog.destination());
-        add_data(source, destination)?;
+        add_file(&mut files, destination, source)?;
     }
     if files.is_empty() && metadata.is_empty() {
         return Err("there are no programs, libraries, headers, or data files to install".into());
@@ -241,6 +230,26 @@ fn canonical_project(root: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("cannot resolve project directory {}: {e}", root.display()))
 }
 
+fn add_file(
+    files: &mut BTreeMap<PathBuf, PathBuf>,
+    dest: PathBuf,
+    source: PathBuf,
+) -> Result<(), String> {
+    use std::collections::btree_map::Entry;
+    match files.entry(dest) {
+        Entry::Occupied(entry) => Err(format!(
+            "{} and {} would both install as {}",
+            entry.get().display(),
+            source.display(),
+            entry.key().display()
+        )),
+        Entry::Vacant(entry) => {
+            entry.insert(source);
+            Ok(())
+        }
+    }
+}
+
 fn library_metadata(
     project: &Project,
     opts: &Options,
@@ -327,20 +336,11 @@ fn install_headers(
     include: &Path,
     files: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<(bool, Vec<PathBuf>), String> {
-    let mut add = |dest: PathBuf, path| {
-        if files.insert(dest.clone(), path).is_some() {
-            return Err(format!(
-                "multiple library files would install to {}",
-                dest.display()
-            ));
-        }
-        Ok(())
-    };
     let bindings = builder::generated_binding_headers(opts, lib);
     let headers = package::headers(project, lib, |p| Ok(p.to_owned()), bindings)?;
     let has_headers = !headers.is_empty();
     for (relative, path) in headers {
-        add(Path::new("include").join(relative), path)?;
+        add_file(files, Path::new("include").join(relative), path)?;
     }
     let mut modules = Vec::new();
     for source in package::module_sources(project, lib) {
@@ -349,7 +349,7 @@ fn install_headers(
             .unwrap_or_else(|_| Path::new(source.file_name().unwrap()));
         let dest = include.join(relative);
         package::check_path(&dest)?;
-        add(dest.clone(), source.clone())?;
+        add_file(files, dest.clone(), source.clone())?;
         modules.push(dest);
     }
     Ok((has_headers, modules))
