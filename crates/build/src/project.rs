@@ -14,7 +14,7 @@
 mod include_probe;
 mod includes;
 
-use self::{include_probe::IncludeProbe, includes::Resolver};
+use self::includes::Resolver;
 use crate::{
     builder::generator_hook::{self, Generated},
     cache::Cache,
@@ -33,6 +33,7 @@ use easypp_deps::{
     codegen, dependency, gettext, grammar, qt,
     system::{Flags, SysDep, System},
 };
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -398,14 +399,6 @@ fn discover(
         // Vendored example programs are not part of the library.
         lib.build.sources.retain(|s| !resolver.defines_main(s));
     }
-    let includes = IncludeProbe::new(
-        opts,
-        &system,
-        &system_includes,
-        &generated,
-        &configuration.compile,
-        cache.is_some(),
-    );
     let mut collect = |enabled, kind| {
         if enabled {
             collect_targets(
@@ -422,6 +415,16 @@ fn discover(
     };
     let mut bins = collect(executables.binaries, Kind::Bin)?;
     let mut tests = collect(executables.tests, Kind::Test)?;
+    let discovery = Discovery {
+        opts,
+        system: &system,
+        system_includes: &system_includes,
+        generated: &generated,
+        config: &configuration,
+        resolver: &resolver,
+        inventory,
+        cache: cache.is_some().then(OnceCell::new),
+    };
     let mut scan_flags = HashMap::new();
     use crate::modules::Source;
     let library_sources = libs.values().flat_map(|lib| {
@@ -459,7 +462,7 @@ fn discover(
                     if !visited.insert(path) {
                         continue;
                     }
-                    let files = &inventory[path];
+                    let files = &discovery.inventory[path];
                     let scan =
                         resolver.scan(files, None, &empty, None, None, generated.include_dir(path));
                     dependencies.extend(
@@ -469,14 +472,14 @@ fn discover(
                     );
                     pending.extend(scan.libs.iter().map(|name| libs[name].dir.as_path()));
                 }
-                includes.compile_flags(component, &dependencies, library)
+                discovery.compile_flags(component, &dependencies, library)
             });
-            includes.source_flags(src, flags)
+            discovery.source_flags(src, flags)
         },
     )?;
     let scan = |entry: &Path, library: Option<&str>, build: &BuildInputs| {
         resolver.scan(
-            &inventory[entry],
+            &discovery.inventory[entry],
             library,
             &modules,
             check_header.map(|check| (&system, check)),
@@ -484,23 +487,6 @@ fn discover(
             generated.include_dir(entry),
         )
     };
-    let resolve = |entry: &Path, name: &str, build: &mut BuildInputs, mut scan: includes::Scan| {
-        build.codegen = codegen::Inputs::discover(
-            entry,
-            &inventory[entry],
-            scan.moc,
-            &mut scan.external,
-            &system,
-            &configuration.soap,
-        )?;
-        build.header_libraries = resolver.header_libraries(&system, scan.external, name)?;
-        let mut packages = build.codegen.packages(&system)?;
-        if crate::cuda::contains_sources(&build.sources) {
-            packages.push(SysDep::CudaRuntime);
-        }
-        Ok::<_, String>((scan.libs, packages))
-    };
-
     let mut scans: Vec<_> = libs
         .values_mut()
         .map(|lib| {
@@ -508,18 +494,15 @@ fn discover(
             (lib, scan)
         })
         .collect();
-    includes.expand_macros(
-        &resolver,
-        scans.iter_mut().map(|(lib, scan)| {
-            let flags = (!scan.macro_sources.is_empty())
-                .then(|| includes.codegen_include(&crate::builder::lib_key(&lib.name)))
-                .into_iter()
-                .collect();
-            (lib.dir.as_path(), Some(lib.name.as_str()), scan, flags)
-        }),
-    );
+    discovery.expand_macros(scans.iter_mut().map(|(lib, scan)| {
+        let flags = (!scan.macro_sources.is_empty())
+            .then(|| discovery.codegen_include(&crate::builder::lib_key(&lib.name)))
+            .into_iter()
+            .collect();
+        (lib.dir.as_path(), Some(lib.name.as_str()), scan, flags)
+    }));
     for (lib, scan) in scans {
-        let (deps, packages) = resolve(&lib.dir, &lib.name, &mut lib.build, scan)?;
+        let (deps, packages) = discovery.resolve(&lib.dir, &lib.name, &mut lib.build, scan)?;
         lib.deps = deps;
         lib.deps
             .extend(modules.libraries(&lib.build.sources, Some(&lib.name))?);
@@ -545,29 +528,26 @@ fn discover(
             (target, scan)
         })
         .collect();
-    includes.expand_macros(
-        &resolver,
-        scans.iter_mut().map(|(target, scan)| {
-            let mut flags = Vec::new();
-            if !scan.macro_sources.is_empty() {
-                let libraries = link_order(&scan.libs, &libs, &lib_order);
-                let dependencies = libraries
-                    .iter()
-                    .flat_map(|name| libs[name].build.system.iter().cloned())
-                    .collect();
-                flags = system.compile_flags(&dependencies);
-                flags.push(includes.codegen_include(&crate::builder::target_key(target)));
-                for name in libraries {
-                    flags.extend(includes.library_includes(&libs[&name]));
-                }
+    discovery.expand_macros(scans.iter_mut().map(|(target, scan)| {
+        let mut flags = Vec::new();
+        if !scan.macro_sources.is_empty() {
+            let libraries = link_order(&scan.libs, &libs, &lib_order);
+            let dependencies = libraries
+                .iter()
+                .flat_map(|name| libs[name].build.system.iter().cloned())
+                .collect();
+            flags = system.compile_flags(&dependencies);
+            flags.push(discovery.codegen_include(&crate::builder::target_key(target)));
+            for name in libraries {
+                flags.extend(discovery.library_includes(&libs[&name]));
             }
-            (target.entry.as_path(), None, scan, flags)
-        }),
-    );
+        }
+        (target.entry.as_path(), None, scan, flags)
+    }));
     for (target, scan) in scans {
         let build = &mut target.build;
         let defines_main = scan.defines_main;
-        let (mut deps, packages) = resolve(&target.entry, &target.name, build, scan)?;
+        let (mut deps, packages) = discovery.resolve(&target.entry, &target.name, build, scan)?;
         deps.extend(modules.libraries(&build.sources, None)?);
         build.libs = link_order(&deps, &libs, &lib_order);
         let own = build.header_libraries.values().flatten();
@@ -582,10 +562,9 @@ fn discover(
         build.system.extend(packages);
     }
 
-    includes.save();
-
+    discovery.save();
     if let Some(c) = cache
-        && let Err(e) = c.save(&system, resolver.into_index())
+        && let Err(e) = c.save(&system, resolver.take_index())
     {
         ui::warn(&format!("could not update the build cache: {e}"));
     }
@@ -627,7 +606,7 @@ fn discover(
         // Keep first-use order for linking and sorted dependencies for compiler flags.
         let mut used = BTreeSet::new();
         ordered.retain(|dep| used.insert(dep.clone()));
-        build.cflags = includes.compile_flags(entry, &used, library);
+        build.cflags = discovery.compile_flags(entry, &used, library);
         let link = library.is_none() || opts.shared;
         let qml = sdk_metatypes
             .as_deref()
@@ -703,6 +682,44 @@ fn discover(
 }
 
 type Inventory = HashMap<PathBuf, Vec<PathBuf>>;
+
+struct Discovery<'a> {
+    opts: &'a Options,
+    system: &'a System,
+    system_includes: &'a [PathBuf],
+    generated: &'a Generated,
+    config: &'a project_config::Configuration,
+    resolver: &'a Resolver,
+    inventory: Inventory,
+    cache: Option<OnceCell<RefCell<include_probe::ProbeCache>>>,
+}
+
+impl Discovery<'_> {
+    fn resolve(
+        &self,
+        entry: &Path,
+        name: &str,
+        build: &mut BuildInputs,
+        mut scan: includes::Scan,
+    ) -> Result<(BTreeSet<String>, Vec<SysDep>), String> {
+        build.codegen = codegen::Inputs::discover(
+            entry,
+            &self.inventory[entry],
+            scan.moc,
+            &mut scan.external,
+            self.system,
+            &self.config.soap,
+        )?;
+        build.header_libraries =
+            self.resolver
+                .header_libraries(self.system, scan.external, name)?;
+        let mut packages = build.codegen.packages(self.system)?;
+        if crate::cuda::contains_sources(&build.sources) {
+            packages.push(SysDep::CudaRuntime);
+        }
+        Ok((scan.libs, packages))
+    }
+}
 
 fn compilation_sources(files: &[PathBuf]) -> Vec<PathBuf> {
     files

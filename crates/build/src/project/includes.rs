@@ -88,8 +88,8 @@ impl Resolver {
             .and_then(|candidate| fs::canonicalize(candidate).ok())
     }
 
-    pub(super) fn into_index(self) -> IncludeIndex {
-        self.index.into_inner()
+    pub(super) fn take_index(&self) -> IncludeIndex {
+        self.index.take()
     }
 
     /// Check reachable library headers for macro includes without expanding

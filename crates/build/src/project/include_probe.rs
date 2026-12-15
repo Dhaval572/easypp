@@ -1,50 +1,19 @@
 //! Compiler dependency probes for macro-expanded includes and their cached results.
 
-use super::{
-    Generated,
-    includes::{Resolver, Scan},
-    shared_export_symbol,
-};
+use super::{Discovery, includes::Scan, shared_export_symbol};
 use crate::builder;
-use easypp_core::project_config::{self, CompileRule};
+use easypp_core::project_config;
 use easypp_core::{depfile, generated, options::Options, parallel, process, source::Lang, ui};
 use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-pub(super) struct IncludeProbe<'a> {
-    opts: &'a Options,
-    system: &'a System,
-    system_includes: &'a [PathBuf],
-    generated: &'a Generated,
-    compile: &'a [CompileRule],
-    cache: Option<OnceCell<RefCell<ProbeCache>>>,
-}
-
-impl<'a> IncludeProbe<'a> {
-    pub(super) fn new(
-        opts: &'a Options,
-        system: &'a System,
-        system_includes: &'a [PathBuf],
-        generated: &'a Generated,
-        compile: &'a [CompileRule],
-        cache_enabled: bool,
-    ) -> Self {
-        Self {
-            opts,
-            system,
-            system_includes,
-            generated,
-            compile,
-            cache: cache_enabled.then(OnceCell::new),
-        }
-    }
-
+impl Discovery<'_> {
     /// Keep discovery and compilation on the same include paths and shared-library defines.
     pub(super) fn compile_flags(
         &self,
@@ -64,14 +33,13 @@ impl<'a> IncludeProbe<'a> {
 
     pub(super) fn source_flags(&self, src: &Path, flags: &[String]) -> Vec<String> {
         let mut args = builder::source_flags(self.opts, src, self.system_includes, flags);
-        args.extend(project_config::compile_options(self.compile, src).cloned());
+        args.extend(project_config::compile_options(&self.config.compile, src).cloned());
         args
     }
 
     /// One worker queue for all components that need compiler expansion.
     pub(super) fn expand_macros<'s>(
         &self,
-        resolver: &Resolver,
         scans: impl Iterator<Item = (&'s Path, Option<&'s str>, &'s mut Scan, Vec<String>)>,
     ) {
         let scans: Vec<_> = scans
@@ -83,7 +51,7 @@ impl<'a> IncludeProbe<'a> {
         let mut headers = vec![HashSet::new(); scans.len()];
         let mut cache = self.cache.as_ref().map(|cache| {
             cache
-                .get_or_init(|| RefCell::new(ProbeCache::load(self.opts, self.system)))
+                .get_or_init(|| std::cell::RefCell::new(ProbeCache::load(self.opts, self.system)))
                 .borrow_mut()
         });
         let mut inputs = HashMap::new();
@@ -168,7 +136,7 @@ impl<'a> IncludeProbe<'a> {
             scan.libs.extend(
                 paths
                     .iter()
-                    .filter_map(|path| resolver.owner(path))
+                    .filter_map(|path| self.resolver.owner(path))
                     .filter(|&name| Some(name) != own)
                     .map(str::to_owned),
             );
@@ -244,7 +212,7 @@ struct Entry {
     inputs: Vec<Input>,
 }
 
-struct ProbeCache {
+pub(super) struct ProbeCache {
     file: PathBuf,
     context: u64,
     toolchains: HashMap<String, String>,
