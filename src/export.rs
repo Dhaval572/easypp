@@ -1430,17 +1430,10 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
                 .map(|p| source_path(project, dir, p)),
         );
     }
-    let include_dir = if lib.third_party {
-        let include = lib.dir.join("include");
-        if project.root.join(&include).is_dir() {
-            include
-        } else {
-            dir.clone()
-        }
-    } else {
-        PathBuf::from(LIBS_DIR)
-    };
-    let mut include_dir = format!("\"$<BUILD_INTERFACE:{}>\"", project_path_body(&include_dir));
+    let mut include_dir = format!(
+        "\"$<BUILD_INTERFACE:{}>\"",
+        project_path_body(&lib.include_root)
+    );
 
     let compiled = named_qml || !sources.files.is_empty() || !sources.modules.is_empty();
     let scope = if compiled { "PUBLIC" } else { "INTERFACE" };

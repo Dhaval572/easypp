@@ -45,6 +45,8 @@ pub struct Library {
     pub name: String,
     /// Relative to the project root, e.g. `src/libs/greeting`.
     pub dir: PathBuf,
+    /// Build-tree header search root, shared by native and exported targets.
+    pub include_root: PathBuf,
     pub sources: Vec<PathBuf>,
     /// Internal libraries this library includes headers from.
     pub deps: BTreeSet<String>,
@@ -68,9 +70,20 @@ pub struct Library {
 
 impl Library {
     fn new(name: String, dir: PathBuf, files: &[PathBuf], third_party: bool) -> Self {
+        let include_root = if third_party {
+            let include = dir.join("include");
+            if include.is_dir() {
+                include
+            } else {
+                dir.clone()
+            }
+        } else {
+            LIBS_DIR.into()
+        };
         Self {
             name,
             dir,
+            include_root,
             sources: files
                 .iter()
                 .filter(|f| Lang::of(f).is_some())
@@ -373,13 +386,6 @@ fn discover(
             if !entry.is_dir() || project_config::excluded(&configuration.exclude, &entry) {
                 continue;
             }
-            let include = entry.join("include");
-            system_includes.push(if include.is_dir() {
-                include
-            } else {
-                entry.clone()
-            });
-
             let name = file_name(&entry);
             if libs.contains_key(&name) {
                 return Err(format!(
@@ -388,10 +394,9 @@ fn discover(
             }
             let mut files = thirdparty_files(&entry);
             files.retain(|file| !project_config::excluded(&configuration.exclude, file));
-            libs.insert(
-                name.clone(),
-                Library::new(name, entry.clone(), &files, true),
-            );
+            let lib = Library::new(name, entry.clone(), &files, true);
+            system_includes.push(lib.include_root.clone());
+            libs.insert(lib.name.clone(), lib);
             inventory.insert(entry, files);
         }
     }
