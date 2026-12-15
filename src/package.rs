@@ -80,12 +80,12 @@ pub(crate) fn include_dirs(lib: &Library, base: &str) -> Vec<String> {
 pub(crate) fn headers<T>(
     project: &Project,
     lib: &Library,
-    file: impl Fn(PathBuf) -> Result<T, String>,
+    file: impl Fn(&Path) -> Result<T, String>,
     bindings: impl Iterator<Item = (PathBuf, T)>,
 ) -> Result<BTreeMap<PathBuf, T>, String> {
     let dir = header_dir(lib);
     let mut headers = BTreeMap::new();
-    let mut add = |path: PathBuf, source| {
+    let mut add = |path: &Path, source| {
         let dest = dir.join(path);
         if headers.insert(dest.clone(), source).is_some() {
             return Err(format!(
@@ -95,44 +95,34 @@ pub(crate) fn headers<T>(
         }
         Ok(())
     };
-    for (relative, source) in source_headers(project, lib)? {
-        add(relative, file(source)?)?;
-    }
-    for (relative, source) in bindings {
-        add(relative, source)?;
-    }
-    for (relative, source) in project.generated_files(&lib.dir) {
-        if is_header(source) {
-            add(relative.to_owned(), file(source.to_owned())?)?;
-        }
-    }
-    Ok(headers)
-}
-
-fn source_headers(project: &Project, lib: &Library) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    let mut out = Vec::new();
     let mut base = project.root.join(&lib.dir);
     let resolved = base
         .canonicalize()
         .map_err(|e| format!("cannot resolve {}: {e}", base.display()))?;
-    if resolved != base {
-        return Ok(out);
-    }
-    if lib.third_party
-        && base
-            .join("include")
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_dir())
-    {
-        base.push("include");
-    }
-    walk(&base, false, &mut |path, kind| {
-        if kind.is_file() && is_header(&path) {
-            out.push((path.strip_prefix(&base).unwrap().to_owned(), path));
+    if resolved == base {
+        if lib.third_party {
+            let include = project.root.join(&lib.include_root);
+            if include.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                base = include;
+            }
         }
-        Ok(())
-    })?;
-    Ok(out)
+        walk(&base, false, &mut |path, kind| {
+            if kind.is_file() && is_header(&path) {
+                let relative = path.strip_prefix(&base).unwrap();
+                add(relative, file(&path)?)?;
+            }
+            Ok(())
+        })?;
+    }
+    for (relative, source) in bindings {
+        add(&relative, source)?;
+    }
+    for (relative, source) in project.generated_files(&lib.dir) {
+        if is_header(source) {
+            add(relative, file(source)?)?;
+        }
+    }
+    Ok(headers)
 }
 
 /// Package trees must report unreadable entries and never follow symlinks.

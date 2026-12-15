@@ -350,7 +350,7 @@ fn install_headers(
         Ok(())
     };
     let bindings = builder::generated_binding_headers(opts, lib);
-    let headers = package::headers(project, lib, Ok, bindings)?;
+    let headers = package::headers(project, lib, |p| Ok(p.to_owned()), bindings)?;
     let has_headers = !headers.is_empty();
     for (relative, path) in headers {
         add(Path::new("include").join(relative), path)?;

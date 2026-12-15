@@ -686,7 +686,7 @@ fn install_library(
         project,
         lib,
         |source| {
-            let path = source.strip_prefix(&project.root).unwrap_or(&source);
+            let path = source.strip_prefix(&project.root).unwrap_or(source);
             check_path(path)?;
             Ok(source_path(project, &lib.dir, path))
         },
