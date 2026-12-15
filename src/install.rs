@@ -462,9 +462,10 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "runs the installed shell launcher")]
     fn installs_launchable_files_and_xdg_data() {
-        let dir = std::env::temp_dir().join(format!("easypp-install-test-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let owner = rustix::process::getuid().as_raw();
         let prefix = dir.join("home with spaces/easypp");
-        fs::create_dir_all(&dir).unwrap();
         let program = dir.join("program");
         fs::write(
             &program,
@@ -477,22 +478,13 @@ mod tests {
             (Path::new("share/demo/asset"), Payload::File(&asset)),
             (Path::new("launch.sh"), Payload::Launcher),
         ];
-        install_into(
-            &prefix,
-            Managed(&dir),
-            files,
-            rustix::process::getuid().as_raw(),
-            false,
-            &|| false,
-        )
-        .unwrap();
+        install_into(&prefix, Managed(dir), files, owner, false, &|| false).unwrap();
         let output = Command::new(prefix.join("launch.sh"))
             .args(["demo", "argument with spaces"])
             .output()
             .unwrap();
         assert!(output.status.success(), "{:?}", output);
         assert_eq!(output.stdout, b"argument with spaces\ninstalled data\n");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -500,7 +492,9 @@ mod tests {
     fn installation_does_not_follow_directory_symlinks() {
         use std::os::unix::fs::symlink;
 
-        let dir = std::env::temp_dir().join(format!("easypp-install-links-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let owner = rustix::process::getuid().as_raw();
         let prefix = dir.join("install");
         let outside = dir.join("outside");
         fs::create_dir_all(prefix.join("bin")).unwrap();
@@ -514,17 +508,7 @@ mod tests {
             (Path::new("bin/demo"), Payload::File(&source)),
             (Path::new("share/notes"), Payload::File(&source)),
         ];
-        assert!(
-            install_into(
-                &prefix,
-                Managed(&dir),
-                files,
-                rustix::process::getuid().as_raw(),
-                true,
-                &|| false
-            )
-            .is_err()
-        );
+        assert!(install_into(&prefix, Managed(dir), files, owner, true, &|| false).is_err());
         assert_eq!(
             fs::read_to_string(outside.join("notes")).unwrap(),
             "keep these notes"
@@ -534,7 +518,6 @@ mod tests {
             "original command"
         );
         assert_eq!(fs::read_dir(prefix.join("bin")).unwrap().count(), 1);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
