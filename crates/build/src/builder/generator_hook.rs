@@ -398,16 +398,11 @@ fn generation_job(
     let state = serde_json::to_string(&plan.task).map_err(|error| error.to_string())?;
     generated::write_if_changed(&plan.state, &state)
         .map_err(|error| format!("cannot record job '{name}': {error}"))?;
-    let inputs: Vec<_> = [PathBuf::from(SCRIPT), plan.state.clone()]
-        .into_iter()
-        .chain(plan.task.inputs.iter().cloned())
-        .chain(
-            plan.task
-                .generated_inputs
-                .iter()
-                .map(|file| plan.directory.join(file)),
-        )
-        .collect();
+    let mut inputs = plan.task.inputs;
+    inputs.extend([SCRIPT.into(), plan.state]);
+    for file in plan.task.generated_inputs {
+        inputs.push(plan.directory.join(file));
+    }
     let cmd = vec![
         python.as_os_str().to_owned(),
         "-B".into(),
@@ -417,17 +412,16 @@ fn generation_job(
         root.join(&plan.directory).into_os_string(),
         easypp.as_os_str().to_owned(),
     ];
-    Ok(
-        (!outputs_up_to_date(&output, &additional_outputs, &cmd, &inputs)).then(|| Job {
-            verb: "Generating",
-            label: format!("{SCRIPT} ({name})"),
-            output,
-            additional_outputs,
-            cmd,
-            stdout: false,
-            track_auxiliary: false,
-        }),
-    )
+    let stale = !outputs_up_to_date(&output, &additional_outputs, &cmd, &inputs);
+    Ok(stale.then(|| Job {
+        verb: "Generating",
+        label: format!("{SCRIPT} ({name})"),
+        output,
+        additional_outputs,
+        cmd,
+        stdout: false,
+        track_auxiliary: false,
+    }))
 }
 
 fn prune_generated(opts: &Options, selection: &ExecutableSelection, generated: &Generated) {
