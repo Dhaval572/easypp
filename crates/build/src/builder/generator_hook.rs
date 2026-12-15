@@ -21,6 +21,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 pub const SCRIPT: &str = "easypp/generate.py";
+const JOBS_DIR: &str = ".easypp-jobs";
 
 pub fn exists(root: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(root.join(SCRIPT)) {
@@ -482,13 +483,10 @@ fn plan_tasks(
         for file in &mut task.outputs {
             *file = relative(file)?;
             if file.components().any(|part| {
-                matches!(
+                [JOBS_DIR, super::STAMPS_DIR].iter().any(|name| {
                     part.as_os_str()
-                        .to_string_lossy()
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    ".easypp-jobs" | ".easypp-stamps"
-                )
+                        .eq_ignore_ascii_case(std::ffi::OsStr::new(name))
+                })
             }) {
                 return Err(bad(&format!(
                     "output {} uses a reserved directory",
@@ -506,7 +504,7 @@ fn plan_tasks(
         for file in task.inputs.iter_mut().chain(&mut task.generated_inputs) {
             *file = relative(file)?;
         }
-        let state = directory.join(".easypp-jobs").join(format!("{name}.json"));
+        let state = directory.join(JOBS_DIR).join(format!("{name}.json"));
         let plan = TaskPlan {
             task,
             directory,
