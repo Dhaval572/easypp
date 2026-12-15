@@ -229,13 +229,6 @@ fn generated_options(w: &mut String, source: &Path, flags: &[&str]) {
     );
 }
 
-fn source_compile_options(w: &mut String, project: &Project, dir: &Path, sources: &[PathBuf]) {
-    for source in sources {
-        let flags = list(project.compile_options(source).map(|flag| quoted(flag)));
-        source_options(w, &source_path(project, dir, source), flags);
-    }
-}
-
 struct LibraryTargets<'a> {
     build: BTreeMap<&'a str, String>,
     qml_interfaces: BTreeMap<&'a str, String>,
@@ -839,6 +832,8 @@ fn component_sources(
     let inputs = &build.codegen;
     for src in &build.sources {
         let path = source_path(project, dir, src);
+        let flags = list(project.compile_options(src).map(|flag| quoted(flag)));
+        source_options(w, &path, flags);
         if project.modules.provides(src) {
             modules.push(path);
         } else {
@@ -1048,14 +1043,10 @@ fn binding_sources(
         },
     );
     sources.extend(headers.iter().map(|p| format!("\"{}\"", p.display())));
-    if !plan.steps.is_empty() {
-        emit_plan(w, &plan);
-        sources.extend(plan.sources().map(|p| format!("\"{}\"", p.display())));
-        let compiled = cmake_arguments(plan.sources().map(Path::to_string_lossy));
-        let _ = writeln!(
-            w,
-            "set_source_files_properties({compiled} PROPERTIES COMPILE_OPTIONS -w)"
-        );
+    emit_plan(w, &plan);
+    for source in plan.sources() {
+        generated_options(w, source, &["-w"]);
+        sources.push(format!("\"{}\"", source.display()));
     }
     if inputs.uses_dbus() {
         let dir = binding_directory("qt-dbus", target);
@@ -1321,7 +1312,6 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
             "add_library({target} {kind} {})",
             sources.files.join(" ")
         );
-        source_compile_options(w, project, dir, &lib.build.sources);
         sources.attach(w, target, scope);
         if shared && cfg!(target_os = "linux") {
             let _ = writeln!(
@@ -1423,7 +1413,6 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         sources.files.push(format!("\"{output}\""));
     }
     let _ = writeln!(w, "add_executable({name} {})", sources.files.join(" "));
-    source_compile_options(w, project, dir, &build.sources);
     sources.attach(w, name, "PRIVATE");
     if project.target_has_cuda_sources(target) {
         let _ = writeln!(
