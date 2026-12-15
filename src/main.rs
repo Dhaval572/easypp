@@ -251,6 +251,7 @@ fn run_action(
     if selected_build && opts.board.is_some() {
         return Err("--board cannot be combined with --libs, --binaries, or --test".into());
     }
+    let debug = matches!(action, Actions::Debug(_));
     let executables = match action {
         Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
             binaries,
@@ -507,13 +508,14 @@ fn run_action(
             build_with_report(&project, &opts, &targets, kind, write_report, expected)?;
             Ok(ExitCode::SUCCESS)
         }
-        Actions::Run(args) => run_bin(&project, &mut opts, &args, &invoked_from),
+        Actions::Run(args) | Actions::Debug(args) => {
+            run_bin(&project, &mut opts, &args, &invoked_from, debug)
+        }
         #[cfg(target_os = "linux")]
         Actions::Install { overwrite, .. } => {
             install::run(&project, &opts, destination.as_ref().unwrap(), overwrite)?;
             Ok(ExitCode::SUCCESS)
         }
-        Actions::Debug(args) => debug_bin(&project, &mut opts, &args, &invoked_from),
         Actions::ExportCmake { force } => {
             let count = export::write(&project, force, opts.shared)?;
             ui::status(
@@ -636,37 +638,28 @@ fn pick_target<'a>(
     }
 }
 
-/// Builds the program and starts it under lldb, LLVM's debugger, matching the
-/// clang toolchain (gdb only when lldb is missing). Sanitizer errors abort, so
-/// the debugger stops right where the bug is.
+/// Prefer lldb to match the clang toolchain, with gdb as a fallback.
 fn debug_bin(
-    project: &Project,
-    opts: &mut Options,
+    root: &Path,
+    exe: &Path,
     args: &ProgramArgs,
     invoked_from: &Path,
 ) -> Result<ExitCode, String> {
-    let target = pick_target(project, args.name.as_deref(), true)?;
-    build_project(project, opts, &[target], builder::Libraries::Required)?;
-    opts.release_project();
-    let exe = project.root.join(builder::exe_path(opts, target));
-
-    let mut command = if process::in_path("lldb") {
-        let mut c = Command::new("lldb");
-        c.arg("--").arg(&exe);
-        c
+    let mut command;
+    if process::in_path("lldb") {
+        command = Command::new("lldb");
+        command.arg("--");
     } else if process::in_path("gdb") {
-        let mut c = Command::new("gdb");
-        c.args(["-q", "--args"]).arg(&exe);
-        c
+        command = Command::new("gdb");
+        command.args(["-q", "--args"]);
     } else {
         return Err("no debugger found: install lldb (it comes with LLVM)".into());
     };
-    ui::status(
-        "Debugging",
-        &builder::exe_path(opts, target).display().to_string(),
-    );
-    runtime_data(&mut command, &project.root, &exe);
+    ui::status("Debugging", &exe.display().to_string());
+    let exe = root.join(exe);
+    runtime_data(&mut command, root, &exe);
     let status = command
+        .arg(exe)
         .args(&args.args)
         .current_dir(invoked_from)
         // LeakSanitizer cannot run under a debugger (ptrace); abort on errors
@@ -706,11 +699,15 @@ fn run_bin(
     opts: &mut Options,
     args: &ProgramArgs,
     invoked_from: &Path,
+    debug: bool,
 ) -> Result<ExitCode, String> {
-    let target = pick_target(project, args.name.as_deref(), false)?;
+    let target = pick_target(project, args.name.as_deref(), debug)?;
     build_project(project, opts, &[target], builder::Libraries::Required)?;
     opts.release_project();
     let exe = builder::exe_path(opts, target);
+    if debug {
+        return debug_bin(&project.root, &exe, args, invoked_from);
+    }
     let qml = target.build.system.iter().any(|dep| {
         matches!(dep, SysDep::Pkg(name)
             if name.starts_with("Qt6Qml") || name.starts_with("Qt6Quick"))
