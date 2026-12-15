@@ -238,10 +238,7 @@ impl ProbeCache {
         let mut context = DefaultHasher::new();
         // Changes to the search path or to its project directory entries can
         // change which file an include finds without modifying the old header.
-        system.snapshot().fingerprint().hash(&mut context);
-        let mut environment: Vec<_> = std::env::vars_os().collect();
-        environment.sort_unstable();
-        environment.hash(&mut context);
+        crate::cache::hash_scan_context(system.snapshot(), &mut context);
         easypp_core::layout::hash_directory_tree(Path::new("src"), &mut context);
         Self {
             file,
@@ -261,23 +258,11 @@ impl ProbeCache {
             .entry(args[0].clone())
             .or_insert_with(|| process::program_identity(&args[0]))
             .hash(&mut key);
-        let prefixes = ["-I", "-iquote", "-isystem", "-idirafter", "-F"];
-        let mut arguments = args.iter().map(String::as_str);
-        while let Some(argument) = arguments.next() {
-            if let Some(path) = prefixes
-                .iter()
-                .find_map(|prefix| argument.strip_prefix(prefix))
-            {
-                let path = if path.is_empty() {
-                    arguments.next().unwrap_or(".")
-                } else {
-                    path
-                };
-                self.directories
-                    .entry(PathBuf::from(path))
-                    .or_insert_with(|| process::file_stamp(Some(Path::new(path))))
-                    .hash(&mut key);
-            }
+        for path in crate::cache::include_dirs(args) {
+            self.directories
+                .entry(path.to_owned())
+                .or_insert_with(|| process::file_stamp(Some(path)))
+                .hash(&mut key);
         }
         key.finish()
     }

@@ -493,10 +493,7 @@ fn scan_fingerprint(
 ) -> u64 {
     let mut key = DefaultHasher::new();
     process::program_identity(scanner).hash(&mut key);
-    system.fingerprint().hash(&mut key);
-    let mut environment: Vec<_> = std::env::vars_os().collect();
-    environment.sort_unstable();
-    environment.hash(&mut key);
+    crate::cache::hash_scan_context(system, &mut key);
     entries.hash(&mut key);
     let project = entries[0].directory;
     let source_tree = project.join("src");
@@ -504,23 +501,10 @@ fn scan_fingerprint(
     for root in [&source_tree, &generated_tree] {
         easypp_core::layout::hash_directory_tree(root, &mut key);
     }
-    let mut include_dirs = BTreeSet::new();
-    for entry in entries {
-        let mut args = entry.arguments.iter().map(String::as_str);
-        while let Some(arg) = args.next() {
-            if let Some(dir) = ["-I", "-isystem", "-iquote", "-idirafter", "-F"]
-                .iter()
-                .find_map(|prefix| arg.strip_prefix(prefix))
-            {
-                let dir = if dir.is_empty() {
-                    args.next().unwrap_or(".")
-                } else {
-                    dir
-                };
-                include_dirs.insert(Path::new(dir));
-            }
-        }
-    }
+    let include_dirs: BTreeSet<_> = entries
+        .iter()
+        .flat_map(|entry| crate::cache::include_dirs(&entry.arguments))
+        .collect();
     let mut additional_trees = BTreeSet::new();
     for dir in include_dirs
         .into_iter()

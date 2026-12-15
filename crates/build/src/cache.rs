@@ -29,6 +29,36 @@ use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 use turso::{Connection, Database};
 
+/// Both compiler probes inherit the environment and system header search paths.
+pub(crate) fn hash_scan_context(snapshot: &Snapshot, key: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    snapshot.fingerprint().hash(key);
+    let mut environment: Vec<_> = std::env::vars_os().collect();
+    environment.sort_unstable();
+    environment.hash(key);
+}
+
+/// The driver accepts both `-Idir` and `-I dir` for header search paths.
+pub(crate) fn include_dirs(args: &[String]) -> impl Iterator<Item = &Path> {
+    let mut args = args.iter().map(String::as_str);
+    std::iter::from_fn(move || {
+        while let Some(arg) = args.next() {
+            if let Some(dir) = ["-I", "-isystem", "-iquote", "-idirafter", "-F"]
+                .iter()
+                .find_map(|prefix| arg.strip_prefix(prefix))
+            {
+                let dir = if dir.is_empty() {
+                    args.next().unwrap_or(".")
+                } else {
+                    dir
+                };
+                return Some(Path::new(dir));
+            }
+        }
+        None
+    })
+}
+
 /// Missing or malformed auxiliary cache files are cache misses.
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     let file = easypp_core::generated::open_regular(path).ok()?;
