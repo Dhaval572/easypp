@@ -438,9 +438,7 @@ fn compiler_lib_dirs(driver: &toolchain::Compiler, flags: &[String]) -> Vec<Path
 }
 
 fn pkg_config_paths() -> Vec<PathBuf> {
-    crate::dependency::metadata_dirs()
-        .iter()
-        .filter(|path| path.is_dir())
+    crate::dependency::pkg_config_dirs()
         .cloned()
         .chain(
             std::env::var_os("PKG_CONFIG_PATH")
@@ -455,9 +453,7 @@ fn host_cache_path() -> Option<PathBuf> {
 
     // Keep package-manager overlays and explicit compiler options, including relative
     // response files and search flags, in the checkout's existing cache.
-    if crate::dependency::metadata_dirs()
-        .iter()
-        .any(|dir| dir.is_dir())
+    if crate::dependency::pkg_config_dirs().next().is_some()
         || [Lang::C, Lang::Cpp].into_iter().any(|lang| {
             !toolchain::host(lang).args().is_empty()
                 || toolchain::compile_flags(lang).next().is_some()

@@ -383,18 +383,10 @@ endif()
             .any(|name| dependency::provider(name).is_some())
         {
             let mut paths = Vec::new();
-            for dir in dependency::metadata_dirs()
-                .iter()
-                .filter(|dir| dir.is_dir())
-            {
+            for dir in dependency::pkg_config_dirs() {
                 let relative = dir.strip_prefix(&project.root).unwrap_or(dir);
                 check_path(relative)?;
-                let body = quoted_body(&relative.as_os_str().to_string_lossy());
-                paths.push(if relative.is_absolute() {
-                    body
-                } else {
-                    format!("${{CMAKE_CURRENT_SOURCE_DIR}}/{body}")
-                });
+                paths.push(project_path_body(relative));
             }
             if !paths.is_empty() {
                 let separator = if cfg!(windows) { ";" } else { ":" };

@@ -92,6 +92,11 @@ pub fn metadata_dirs() -> &'static [PathBuf] {
     CONFIGURED.get().map_or(&[], |config| &config.metadata_dirs)
 }
 
+/// Existing package-manager search paths, in precedence order.
+pub fn pkg_config_dirs() -> impl Iterator<Item = &'static PathBuf> {
+    metadata_dirs().iter().filter(|dir| dir.is_dir())
+}
+
 pub fn metadata_files() -> Vec<PathBuf> {
     let mut files: Vec<_> = metadata_dirs()
         .iter()
