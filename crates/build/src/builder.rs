@@ -128,14 +128,7 @@ pub fn build<'a>(
     targets: &[&Target],
     libraries: Libraries,
 ) -> Result<BuildPlan<'a>, String> {
-    // Shared libraries can also be loaded at runtime.
-    build_targets(
-        project,
-        opts,
-        targets,
-        None,
-        libraries == Libraries::Required && !opts.shared,
-    )
+    build_targets(project, opts, targets, libraries, None)
 }
 
 pub fn build_guest_program(
@@ -147,27 +140,28 @@ pub fn build_guest_program(
     if opts.shared {
         return Err("kernel-test --program requires --linkage static".into());
     }
-    build_targets(project, opts, &[target], Some(output), true).map(drop)
+    build_targets(project, opts, &[target], Libraries::Required, Some(output)).map(drop)
 }
 
 fn build_targets<'a>(
     project: &'a Project,
     opts: &'a Options,
     targets: &[&Target],
+    libraries: Libraries,
     guest_exe: Option<&Path>,
-    only_dependencies: bool,
 ) -> Result<BuildPlan<'a>, String> {
-    let dependencies = only_dependencies.then(|| {
+    // Shared libraries can also be loaded at runtime.
+    let dependencies = (libraries == Libraries::Required && !opts.shared).then(|| {
         targets
             .iter()
-            .flat_map(|target| target.build.libs.iter().map(String::as_str))
+            .flat_map(|target| &target.build.libs)
             .collect::<HashSet<_>>()
     });
     let libraries: Vec<_> = project
         .lib_order
         .iter()
-        .map(String::as_str)
         .filter(|name| dependencies.as_ref().is_none_or(|deps| deps.contains(name)))
+        .map(String::as_str)
         .collect();
     if let Some(cuda) = &project.cuda
         && crate::cuda::contains_sources(
