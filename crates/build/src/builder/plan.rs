@@ -321,20 +321,16 @@ impl<'a> BuildPlan<'a> {
             && let Some(previous) = &previous
             && let Ok(previous) = serde_json::from_str::<Vec<serde_json::Value>>(previous)
         {
-            entries.extend(previous.into_iter().filter(|entry| {
-                if entry["directory"].as_str() != Some(&directory) {
-                    return false;
-                }
-                let Some(file) = entry["file"].as_str().map(Path::new) else {
-                    return false;
-                };
-                let keep = !project.executables.includes(&project.root, file)
-                    && project.root.join(file).is_file();
-                if keep {
+            for entry in previous {
+                if entry["directory"] == directory
+                    && let Some(file) = entry["file"].as_str().map(Path::new)
+                    && !project.executables.includes(&project.root, file)
+                    && project.root.join(file).is_file()
+                {
                     preserved.push(file.to_path_buf());
+                    entries.push(entry);
                 }
-                keep
-            }));
+            }
         }
         let mut content = serde_json::to_string_pretty(&entries)
             .map_err(|e| format!("cannot serialize {COMPILE_DB}: {e}"))?;
