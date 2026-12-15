@@ -6,7 +6,6 @@ use easypp_core::{generated, options::Options, parallel, ui};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -96,12 +95,7 @@ impl<'a> JobRunner<'a> {
             self.opts,
             self.compiling.is_some(),
         )?;
-        let mut err = std::io::stderr().lock();
-        if !job.stdout || !out.status.success() {
-            let _ = err.write_all(&out.stdout);
-        }
-        let _ = err.write_all(&out.stderr);
-        drop(err);
+        super::print_diagnostics(&out, job.stdout);
         if !out.status.success() {
             let mut failures = self.failures.lock().unwrap();
             failures.count += 1;

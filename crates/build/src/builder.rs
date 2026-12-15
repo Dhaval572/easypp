@@ -656,10 +656,7 @@ pub fn run_step(
         opts,
         matches!(step, Step::Compile),
     )?;
-    let mut err = std::io::stderr().lock();
-    let _ = err.write_all(&out.stdout);
-    let _ = err.write_all(&out.stderr);
-    drop(err);
+    print_diagnostics(&out, false);
     if !out.status.success() {
         if let Step::Link(Some((project, build))) = step {
             for hint in hints::link(
@@ -678,6 +675,14 @@ pub fn run_step(
         ));
     }
     record_outputs(output, additional_outputs, cmd)
+}
+
+fn print_diagnostics(out: &Output, capture_stdout: bool) {
+    let mut err = std::io::stderr().lock();
+    if !capture_stdout || !out.status.success() {
+        let _ = err.write_all(&out.stdout);
+    }
+    let _ = err.write_all(&out.stderr);
 }
 
 fn run_command(
