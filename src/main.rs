@@ -799,29 +799,7 @@ fn run_tests(
         args.environment.report,
         expected,
     )?;
-    let mut tests: Vec<testrun::Test> = tests
-        .iter()
-        .map(|t| testrun::Test {
-            name: t.name.clone(),
-            exe: project.root.join(builder::exe_path(opts, t)),
-            qt: t.build.system.iter().any(easypp_deps::qt::is_qt),
-        })
-        .collect();
-    let libraries = project
-        .libs
-        .keys()
-        .filter(|_| opts.shared)
-        .map(|name| project.root.join(builder::library_path(opts, name)));
-    let binaries = project.root.join(opts.dir()).join("bin");
-    let generated = project.root.join(builder::generated_share(opts));
-    let catalogs = project.gettext.iter().map(|catalog| {
-        let relative = catalog.destination();
-        (
-            generated.join(relative),
-            Path::new("gen/share").join(relative),
-        )
-    });
-    let _stage = testrun::snapshot(&project.root, &mut tests, libraries, &binaries, catalogs)?;
+    let (_stage, tests) = testrun::snapshot(project, opts, &tests)?;
     opts.release_project();
     if let Some(file) = results {
         file.phase = testrun::Phase::Run;
