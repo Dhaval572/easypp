@@ -248,11 +248,11 @@ impl LibraryTargets<'_> {
 
 fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, String> {
     let name = package::project_name(project);
-    let targets: Vec<&Target> = project.targets().collect();
+    let has_programs = project.targets().next().is_some();
     let packages = package::libraries(project);
 
     // CMake puts programs, libraries and generated helpers in one namespace.
-    let mut reserved: BTreeSet<_> = targets.iter().map(|t| t.name.clone()).collect();
+    let mut reserved: BTreeSet<_> = project.targets().map(|t| t.name.clone()).collect();
     let mut lib_target = BTreeMap::new();
     for name in project.libs.keys() {
         let mut target = name.clone();
@@ -308,14 +308,10 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         "3.28"
     };
     let _ = writeln!(w, "cmake_minimum_required(VERSION {version})");
-    let cuda = if project.has_cuda_sources() {
-        " CUDA"
-    } else {
-        ""
-    };
+    let cuda = project.has_cuda_sources();
     let flags = builder::sanitizer_flags(project.cuda.is_some());
     let pkg_config_sanitizers = format!("$<$<CONFIG:Debug>:{}>", flags[0]);
-    if !cuda.is_empty()
+    if cuda
         && let Some(code) = project
             .cuda
             .as_ref()
@@ -333,9 +329,10 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         .map_or_else(String::new, |version| format!(" VERSION {version}"));
     let _ = writeln!(
         w,
-        "project({name}{project_version} LANGUAGES C CXX{cuda})\n"
+        "project({name}{project_version} LANGUAGES C CXX{})\n",
+        if cuda { " CUDA" } else { "" }
     );
-    if !cuda.is_empty() {
+    if cuda {
         let _ = writeln!(
             w,
             "set(CMAKE_CUDA_STANDARD {})\nset(CMAKE_CUDA_STANDARD_REQUIRED ON)\nset(CMAKE_CUDA_SEPARABLE_COMPILATION ON)",
@@ -493,7 +490,7 @@ endif()
         files.push(helper(INSTALL, include_str!("export/install.cmake")));
     }
     let mut src = GENERATED.to_string();
-    let mut has_compiled_targets = !targets.is_empty();
+    let mut has_compiled_targets = has_programs;
     let mut installed_compiled = Vec::new();
     for name in &project.lib_order {
         let lib = &project.libs[name];
@@ -524,7 +521,7 @@ endif()
     }
     if has_compiled_targets {
         let _ = writeln!(w, "include({SANITIZERS})\n");
-        files.push((SANITIZERS.into(), sanitizers(!targets.is_empty(), &flags)));
+        files.push((SANITIZERS.into(), sanitizers(has_programs, &flags)));
     }
     if !project.tests.is_empty() {
         let _ = writeln!(w, "enable_testing()\n");
@@ -548,12 +545,12 @@ endif()
         files.push((dir.join(CMAKE_LISTS), content));
         add_subdirectory(&mut src, Path::new("src"), dir);
     }
-    if !project.libs.is_empty() || !targets.is_empty() {
+    if !project.libs.is_empty() || has_programs {
         files.push((Path::new("src").join(CMAKE_LISTS), src));
         add_subdirectory(w, Path::new(""), Path::new("src"));
     }
     if let Some(gettext_target) = gettext_target {
-        for target in &targets {
+        for target in project.targets() {
             let _ = writeln!(w, "add_dependencies({} {gettext_target})", target.name);
         }
     }
