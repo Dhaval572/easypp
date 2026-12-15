@@ -357,6 +357,7 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         }
         prefix
     };
+    let gettext_target = (!project.gettext.is_empty()).then(|| available_prefix("easypp_gettext"));
     let bison_prefix = available_prefix("easypp_bison_");
     let qml_prefix = available_prefix("easypp_qml_archive_");
     let libraries = LibraryTargets {
@@ -592,22 +593,13 @@ endif()
             include_str!("export/bison_outputs.cmake"),
         ));
     }
-    let gettext_target = if project.gettext.is_empty() {
-        None
-    } else {
-        let mut target = String::from("easypp_gettext");
-        while program_names.contains(target.as_str())
-            || libraries.build.values().any(|name| name == &target)
-        {
-            target.push('_');
-        }
+    if let Some(target) = &gettext_target {
         files.push((
             Path::new("po").join(CMAKE_LISTS),
-            gettext_catalogs(&project.gettext, &target),
+            gettext_catalogs(&project.gettext, target),
         ));
         add_subdirectory(w, Path::new(""), Path::new("po"));
-        Some(target)
-    };
+    }
     if !packages.is_empty() || !project.bins.is_empty() {
         let _ = writeln!(w, "include({INSTALL})\n");
         files.push(helper(INSTALL, include_str!("export/install.cmake")));
@@ -707,10 +699,8 @@ endif()
 
 fn gettext_catalogs(catalogs: &[gettext::Catalog], target: &str) -> String {
     let mut out = GENERATED.to_string();
-    let _ = writeln!(
-        out,
-        "include(GNUInstallDirs)\nfind_program(EASYPP_MSGFMT msgfmt REQUIRED)"
-    );
+    out.push_str("include(GNUInstallDirs)\n");
+    let program = program_reference(Tool::Msgfmt);
     let mut outputs = Vec::new();
     for catalog in catalogs {
         let input = project_path_body(catalog.source());
@@ -719,11 +709,12 @@ fn gettext_catalogs(catalogs: &[gettext::Catalog], target: &str) -> String {
             "${{PROJECT_BINARY_DIR}}/share/{}",
             quoted_body(&catalog.destination().to_string_lossy())
         );
-        let dir = quoted_body(&parent.to_string_lossy());
+        let step = gettext::command(Path::new(&program), Path::new(&input), Path::new(&output));
+        emit_command(&mut out, &step);
         let locale = quoted_body(&parent.strip_prefix("locale").unwrap().to_string_lossy());
         let _ = writeln!(
             out,
-            "add_custom_command(OUTPUT \"{output}\"\n  COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"${{PROJECT_BINARY_DIR}}/share/{dir}\"\n  COMMAND \"${{EASYPP_MSGFMT}}\" -o \"{output}\" -- \"{input}\"\n  DEPENDS \"{input}\" \"${{EASYPP_MSGFMT}}\"\n  VERBATIM)\ninstall(FILES \"{output}\" DESTINATION \"${{CMAKE_INSTALL_LOCALEDIR}}/{locale}\")"
+            "install(FILES \"{output}\" DESTINATION \"${{CMAKE_INSTALL_LOCALEDIR}}/{locale}\")"
         );
         outputs.push(format!("\"{output}\""));
     }
@@ -1002,6 +993,7 @@ fn find_generators(w: &mut String, tools: &codegen::Tools) {
             | Tool::GrpcCppPlugin
             | Tool::GlibCompileResources
             | Tool::GdbusCodegen
+            | Tool::Msgfmt
             | Tool::Flex
             | Tool::Bison => tool.name(),
             _ => continue,

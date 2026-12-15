@@ -20,13 +20,20 @@ impl Catalog {
     }
 
     pub fn step(&self, share: &Path, tools: &Tools) -> Step {
-        let output = share.join(&self.destination);
-        Step::new("msgfmt", tools.path(Tool::Msgfmt), &self.source, &output)
-            .arg("-o")
-            .arg(&output)
-            .arg("--")
-            .arg(&self.source)
+        command(
+            tools.path(Tool::Msgfmt),
+            &self.source,
+            &share.join(&self.destination),
+        )
     }
+}
+
+pub fn command(program: &Path, input: &Path, output: &Path) -> Step {
+    Step::new(Tool::Msgfmt.name(), program, input, output)
+        .arg("-o")
+        .arg(output)
+        .arg("--")
+        .arg(input)
 }
 
 pub fn discover() -> Result<Vec<Catalog>, String> {
