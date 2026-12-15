@@ -392,10 +392,8 @@ fn inspect_destination(
     overwrite: bool,
 ) -> io::Result<bool> {
     let path = record.path()?;
-    let dir = match destination_dir(root, path, false) {
-        Ok(dir) => dir,
-        Err(Errno::NOENT) => return Ok(true),
-        Err(e) => return Err(e.into()),
+    let Some(dir) = optional(destination_dir(root, path, false))? else {
+        return Ok(true);
     };
     let name = path.file_name().unwrap();
     let Some(stat) = file_stat(&dir, name)? else {
@@ -716,18 +714,23 @@ fn recover(root: &File) -> io::Result<()> {
 }
 
 fn open_journal(root: &File) -> io::Result<Option<OwnedFd>> {
-    match openat(root, JOURNAL, DIR | OFlags::PATH, Mode::empty()) {
-        Ok(dir) => {
-            let stat = fstat(&dir)?;
-            if stat.st_uid != geteuid().as_raw() || stat.st_mode & 0o077 != 0 {
-                return Err(io::Error::other(
-                    "installation journal belongs to a different user or is not private",
-                ));
-            }
-            Ok(Some(dir))
-        }
+    let Some(dir) = optional(openat(root, JOURNAL, DIR | OFlags::PATH, Mode::empty()))? else {
+        return Ok(None);
+    };
+    let stat = fstat(&dir)?;
+    if stat.st_uid != geteuid().as_raw() || stat.st_mode & 0o077 != 0 {
+        return Err(io::Error::other(
+            "installation journal belongs to a different user or is not private",
+        ));
+    }
+    Ok(Some(dir))
+}
+
+fn optional<T>(result: rustix::io::Result<T>) -> rustix::io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
         Err(Errno::NOENT) => Ok(None),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(e),
     }
 }
 
@@ -766,10 +769,8 @@ fn staging_names(id: u64, index: usize) -> (OsString, OsString) {
 fn check_staging_names(root: &File, id: u64, records: &[&Record]) -> io::Result<()> {
     for (index, record) in records.iter().enumerate() {
         let path = record.path()?;
-        let dir = match destination_dir(root, path, false) {
-            Ok(dir) => dir,
-            Err(Errno::NOENT) => continue,
-            Err(e) => return Err(e.into()),
+        let Some(dir) = optional(destination_dir(root, path, false))? else {
+            continue;
         };
         let (new, backup) = staging_names(id, index);
         if file_stat(&dir, &new)?.is_some() || file_stat(&dir, &backup)?.is_some() {
@@ -782,11 +783,7 @@ fn check_staging_names(root: &File, id: u64, records: &[&Record]) -> io::Result<
     Ok(())
 }
 fn file_stat(dir: &impl AsFd, name: &OsStr) -> rustix::io::Result<Option<Stat>> {
-    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => Ok(Some(stat)),
-        Err(Errno::NOENT) => Ok(None),
-        Err(e) => Err(e),
-    }
+    optional(statat(dir, name, AtFlags::SYMLINK_NOFOLLOW))
 }
 
 fn create_file(dir: &impl AsFd, name: impl rustix::path::Arg) -> io::Result<File> {
@@ -799,10 +796,8 @@ fn create_file(dir: &impl AsFd, name: impl rustix::path::Arg) -> io::Result<File
 }
 
 fn remove_file(dir: &impl AsFd, name: impl rustix::path::Arg) -> io::Result<()> {
-    match unlinkat(dir, name, AtFlags::empty()) {
-        Ok(()) | Err(Errno::NOENT) => Ok(()),
-        Err(e) => Err(e.into()),
-    }
+    optional(unlinkat(dir, name, AtFlags::empty()))?;
+    Ok(())
 }
 
 fn save(dir: &OwnedFd, name: &str, value: &impl Serialize) -> io::Result<()> {
@@ -812,18 +807,15 @@ fn save(dir: &OwnedFd, name: &str, value: &impl Serialize) -> io::Result<()> {
 }
 
 fn load<T: DeserializeOwned>(dir: &impl AsFd, name: &str) -> io::Result<Option<T>> {
-    match openat(dir, name, READ_FILE, Mode::empty()) {
-        Ok(fd) => {
-            if FileType::from_raw_mode(fstat(&fd)?.st_mode) != FileType::RegularFile {
-                return Err(io::Error::other(
-                    "installation journal entry is not a regular file",
-                ));
-            }
-            Ok(Some(serde_json::from_reader(File::from(fd))?))
-        }
-        Err(Errno::NOENT) => Ok(None),
-        Err(e) => Err(e.into()),
+    let Some(fd) = optional(openat(dir, name, READ_FILE, Mode::empty()))? else {
+        return Ok(None);
+    };
+    if FileType::from_raw_mode(fstat(&fd)?.st_mode) != FileType::RegularFile {
+        return Err(io::Error::other(
+            "installation journal entry is not a regular file",
+        ));
     }
+    Ok(Some(serde_json::from_reader(File::from(fd))?))
 }
 
 fn check_cancelled(cancelled: &impl Fn() -> bool) -> io::Result<()> {
