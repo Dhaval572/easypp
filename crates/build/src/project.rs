@@ -154,6 +154,7 @@ pub struct Project {
     pub system_includes: Vec<PathBuf>,
     /// The compiler's implicit header search paths, needed by standalone preprocessors.
     pub(crate) compiler_include_dirs: Vec<PathBuf>,
+    pub cmake_packages: BTreeMap<String, String>,
     pub(crate) generated: Generated,
     /// The code generators some component or catalog needs.
     pub tools: codegen::Tools,
@@ -699,6 +700,7 @@ fn discover(
     {
         system_includes.push(cuda.include.clone());
     }
+    let snapshot = system.into_snapshot();
     Ok(Project {
         cuda,
         root: root.to_path_buf(),
@@ -709,7 +711,8 @@ fn discover(
         bins,
         tests,
         system_includes,
-        compiler_include_dirs: system.snapshot().include_dirs.clone(),
+        compiler_include_dirs: snapshot.include_dirs,
+        cmake_packages: snapshot.cmake_packages,
         generated,
         tools,
         gettext,

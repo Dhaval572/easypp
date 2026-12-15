@@ -198,22 +198,25 @@ fn cmake_dep(dep: &SysDep) -> String {
 pub(crate) struct CMakePackages<'a> {
     pub qt: BTreeSet<&'a str>,
     pub pc: BTreeSet<&'a str>,
-    pub native: BTreeSet<String>,
-    pub kdsoap: bool,
+    pub native: BTreeSet<&'a str>,
     pub needs_qt_core: bool,
 }
 
 impl<'a> CMakePackages<'a> {
-    pub fn collect(deps: impl Iterator<Item = &'a SysDep>) -> Self {
+    pub fn collect(
+        project: &'a Project,
+        deps: impl Iterator<Item = &'a SysDep>,
+    ) -> Result<Self, String> {
         let mut packages = Self::default();
-        for dep in deps.collect::<BTreeSet<_>>() {
+        for dep in deps {
             match dep {
                 SysDep::Pkg(name) if kde::is_native(name) => {
                     packages.needs_qt_core = true;
                     if name.starts_with("KDSoap::") {
-                        packages.kdsoap = true;
-                    } else {
-                        packages.native.extend(kde::package_name(name));
+                        packages.native.insert(easypp_deps::soap::KD_CMAKE_PACKAGE);
+                    } else if let Some(package) = project.cmake_packages.get(name) {
+                        crate::export::check_name(package)?;
+                        packages.native.insert(package);
                     }
                 }
                 SysDep::Pkg(name) => {
@@ -224,15 +227,15 @@ impl<'a> CMakePackages<'a> {
                     }
                 }
                 SysDep::OpenMp => {
-                    packages.native.insert("OpenMP".into());
+                    packages.native.insert("OpenMP");
                 }
                 SysDep::CudaRuntime => {
-                    packages.native.insert("CUDAToolkit".into());
+                    packages.native.insert("CUDAToolkit");
                 }
                 SysDep::Lib { .. } => {}
             }
         }
-        packages
+        Ok(packages)
     }
 
     pub fn write_pc(&self, w: &mut String) {
@@ -250,12 +253,16 @@ impl<'a> CMakePackages<'a> {
     }
 }
 
-pub(crate) fn cmake_dependencies<'a>(
+pub(crate) fn cmake_dependencies(
     w: &mut String,
-    libraries: impl IntoIterator<Item = &'a Library>,
-) {
+    project: &Project,
+    packages: &BTreeSet<&str>,
+) -> Result<(), String> {
     let _ = writeln!(w, "include(CMakeFindDependencyMacro)");
-    let deps = CMakePackages::collect(libraries.into_iter().flat_map(|lib| &lib.system));
+    let deps = CMakePackages::collect(
+        project,
+        packages.iter().flat_map(|&name| &project.libs[name].system),
+    )?;
     if !deps.qt.is_empty() {
         let _ = writeln!(
             w,
@@ -266,17 +273,11 @@ pub(crate) fn cmake_dependencies<'a>(
     for package in &deps.native {
         let _ = writeln!(w, "find_dependency({package})");
     }
-    if deps.kdsoap {
-        let _ = writeln!(
-            w,
-            "find_dependency({})",
-            easypp_deps::soap::KD_CMAKE_PACKAGE
-        );
-    }
     if !deps.pc.is_empty() {
         let _ = writeln!(w, "find_dependency(PkgConfig)");
         deps.write_pc(w);
     }
+    Ok(())
 }
 
 /// Emit the CMake link interface and return it for imported module metadata.

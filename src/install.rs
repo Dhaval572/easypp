@@ -284,10 +284,7 @@ fn library_metadata(
     };
     let namespace = package::project_name(project);
     let mut config = format!("if(TARGET {namespace}::{first})\n  return()\nendif()\n");
-    package::cmake_dependencies(
-        &mut config,
-        packages.iter().map(|&name| &project.libs[name]),
-    );
+    package::cmake_dependencies(&mut config, project, packages)?;
     let _ = writeln!(
         config,
         "get_filename_component(_easypp_prefix \"${{CMAKE_CURRENT_LIST_DIR}}/../../..\" ABSOLUTE)"

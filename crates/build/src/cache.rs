@@ -466,6 +466,7 @@ mod tests {
                 libs: vec!["-lfoo".into()],
                 declared_libraries: vec!["foo".into()],
             }],
+            cmake_packages: [("KF6::ConfigGui".into(), "KF6Config".into())].into(),
             pkg_config: true,
         };
         let mut headers = HashMap::new();

@@ -58,6 +58,8 @@ pub struct Snapshot {
     /// Folders searched for `.pc` files, existing or not.
     pub pc_dirs: Vec<PathBuf>,
     pub packages: Vec<Package>,
+    /// Imported target to owning CMake package, including nonstandard SDK roots.
+    pub cmake_packages: BTreeMap<String, String>,
     pub pkg_config: bool,
 }
 
@@ -143,11 +145,11 @@ impl Snapshot {
             default_lib_dirs,
             pc_dirs: Vec::new(),
             packages: Vec::new(),
+            cmake_packages: BTreeMap::new(),
             pkg_config,
         };
         snapshot.load_packages();
-        let tracked = crate::kde::packages(&snapshot.lib_dirs, &mut snapshot.packages);
-        snapshot.pc_dirs.extend(tracked);
+        crate::kde::packages(&mut snapshot);
         snapshot
     }
 
@@ -172,6 +174,7 @@ impl Snapshot {
             default_lib_dirs: lib_dirs.clone(),
             lib_dirs,
             packages: Vec::new(),
+            cmake_packages: BTreeMap::new(),
             pc_dirs,
             // Store the resolved target flags in the snapshot. Do not query
             // the host pkg-config or fall back to unexpanded target .pc files.

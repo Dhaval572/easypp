@@ -1,7 +1,7 @@
 //! KDE's installed library metadata. Read literal imported-target properties;
 //! never execute a project's CMake files or invoke CMake to build it.
 use crate::codegen::{Context, Plan, Role, Step, Tool};
-use crate::system::{Flags, Package, library_artifact_name};
+use crate::system::{Flags, Package, Snapshot, library_artifact_name};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -55,12 +55,12 @@ fn properties(text: &str, prefix: &Path, targets: &mut BTreeMap<String, Target>)
 }
 
 /// Add installed KDE targets to the same header index used for pkg-config.
-/// Return metadata paths to include in the discovery-cache fingerprint.
-pub fn packages(lib_dirs: &[PathBuf], packages: &mut Vec<Package>) -> Vec<PathBuf> {
+pub(crate) fn packages(snapshot: &mut Snapshot) {
+    let packages = &mut snapshot.packages;
     let mut targets = BTreeMap::new();
-    let mut tracked = Vec::new();
+    let tracked = &mut snapshot.pc_dirs;
     let mut visited = HashSet::new();
-    for lib in lib_dirs {
+    for lib in &snapshot.lib_dirs {
         let lib = fs::canonicalize(lib).unwrap_or_else(|_| lib.clone());
         if !visited.insert(lib.clone()) {
             continue;
@@ -113,6 +113,11 @@ pub fn packages(lib_dirs: &[PathBuf], packages: &mut Vec<Package>) -> Vec<PathBu
                     .values()
                     .any(|target| target.links.iter().any(|link| link.starts_with("Qt6::")))
             {
+                for target in discovered.keys() {
+                    snapshot
+                        .cmake_packages
+                        .insert(target.clone(), name.to_string());
+                }
                 targets.extend(discovered);
             }
         }
@@ -149,7 +154,6 @@ pub fn packages(lib_dirs: &[PathBuf], packages: &mut Vec<Package>) -> Vec<PathBu
                 .collect(),
         });
     }
-    tracked
 }
 
 fn collect(
@@ -269,34 +273,6 @@ pub(crate) fn plan_kconfig(plan: &mut Plan, configs: &[PathBuf], ctx: &Context) 
         let moc = ctx.gen_dir.join(format!("moc_{base}.cpp"));
         plan.push(crate::qt::moc_step(ctx, &header, moc));
     }
-}
-
-/// Locate the owning installed package for CMake export (e.g. ConfigGui -> KF6Config).
-pub fn package_name(target: &str) -> Option<String> {
-    for root in ["/usr/lib/cmake", "/usr/lib64/cmake", "/usr/local/lib/cmake"] {
-        let Ok(dirs) = fs::read_dir(root) else {
-            continue;
-        };
-        for dir in dirs.flatten().map(|e| e.path()) {
-            let Ok(files) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for file in files.flatten().map(|e| e.path()) {
-                if !file
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().ends_with("Targets.cmake"))
-                {
-                    continue;
-                }
-                if fs::read_to_string(file)
-                    .is_ok_and(|s| s.contains(&format!("add_library({target} ")))
-                {
-                    return dir.file_name().map(|n| n.to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

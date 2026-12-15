@@ -101,7 +101,7 @@ fn valid_name(name: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'.' | b'+' | b'-'))
 }
 
-fn check_name(name: &str) -> Result<(), String> {
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
     if !valid_name(name) {
         return Err(format!("cannot export {name:?} as a CMake name"));
     }
@@ -379,7 +379,7 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         shared,
     };
 
-    let mut deps = package::CMakePackages::collect(project.system_dependencies());
+    let mut deps = package::CMakePackages::collect(project, project.system_dependencies())?;
     if deps.needs_qt_core {
         deps.qt.insert("Core");
     }
@@ -519,13 +519,8 @@ endif()
     }
 
     for package in deps.native {
-        check_name(&package)?;
         let _ = writeln!(w, "find_package({package} REQUIRED)");
     }
-    if deps.kdsoap {
-        let _ = writeln!(w, "find_package({} REQUIRED)", soap::KD_CMAKE_PACKAGE);
-    }
-
     find_generators(w, &project.tools);
     let mut files = Vec::new();
     // Each helper is shipped only when its associated generator is active.
@@ -681,7 +676,7 @@ endif()
             &packages,
             &installed_compiled,
             &libraries,
-        );
+        )?;
         files.push((
             Path::new("cmake").join(format!("{name}Config.cmake.in")),
             config,
@@ -734,10 +729,10 @@ fn install_package(
     packages: &BTreeSet<&str>,
     compiled: &[&str],
     targets: &LibraryTargets<'_>,
-) -> String {
-    let libraries = || packages.iter().map(|&name| &project.libs[name]);
-    let has_modules = libraries()
-        .flat_map(|lib| &lib.sources)
+) -> Result<String, String> {
+    let has_modules = packages
+        .iter()
+        .flat_map(|&name| &project.libs[name].sources)
         .any(|source| project.modules.provides(source));
     let modules = if has_modules {
         " CXX_MODULES_DIRECTORY modules"
@@ -751,7 +746,7 @@ fn install_package(
     );
     let mut config =
         format!("{GENERATED}@PACKAGE_INIT@\n\nif(TARGET {name}::{first})\n  return()\nendif()\n");
-    package::cmake_dependencies(&mut config, libraries());
+    package::cmake_dependencies(&mut config, project, packages)?;
     let _ = writeln!(
         config,
         "include(\"${{CMAKE_CURRENT_LIST_DIR}}/{name}Targets.cmake\")"
@@ -770,7 +765,7 @@ fn install_package(
     if !compiled.is_empty() {
         let _ = writeln!(config, "unset(_easypp_configs)");
     }
-    config
+    Ok(config)
 }
 
 fn install_library(

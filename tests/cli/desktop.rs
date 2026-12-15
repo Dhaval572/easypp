@@ -487,6 +487,19 @@ fn a_kde_library_cannot_borrow_its_own_installed_headers() {
         diagnostics.contains("Use a header from src/libs/KF6Trial"),
         "{diagnostics}"
     );
+
+    // With no local collision, export must use the package discovered in this SDK.
+    project.remove("src/libs/KF6Trial");
+    let output = Command::new(easypp())
+        .current_dir(&project.dir)
+        .env("CXX", "g++")
+        .env("LIBRARY_PATH", project.dir.join("sdk/lib"))
+        .arg("export-cmake")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    let cmake = fs::read_to_string(project.dir.join("CMakeLists.txt")).unwrap();
+    assert!(cmake.contains("find_package(KF6Trial REQUIRED)"), "{cmake}");
 }
 
 #[test]

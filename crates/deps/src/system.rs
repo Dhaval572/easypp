@@ -234,6 +234,10 @@ impl System {
         }
     }
 
+    pub fn into_snapshot(self) -> Snapshot {
+        self.snapshot
+    }
+
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }
