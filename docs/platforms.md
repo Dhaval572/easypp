@@ -116,7 +116,7 @@ toolchain = "clang"
 triple = "armv4t-none-unknown-eabi"
 startup = "external"
 linker_script = "/usr/lib/libgba/rt/gba_cart.ld"
-cflags = ["-mthumb", "-mfpu=none", "-idirafter", "/usr/include"]
+cflags = ["-mthumb", "-mfpu=none", "-fhosted", "-idirafter", "/usr/include"]
 ldflags = [
   "/usr/lib/liblibgba-rt.a",
   "/usr/lib/liblibgba-libc.a",
@@ -134,16 +134,10 @@ directly in `ldflags`. Changes to direct archive paths trigger relinking.
 If a generator uses libgba's `img2bytes`, put the tool on `PATH` and install
 Python 3 and Pillow. The upstream CMake install omits the tool.
 
-Clang mangles C++ `main` in freestanding mode. If the startup code calls
-`main` with C linkage, declare it as `extern "C"` or use scoped flags to
-compile the original source with hosted language semantics.
-
-```toml
-# easypp.conf
-[[compile]]
-path = "src/firmware/gba/main.cc"
-flags = ["-std=gnu++20", "-fhosted", "-nostdlib"]
-```
+Easypp discovers the board's sources automatically. The board-wide
+`-fhosted` flag gives C++ `main` the C linkage libgba's startup code expects.
+Firmware linking still uses `-nostdlib`. To keep freestanding semantics,
+omit `-fhosted` and declare `main` as `extern "C"` instead.
 
 `easypp build --board gba` records the compiler arguments in
 `compile_commands.json` and emits `build/firmware/gba/debug/firmware.gba`.

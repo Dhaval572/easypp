@@ -642,13 +642,12 @@ fn clang_firmware_targets_armv4t_and_records_the_driver() {
 triple = "armv4t-none-unknown-eabi"
 startup = "external"
 linker_script = "sdk/cart.ld"
-cflags = ["-mthumb", "-mfpu=none"]
+cflags = ["-mthumb", "-mfpu=none", "-fhosted"]
 outputs = ["bin", { format = "binary", extension = "rom" }, { format = "ihex", extension = "flash" }]
 run = { command = ["test", "-s", "{rom}"] }
 "#)
     .write("src/firmware/gba/sdk/cart.ld", "ENTRY(main)\nSECTIONS { . = 0x08000000; .text : { *(.text*) } }\n")
-    .write("src/firmware/gba/main.cc", "static_assert(__cplusplus == 202002L);\nint main() { for (;;) {} }\n")
-    .write("easypp.conf", "[[compile]]\npath = \"src/firmware/gba/main.cc\"\nflags = [\"-std=gnu++20\", \"-fhosted\", \"-nostdlib\"]\n")
+    .write("src/firmware/gba/main.cc", "static_assert(__STDC_HOSTED__);\nint main() { for (;;) {} }\n")
     .write("src/bin/app.c", "int main(void) { return 0; }\n");
     let doctor = p.ok(&["doctor", "--board", "gba"]);
     assert!(
@@ -675,11 +674,23 @@ run = { command = ["test", "-s", "{rom}"] }
     assert!(args[0].as_str().unwrap().ends_with("clang++"));
     for flag in [
         "--target=armv4t-none-unknown-eabi",
-        "-std=gnu++20",
+        "-std=c++23",
         "-mthumb",
-        "-nostdlib",
+        "-fhosted",
     ] {
         assert!(args.iter().any(|arg| arg == flag), "{args:?}");
     }
+    assert!(!args.iter().any(|arg| arg == "-ffreestanding"));
     assert!(p.exists(entry["output"].as_str().unwrap()));
+
+    // Projects can still override the default standard for an individual source.
+    p.write(
+        "easypp.conf",
+        "[[compile]]\npath = \"src/firmware/gba/main.cc\"\nflags = [\"-std=gnu++20\"]\n",
+    )
+    .write(
+        "src/firmware/gba/main.cc",
+        "static_assert(__cplusplus == 202002L);\nint main() { for (;;) {} }\n",
+    );
+    p.ok(&["build", "--board", "gba"]);
 }
