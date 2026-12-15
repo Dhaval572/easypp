@@ -1,6 +1,6 @@
 //! Preflight and recoverable publication of one installation prefix.
 use super::LAUNCHER;
-use easypp_core::generated::open_subdirectory;
+use easypp_core::generated::{create_new_at, open_subdirectory};
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, RenameFlags, Stat, chownat, fchown, fstat, mkdirat, open,
     openat, readlinkat, renameat, renameat_with, statat, symlinkat, unlinkat,
@@ -28,10 +28,7 @@ const READ_FILE: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC);
-const CREATE_FILE: OFlags = OFlags::WRONLY
-    .union(OFlags::CREATE)
-    .union(OFlags::EXCL)
-    .union(OFlags::CLOEXEC);
+const PRIVATE_FILE: Mode = Mode::from_raw_mode(0o600);
 
 #[derive(Clone, Copy)]
 pub(super) enum Payload<'a> {
@@ -478,7 +475,7 @@ fn publish(
         if let Some(original) = record.original {
             copy_backup(&dir, name, &backup, original, cancelled)?;
         }
-        let mut file = create_file(&dir, &new)?;
+        let mut file = create_new_at(&dir, &new, PRIVATE_FILE)?;
         match payload {
             Payload::File(src) => {
                 let mut input = File::from(open(*src, READ_FILE, Mode::empty()).map_err(|e| {
@@ -618,7 +615,7 @@ fn copy_backup(
         return Err(changed());
     }
     let metadata = source.metadata()?;
-    let mut target = create_file(dir, backup)?;
+    let mut target = create_new_at(dir, backup, PRIVATE_FILE)?;
     copy_file(&mut source, &mut target, cancelled)?;
     let stored = fstat(&target)?;
     if stored.st_uid != stat.st_uid || stored.st_gid != stat.st_gid {
@@ -767,22 +764,13 @@ fn file_stat(dir: &impl AsFd, name: &OsStr) -> rustix::io::Result<Option<Stat>> 
     optional(statat(dir, name, AtFlags::SYMLINK_NOFOLLOW))
 }
 
-fn create_file(dir: &impl AsFd, name: impl rustix::path::Arg) -> io::Result<File> {
-    Ok(File::from(openat(
-        dir,
-        name,
-        CREATE_FILE,
-        Mode::from_raw_mode(0o600),
-    )?))
-}
-
 fn remove_file(dir: &impl AsFd, name: impl rustix::path::Arg) -> io::Result<()> {
     optional(unlinkat(dir, name, AtFlags::empty()))?;
     Ok(())
 }
 
 fn save(dir: &OwnedFd, name: &str, value: &impl Serialize) -> io::Result<()> {
-    serde_json::to_writer(create_file(dir, "draft")?, value)?;
+    serde_json::to_writer(create_new_at(dir, "draft", PRIVATE_FILE)?, value)?;
     renameat(dir, "draft", dir, name)?;
     Ok(())
 }

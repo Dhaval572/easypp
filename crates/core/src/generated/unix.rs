@@ -105,13 +105,8 @@ fn publish_at(
     let (temporary, mut file) = loop {
         let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!(".easypp-{}-{sequence}.tmp", std::process::id());
-        match openat(
-            directory,
-            name.as_str(),
-            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o666),
-        ) {
-            Ok(fd) => break (name, File::from(fd)),
+        match create_new_at(directory, name.as_str(), Mode::from_raw_mode(0o666)) {
+            Ok(file) => break (name, file),
             Err(Errno::EXIST) => continue,
             Err(error) => return Err(error.into()),
         }
@@ -148,13 +143,17 @@ pub fn create_output(path: &Path) -> io::Result<File> {
         Ok(()) | Err(Errno::NOENT) => {}
         Err(error) => return Err(error.into()),
     }
-    let file = openat(
-        &directory,
-        name,
-        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o666),
-    )?;
-    Ok(file.into())
+    Ok(create_new_at(&directory, name, Mode::from_raw_mode(0o666))?)
+}
+
+/// Create a new file under an opened parent. The caller supplies a single filename.
+pub fn create_new_at(
+    dir: &OwnedFd,
+    name: impl rustix::path::Arg,
+    mode: Mode,
+) -> rustix::io::Result<File> {
+    let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
+    openat(dir, name, flags, mode).map(File::from)
 }
 
 pub fn open_lockfile(path: &Path) -> io::Result<File> {
