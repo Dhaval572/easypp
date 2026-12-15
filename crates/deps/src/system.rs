@@ -904,10 +904,7 @@ fn module_library(include: &str) -> Option<String> {
     Some(format!("{prefix}_{module}"))
 }
 
-/// The version in an include folder's name: `/usr/include/gtk-4.0` -> [4, 0],
-/// `glibmm-2.68` -> [2, 68], `SDL2` -> [2], `SDL` -> []. (Package names are
-/// not reliable for this: `gdk-x11-3.0` would read as version 11.)
-// Some packages install parallel GTK variants, e.g. vte-2.91 and vte-2.91-gtk4.
+/// Rank matches by path depth, include version, GTK variant and package specificity.
 fn compare_header_matches(
     (left, left_dir): &(&Package, &Path),
     (right, right_dir): &(&Package, &Path),
@@ -940,6 +937,8 @@ fn gtk_variant(dir: &Path) -> u32 {
         .unwrap_or(0)
 }
 
+/// Read versions from include folders such as gtk-4.0, glibmm-2.68 and SDL2.
+/// Package names can be misleading (gdk-x11-3.0 would give version 11).
 fn folder_version(dir: &Path) -> Vec<u32> {
     dir.file_name()
         .map_or_else(Vec::new, |name| version(&name.to_string_lossy()))
@@ -947,14 +946,10 @@ fn folder_version(dir: &Path) -> Vec<u32> {
 
 /// The first number in a name, as a version: `gtk-3.0` -> [3, 0].
 fn version(name: &str) -> Vec<u32> {
-    let Some(start) = name.find(|c: char| c.is_ascii_digit()) else {
-        return Vec::new();
-    };
-    let rest = &name[start..];
-    let end = rest
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(rest.len());
-    rest[..end]
+    name.trim_start_matches(|c: char| !c.is_ascii_digit())
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()
+        .unwrap_or_default()
         .split('.')
         .filter_map(|part| part.parse().ok())
         .collect()
@@ -979,6 +974,12 @@ fn package_api_version(name: &str) -> Option<(&str, Vec<u32>)> {
     Some((base, version))
 }
 
+fn is_numeric_version(version: &str) -> bool {
+    version
+        .split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|ch| ch.is_ascii_digit()))
+}
+
 pub(crate) fn library_artifact_name(path: &str) -> Option<&str> {
     let file = Path::new(path).file_name()?.to_str()?;
     let stem = [".so", ".dll.a", ".a", ".dylib", ".lib", ".dll", ".tbd"]
@@ -986,10 +987,7 @@ pub(crate) fn library_artifact_name(path: &str) -> Option<&str> {
         .find_map(|suffix| file.strip_suffix(suffix))
         .or_else(|| {
             let (stem, version) = file.rsplit_once(".so.")?;
-            version
-                .split('.')
-                .all(|part| !part.is_empty() && part.bytes().all(|ch| ch.is_ascii_digit()))
-                .then_some(stem)
+            is_numeric_version(version).then_some(stem)
         })?;
     let name = stem.strip_prefix("lib").unwrap_or(stem);
     (!name.is_empty()).then_some(name)

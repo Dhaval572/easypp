@@ -277,10 +277,7 @@ impl Snapshot {
 
 fn qt_private_package(public: &Package, version: &str) -> Option<Package> {
     let module = public.name.strip_prefix("Qt6")?;
-    if !version
-        .split('.')
-        .all(|part| !part.is_empty() && part.bytes().all(|ch| ch.is_ascii_digit()))
-    {
+    if !super::is_numeric_version(version) {
         return None;
     }
     let include = format!("Qt{module}");
