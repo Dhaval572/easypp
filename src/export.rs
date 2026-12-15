@@ -1126,22 +1126,20 @@ fn qt_resource_sources<'a>(
                 "$<$<CONFIG:Debug>:-g>",
                 "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${EASYPP_SPIRV_OPT}>>:-O>",
             ];
-            for input in &inputs.shaders {
-                let source = build_source_body(project, input.source());
-                plan.push(input.bake(
-                    Path::new("$<TARGET_FILE:Qt6::qsb>"),
-                    Path::new(&source),
-                    &dir,
-                    &flags,
-                ));
-            }
             qt::shaders::bundle(
                 &mut plan,
-                &inputs.shaders,
-                inputs.qt.qml_module(),
+                inputs,
+                &dir,
+                &format!("{id}_{index}"),
                 Path::new("$<TARGET_FILE:Qt6::rcc>"),
-                &dir.join("qrc_easypp_shaders.cpp"),
-                format!("easypp_shaders_{id}_{index}"),
+                |input| {
+                    input.bake(
+                        Path::new("$<TARGET_FILE:Qt6::qsb>"),
+                        Path::new(&build_source_body(project, input.source())),
+                        &dir,
+                        &flags,
+                    )
+                },
             );
         }
         emit_generated_files(w, &plan);

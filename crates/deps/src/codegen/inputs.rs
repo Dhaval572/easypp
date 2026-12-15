@@ -284,8 +284,9 @@ impl Inputs {
                 input.plan(&mut plan, ctx);
             }
             qt::plan(&mut plan, &self.qt, &self.translations, ctx);
-            let module = self.qt.qml_module();
-            shaders::plan(&mut plan, &self.shaders, module, ctx);
+            if self.uses_shaders() {
+                shaders::plan(&mut plan, self, ctx);
+            }
         }
         glib::plan(&mut plan, &self.gresource, ctx);
         grammar::plan(&mut plan, &self.grammar, &ctx.gen_dir.join("grammar"));

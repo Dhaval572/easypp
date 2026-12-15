@@ -1,7 +1,7 @@
 //! Bake the shader sources owned by a component and embed their Qt shader packs.
 
-use super::{QmlModule, rcc_step};
-use crate::codegen::{Context, Plan, Role, Stage, Step, Tool};
+use super::rcc_step;
+use crate::codegen::{Context, Inputs, Plan, Role, Stage, Step, Tool};
 use easypp_core::process;
 use easypp_core::source::{include_target, include_tokens};
 use quick_xml::escape::escape;
@@ -75,10 +75,7 @@ pub fn depfile_paths(contents: &str) -> Option<impl Iterator<Item = &Path>> {
     Some(prerequisites.split(" \\\n  ").map(Path::new))
 }
 
-pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], module: Option<&QmlModule>, ctx: &Context) {
-    if inputs.is_empty() {
-        return;
-    }
+pub(crate) fn plan(plan: &mut Plan, inputs: &Inputs, ctx: &Context) {
     let flags: &[_] = if !ctx.release {
         &["-g"]
     } else if process::in_path("spirv-opt") {
@@ -86,8 +83,13 @@ pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], module: Option<&QmlModule>
     } else {
         &[]
     };
-    for input in inputs {
-        plan.push(
+    bundle(
+        plan,
+        inputs,
+        ctx.gen_dir,
+        &super::component_identifier(ctx.gen_dir),
+        ctx.tools.path(Tool::Rcc),
+        |input| {
             input
                 .bake(
                     ctx.tools.path(Tool::Qsb),
@@ -95,35 +97,31 @@ pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], module: Option<&QmlModule>
                     ctx.gen_dir,
                     flags,
                 )
-                .dependencies(shader_dependencies(input.source())),
-        );
-    }
-    let id = super::component_identifier(ctx.gen_dir);
-    bundle(
-        plan,
-        inputs,
-        module,
-        ctx.tools.path(Tool::Rcc),
-        &ctx.gen_dir.join("qrc_easypp_shaders.cpp"),
-        format!("easypp_shaders_{id}"),
+                .dependencies(shader_dependencies(input.source()))
+        },
     );
 }
 
+/// Plan the shader packs and the resource that embeds them as a single unit.
 pub fn bundle(
     plan: &mut Plan,
-    inputs: &[Input],
-    module: Option<&QmlModule>,
+    component: &Inputs,
+    gen_dir: &Path,
+    id: &str,
     rcc: &Path,
-    output: &Path,
-    name: String,
+    bake: impl Fn(&Input) -> Step,
 ) {
-    let gen_dir = output.parent().unwrap();
+    let output = gen_dir.join("qrc_easypp_shaders.cpp");
+    let name = format!("easypp_shaders_{id}");
+    let module = component.qt.qml_module();
     let prefix = module.map_or_else(
         || "/shaders".to_owned(),
         |module| format!("/qt/qml/{}/shaders", module.uri.replace('.', "/")),
     );
     let mut contents = format!("<RCC><qresource prefix=\"{}\">\n", escape(&prefix));
-    for input in inputs {
+    let mut packs = Vec::new();
+    for input in &component.shaders {
+        packs.push(plan.push(bake(input)).output.clone());
         let relative = input.relative.to_string_lossy();
         let _ = writeln!(
             contents,
@@ -135,11 +133,7 @@ pub fn bundle(
     contents.push_str("</qresource></RCC>\n");
     let manifest = gen_dir.join("easypp_shaders.qrc");
     plan.write(manifest.clone(), contents, Role::Other);
-    let packs = inputs
-        .iter()
-        .map(|input| input.pack_path(gen_dir))
-        .collect();
-    plan.push(rcc_step(rcc, "rcc (shaders)", name, &manifest, output, packs).stage(Stage::Bundle));
+    plan.push(rcc_step(rcc, "rcc (shaders)", name, &manifest, &output, packs).stage(Stage::Bundle));
 }
 
 fn shader_dependencies(source: &Path) -> Vec<PathBuf> {
