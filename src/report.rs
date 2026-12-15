@@ -77,10 +77,7 @@ pub fn check(
     let root = project.root.to_string_lossy();
     let expected = comparable(expected, &root);
     let actual = comparable(snapshot(project, opts, targets, kind)?, &root);
-    if let Some(detail) = difference(&expected, &actual, "") {
-        return Err(format!("frozen build: {detail}"));
-    }
-    Ok(())
+    compare(&expected, &actual, "").map_err(|detail| format!("frozen build: {detail}"))
 }
 
 fn comparable(mut report: Value, fallback_root: &str) -> Value {
@@ -120,48 +117,44 @@ fn normalize_checkout(value: &mut Value, root: &str, prefix: &str) {
     }
 }
 
-fn difference(expected: &Value, actual: &Value, field: &str) -> Option<String> {
+fn compare(expected: &Value, actual: &Value, field: &str) -> Result<(), String> {
     match (expected, actual) {
         (Value::Object(expected), Value::Object(actual)) => {
-            for name in actual.keys() {
+            for (name, value) in actual {
                 let path = if field.is_empty() {
                     name.clone()
                 } else {
                     format!("{field}.{name}")
                 };
-                let Some(value) = expected.get(name) else {
-                    return Some(format!("report is missing {path}"));
-                };
-                if let Some(detail) = difference(value, &actual[name], &path) {
-                    return Some(detail);
-                }
+                let recorded = expected
+                    .get(name)
+                    .ok_or_else(|| format!("report is missing {path}"))?;
+                compare(recorded, value, &path)?;
             }
-            expected
-                .keys()
-                .find(|name| !actual.contains_key(*name))
-                .map(|name| format!("unexpected report field {name}"))
+            if let Some(name) = expected.keys().find(|name| !actual.contains_key(*name)) {
+                return Err(format!("unexpected report field {name}"));
+            }
         }
         (Value::Array(expected), Value::Array(actual)) => {
             if expected.len() != actual.len() {
-                return Some(format!(
+                return Err(format!(
                     "{field} has {} entries, expected {}",
                     actual.len(),
                     expected.len()
                 ));
             }
-            expected
-                .iter()
-                .zip(actual)
-                .enumerate()
-                .find_map(|(i, (expected, actual))| {
-                    difference(expected, actual, &format!("{field}[{i}]"))
-                })
+            for (i, (recorded, value)) in expected.iter().zip(actual).enumerate() {
+                compare(recorded, value, &format!("{field}[{i}]"))?;
+            }
         }
-        _ if expected != actual => Some(format!(
-            "{field} differs (expected {expected}, found {actual})"
-        )),
-        _ => None,
+        _ if expected != actual => {
+            return Err(format!(
+                "{field} differs (expected {expected}, found {actual})"
+            ));
+        }
+        _ => {}
     }
+    Ok(())
 }
 
 pub fn write(
