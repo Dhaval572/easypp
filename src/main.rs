@@ -540,16 +540,16 @@ fn has_userspace(root: &Path) -> bool {
         .any(|dir| root.join(dir).is_dir())
 }
 
-fn build_project(
-    project: &Project,
-    opts: &Options,
+fn build_project<'a>(
+    project: &'a Project,
+    opts: &'a Options,
     targets: &[&Target],
     libraries: builder::Libraries,
-) -> Result<(), String> {
-    builder::build(project, opts, targets, libraries)?;
+) -> Result<builder::BuildPlan<'a>, String> {
+    let plan = builder::build(project, opts, targets, libraries)?;
     #[cfg(target_os = "linux")]
     hpc::record(&project.root)?;
-    Ok(())
+    Ok(plan)
 }
 
 fn build_with_report(
@@ -567,7 +567,7 @@ fn build_with_report(
     };
     if let Some(expected) = expected {
         report::check(expected, project, opts, targets, kind)?;
-        return builder::build(project, opts, targets, libraries);
+        return builder::build(project, opts, targets, libraries).map(drop);
     }
     build_project(project, opts, targets, libraries)?;
     if write_report {

@@ -119,10 +119,6 @@ impl Input {
         self.backend == Backend::C
     }
 
-    pub fn is_cpp(&self) -> bool {
-        self.backend == Backend::Cpp
-    }
-
     pub fn uses_grpc(&self) -> bool {
         self.grpc
     }

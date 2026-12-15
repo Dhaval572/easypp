@@ -16,13 +16,12 @@ pub(super) fn build(plan: &BuildPlan<'_>, libraries: &[&str]) -> Result<(), Stri
     let jobs: Vec<_> = libraries
         .iter()
         .filter_map(|&name| {
-            let library = &plan.libs[name];
-            if !library.produces_library(opts) {
+            if !plan.libs[name].produces_library(opts) {
                 return None;
             }
             let output = archive_path(opts, name);
-            let objects: Vec<_> = library
-                .sources()
+            let objects: Vec<_> = plan
+                .archive_sources(name)
                 .map(|src| object_path(opts, src))
                 .collect();
             let mut command = vec![ar.to_owned(), "rcs".into(), path_str(&output)];

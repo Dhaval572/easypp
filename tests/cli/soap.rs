@@ -69,6 +69,11 @@ fn kdsoap_uses_the_generated_include_to_select_the_wsdl() {
         p.dir.join("native-prefix").to_str().unwrap(),
     ]);
     assert!(p.exists("native-prefix/include/weather/wsdl_weather.h"));
+    let config = fs::read_to_string(p.dir.join("native-prefix/lib/cmake/p/pConfig.cmake")).unwrap();
+    assert!(
+        config.contains("IMPORTED_LINK_INTERFACE_LANGUAGES CXX"),
+        "{config}"
+    );
     if have("cmake") && have("ninja") {
         cmake(
             &p,

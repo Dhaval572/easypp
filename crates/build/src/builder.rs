@@ -136,12 +136,12 @@ pub enum Libraries {
     Required,
 }
 
-pub fn build(
-    project: &Project,
-    opts: &Options,
+pub fn build<'a>(
+    project: &'a Project,
+    opts: &'a Options,
     targets: &[&Target],
     libraries: Libraries,
-) -> Result<(), String> {
+) -> Result<BuildPlan<'a>, String> {
     // Shared libraries can also be loaded at runtime.
     build_targets(
         project,
@@ -161,16 +161,16 @@ pub fn build_guest_program(
     if opts.shared {
         return Err("kernel-test --program requires --linkage static".into());
     }
-    build_targets(project, opts, &[target], Some(output), true)
+    build_targets(project, opts, &[target], Some(output), true).map(drop)
 }
 
-fn build_targets(
-    project: &Project,
-    opts: &Options,
+fn build_targets<'a>(
+    project: &'a Project,
+    opts: &'a Options,
     targets: &[&Target],
     guest_exe: Option<&Path>,
     only_dependencies: bool,
-) -> Result<(), String> {
+) -> Result<BuildPlan<'a>, String> {
     let dependencies = only_dependencies.then(|| {
         targets
             .iter()
@@ -315,7 +315,7 @@ fn build_targets(
             start.elapsed().as_secs_f64()
         ),
     );
-    Ok(())
+    Ok(plan)
 }
 
 enum LinkKind {

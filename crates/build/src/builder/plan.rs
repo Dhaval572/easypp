@@ -210,6 +210,11 @@ impl<'a> BuildPlan<'a> {
         }
     }
 
+    /// Sources that contribute objects to the static archive, including generated bindings.
+    pub fn archive_sources(&self, name: &str) -> impl Iterator<Item = &Path> {
+        self.libs[name].sources()
+    }
+
     pub(super) fn program<'s>(&'s self, target: &'s Target) -> &'s Component<'a> {
         &self.programs[&(target.kind, target.name.as_str())]
     }

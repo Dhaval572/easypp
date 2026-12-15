@@ -98,7 +98,7 @@ pub fn run(
     overwrite: bool,
 ) -> Result<(), String> {
     let programs: Vec<_> = project.bins.iter().collect();
-    crate::build_project(project, opts, &programs, builder::Libraries::All)?;
+    let plan = crate::build_project(project, opts, &programs, builder::Libraries::All)?;
 
     let root = canonical_project(&project.root)?;
     let mut files = BTreeMap::new();
@@ -116,7 +116,7 @@ pub fn run(
     }
     let packages = package::libraries(project);
     library_headers(project, opts, &packages, &mut files)?;
-    let metadata = library_metadata(project, opts, &packages, &mut files)?;
+    let metadata = library_metadata(project, opts, &plan, &packages, &mut files)?;
     let data = Path::new("data");
     let mut add_data = |source: PathBuf, destination: PathBuf| {
         if let Some(other) = files.insert(destination.clone(), source.clone()) {
@@ -275,6 +275,7 @@ fn library_headers(
 fn library_metadata(
     project: &Project,
     opts: &Options,
+    plan: &builder::BuildPlan<'_>,
     packages: &BTreeSet<&str>,
     files: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<BTreeMap<PathBuf, String>, String> {
@@ -300,7 +301,12 @@ fn library_metadata(
         let artifact = artifact.file_name().unwrap().to_str().unwrap();
         let artifact = files
             .contains_key(&Path::new("lib").join(artifact))
-            .then_some(artifact);
+            .then(|| {
+                let cpp = plan
+                    .archive_sources(name)
+                    .any(|src| Lang::of(src) == Some(Lang::Cpp));
+                (artifact, if cpp { "CXX" } else { "C" })
+            });
         let include = Path::new("include").join(package::header_dir(lib));
         let has_headers = files.keys().any(|path| path.starts_with(&include));
         let modules = install_modules(project, lib, &include, files)?;
@@ -372,7 +378,7 @@ fn install_modules(
 fn installed_target(
     namespace: &str,
     lib: &Library,
-    artifact: Option<&str>,
+    artifact: Option<(&str, &str)>,
     opts: &Options,
     has_headers: bool,
     include: &Path,
@@ -386,28 +392,12 @@ fn installed_target(
         (Some(_), false) => "STATIC",
     };
     let _ = writeln!(out, "add_library({target} {kind} IMPORTED)");
-    if let Some(artifact) = artifact {
+    if let Some((artifact, language)) = artifact {
         let _ = writeln!(
             out,
             "set_property(TARGET {target} PROPERTY IMPORTED_LOCATION \"${{_easypp_prefix}}/lib/{artifact}\")"
         );
         if !opts.shared {
-            let language = if lib
-                .build
-                .sources
-                .iter()
-                .any(|source| Lang::of(source) == Some(Lang::Cpp))
-                || lib
-                    .build
-                    .codegen
-                    .protobuf
-                    .iter()
-                    .any(easypp_deps::protobuf::Input::is_cpp)
-            {
-                "CXX"
-            } else {
-                "C"
-            };
             let _ = writeln!(
                 out,
                 "set_property(TARGET {target} PROPERTY IMPORTED_LINK_INTERFACE_LANGUAGES {language})"
