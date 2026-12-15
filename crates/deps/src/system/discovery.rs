@@ -489,6 +489,21 @@ pub(crate) fn pkg_config_command() -> Command {
     command
 }
 
+fn pkg_value(command: &mut Command, name: &str, option: &str) -> Option<String> {
+    capture(command.args([option, name]))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn pkg_directory(name: &str, variable: &str) -> Option<PathBuf> {
+    pkg_value(
+        &mut pkg_config_command(),
+        name,
+        &format!("--variable={variable}"),
+    )
+    .map(PathBuf::from)
+}
+
 /// Version and metadata location reported by the same pkg-config setup used for builds.
 pub fn package_metadata(
     name: &str,
@@ -499,18 +514,13 @@ pub fn package_metadata(
             target.pkg_config(&target.pkg_config_dirs())
         })
     };
-    let version = capture(command().args(["--modversion", name]))
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    let metadata = capture(command().args(["--variable=pcfiledir", name]))
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .map(|directory| {
-            Path::new(&directory)
-                .join(format!("{name}.pc"))
-                .to_string_lossy()
-                .into_owned()
-        });
+    let version = pkg_value(&mut command(), name, "--modversion");
+    let metadata = pkg_value(&mut command(), name, "--variable=pcfiledir").map(|dir| {
+        Path::new(&dir)
+            .join(format!("{name}.pc"))
+            .to_string_lossy()
+            .into_owned()
+    });
     (version, metadata)
 }
 

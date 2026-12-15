@@ -4,7 +4,6 @@
 use easypp_core::process;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 /// Where a tool is installed.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -202,15 +201,7 @@ fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
 fn qt_tool_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = ["libexecdir", "bindir"]
         .iter()
-        .filter_map(|var| {
-            let out = crate::system::pkg_config_command()
-                .args([&format!("--variable={var}"), "Qt6Core"])
-                .stdin(Stdio::null())
-                .output()
-                .ok()?;
-            let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            (out.status.success() && !dir.is_empty()).then(|| PathBuf::from(dir))
-        })
+        .filter_map(|var| crate::system::pkg_directory("Qt6Core", var))
         .collect();
     if let Some(paths) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&paths));

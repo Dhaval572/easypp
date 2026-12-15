@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 #[derive(Clone, Debug)]
 pub struct Input {
@@ -220,19 +219,10 @@ fn read_protocol(file: &Path) -> Result<Option<Protocol>, String> {
 }
 
 fn installed_protocols() -> BTreeMap<String, PathBuf> {
-    let mut protocol_dirs = Vec::new();
-    for package in ["wayland-scanner", "wayland-protocols"] {
-        if let Ok(result) = crate::system::pkg_config_command()
-            .args(["--variable=pkgdatadir", package])
-            .stdin(Stdio::null())
-            .output()
-            && result.status.success()
-            && let Ok(dir) = std::str::from_utf8(&result.stdout)
-            && !dir.trim().is_empty()
-        {
-            protocol_dirs.push(PathBuf::from(dir.trim()));
-        }
-    }
+    let mut protocol_dirs: Vec<_> = ["wayland-scanner", "wayland-protocols"]
+        .into_iter()
+        .filter_map(|name| crate::system::pkg_directory(name, "pkgdatadir"))
+        .collect();
     let data_dirs = env::var_os("XDG_DATA_DIRS")
         .filter(|dirs| !dirs.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
