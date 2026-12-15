@@ -3,13 +3,12 @@
 //! The compiler's message stays as it is; these are extra `help:` lines
 //! computed from what easypp knows about the project.
 
-use crate::project::Project;
+use crate::project::{BuildInputs, Project};
 use easypp_core::{
     layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, walk_all},
     source::is_header,
 };
-use easypp_deps::system::SysDep;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -105,13 +104,7 @@ fn package_search(name: &str) -> String {
 }
 
 /// Help for `undefined reference to ...` (GNU ld) and `undefined symbol: ...` (lld).
-pub fn link(
-    project: &Project,
-    libraries: &[String],
-    headers: &BTreeMap<String, Option<SysDep>>,
-    output: &str,
-    verbose: bool,
-) -> Vec<String> {
+pub fn link(project: &Project, build: &BuildInputs, output: &str, verbose: bool) -> Vec<String> {
     let symbols: BTreeSet<String> = output
         .lines()
         .filter_map(|line| {
@@ -134,11 +127,10 @@ pub fn link(
         .collect();
     let mut inferred = BTreeSet::new();
     let mut without_library = BTreeSet::new();
-    for (header, dependency) in headers.iter().chain(
-        libraries
-            .iter()
-            .flat_map(|name| &project.libs[name].build.header_libraries),
-    ) {
+    for (header, dependency) in project
+        .linked_inputs(build)
+        .flat_map(|inputs| &inputs.header_libraries)
+    {
         if let Some(dependency) = dependency {
             inferred.insert(format!("<{header}> → {}", dependency.label()));
         } else {
@@ -160,10 +152,10 @@ pub fn link(
     if !without_library.is_empty() {
         hints.push(format!("Headers found without an inferred library: {}. These may be header-only or supplied by the compiler runtime.", summary(without_library)));
     }
-    if !libraries.is_empty() {
+    if !build.libs.is_empty() {
         hints.push(format!(
             "Project libraries selected for this target: {}.",
-            libraries.join(", ")
+            build.libs.join(", ")
         ));
     }
     if !verbose {

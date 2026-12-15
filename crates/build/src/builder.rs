@@ -20,7 +20,7 @@ use self::plan::{Component, moc_predefines_path, run_codegen};
 pub(crate) use self::plan::{gen_dir, lib_key, target_key};
 
 use crate::hints;
-use crate::project::{Library, Project, Target};
+use crate::project::{BuildInputs, Library, Project, Target};
 use easypp_core::{
     generated, layout::ExecutableSelection, options::Options, process, source::Lang, toolchain, ui,
 };
@@ -390,12 +390,7 @@ fn link(
     cmd.extend(["-o".into(), path_str(output)]);
     if !up_to_date(output, &cmd, &inputs) {
         ui::status("Linking", &output.display().to_string());
-        let context = LinkContext {
-            project,
-            libraries: &build.libs,
-            headers: &build.header_libraries,
-        };
-        run_step(output, &[], &cmd, opts, Step::Link(Some(context)))?;
+        run_step(output, &[], &cmd, opts, Step::Link(Some((project, build))))?;
     }
     Ok(())
 }
@@ -659,13 +654,7 @@ fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>)
 pub enum Step<'a> {
     Compile,
     Archive,
-    Link(Option<LinkContext<'a>>),
-}
-
-pub struct LinkContext<'a> {
-    project: &'a Project,
-    libraries: &'a [String],
-    headers: &'a std::collections::BTreeMap<String, Option<easypp_deps::system::SysDep>>,
+    Link(Option<(&'a Project, &'a BuildInputs)>),
 }
 
 /// Runs one build step. Linker errors get hints when project information is available.
@@ -688,11 +677,10 @@ pub fn run_step(
     let _ = err.write_all(&out.stderr);
     drop(err);
     if !out.status.success() {
-        if let Step::Link(Some(context)) = step {
+        if let Step::Link(Some((project, build))) = step {
             for hint in hints::link(
-                context.project,
-                context.libraries,
-                context.headers,
+                project,
+                build,
                 &String::from_utf8_lossy(&out.stderr),
                 opts.verbose,
             ) {

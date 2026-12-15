@@ -199,15 +199,18 @@ impl Project {
         crate::cuda::contains_sources(self.build_inputs().flat_map(|build| &build.sources))
     }
 
+    /// The component itself followed by its libraries in link order.
+    pub fn linked_inputs<'a>(
+        &'a self,
+        build: &'a BuildInputs,
+    ) -> impl Iterator<Item = &'a BuildInputs> + Clone {
+        std::iter::once(build).chain(build.libs.iter().map(|name| &self.libs[name].build))
+    }
+
     pub fn target_has_cuda_sources(&self, target: &Target) -> bool {
         crate::cuda::contains_sources(
-            target.build.sources.iter().chain(
-                target
-                    .build
-                    .libs
-                    .iter()
-                    .flat_map(|lib| &self.libs[lib].build.sources),
-            ),
+            self.linked_inputs(&target.build)
+                .flat_map(|build| &build.sources),
         )
     }
 }
