@@ -106,20 +106,14 @@ const char *__lsan_default_suppressions(void)
 "#;
 
 fn sanitizer_defaults_source(opts: &Options) -> PathBuf {
-    opts.dir()
-        .join("gen")
-        .join("easypp")
-        .join("sanitizer_defaults.c")
+    gen_dir(opts, "easypp").join("sanitizer_defaults.c")
 }
+
 /// Where a target's executable ends up, relative to the project root.
 pub fn exe_path(opts: &Options, target: &Target) -> PathBuf {
-    let mut path = opts.dir().join(target_key(target));
-    if cfg!(windows) {
-        let mut name = path.into_os_string();
-        name.push(".exe");
-        path = name.into();
-    }
-    path
+    let mut path = opts.dir().join(target_key(target)).into_os_string();
+    path.push(std::env::consts::EXE_SUFFIX);
+    path.into()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -247,7 +241,7 @@ fn build_targets<'a>(
             .map(|s| object_path(opts, s))
             .collect();
         if opts.sanitizers() {
-            objects.push(object_path(opts, &sanitizer_defaults_source(opts)));
+            objects.push(object_path(opts, &sanitizer));
         }
         let device_runtime = if project.target_has_cuda_sources(target) {
             let cuda = project.cuda.as_ref().expect("discovered CUDA toolkit");
@@ -764,7 +758,7 @@ fn object_path(opts: &Options, src: &Path) -> PathBuf {
         .strip_prefix("src")
         .or_else(|_| src.strip_prefix(&dir))
         .unwrap_or(src);
-    with_suffix(&opts.dir().join("obj").join(rel), ".o")
+    with_suffix(&dir.join("obj").join(rel), ".o")
 }
 
 fn bmi_path(opts: &Options, src: &Path) -> PathBuf {
