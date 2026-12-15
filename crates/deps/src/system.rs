@@ -527,11 +527,11 @@ impl System {
             .filter(|p| p.has_header(include));
         if let Some(first) = managed_matches.next() {
             // Components such as gtest and gmock can share an include directory.
-            let names: Vec<_> = candidates(include)
-                .iter()
-                .map(|name| normalize(name))
-                .collect();
-            let rank = |p: &Package| names.iter().position(|name| *name == normalize(&p.name));
+            let names: Vec<_> = candidates(include).into_iter().map(normalize).collect();
+            let rank = |p: &Package| {
+                let key = normalize(&p.name);
+                names.iter().position(|name| *name == key)
+            };
             let package = std::iter::once(first)
                 .chain(managed_matches)
                 .min_by_key(|p| rank(p).unwrap_or(usize::MAX))
@@ -619,7 +619,7 @@ impl System {
         // A module such as <xcb/sync.h> has its own package (xcb-sync).
         self.module_package(include).or_else(|| {
             candidates(include).into_iter().find_map(|c| {
-                self.package(&c)
+                self.package(c)
                     .or_else(|| self.package(&format!("lib{c}")))
                     .or_else(|| {
                         let name = c.to_ascii_lowercase();
@@ -642,14 +642,15 @@ impl System {
 
     fn library_file_named_like(&self, include: &str) -> Option<SysDep> {
         // `<boost/json.hpp>` -> libboost_json: try the module library first.
-        let names = module_library(include)
-            .into_iter()
-            .chain(candidates(include));
-        for name in names {
+        let module = module_library(include);
+        for name in module.as_deref().into_iter().chain(candidates(include)) {
             for dir in &self.snapshot.lib_dirs {
-                if has_library(dir, &name) {
+                if has_library(dir, name) {
                     let dir = (!self.snapshot.default_lib_dirs.contains(dir)).then(|| dir.clone());
-                    return Some(SysDep::Lib { name, dir });
+                    return Some(SysDep::Lib {
+                        name: name.into(),
+                        dir,
+                    });
                 }
             }
         }
@@ -863,32 +864,29 @@ impl System {
 }
 
 /// Names a header might be named after: `SDL2/SDL.h` -> [SDL2, SDL].
-fn candidates(include: &str) -> Vec<String> {
+fn candidates(include: &str) -> Vec<&str> {
     let path = Path::new(include);
     // Xlib extensions share the X11 include tree but have distinct link libraries.
-    let aliases: &[&str] = match include {
-        "X11/Xlib-xcb.h" => &["x11-xcb", "X11-xcb"],
-        "X11/extensions/sync.h" => &["xext", "Xext"],
-        "X11/extensions/scrnsaver.h" => &["xscrnsaver", "Xss"],
-        _ => &[],
+    let mut out = match include {
+        "X11/Xlib-xcb.h" => vec!["x11-xcb", "X11-xcb"],
+        "X11/extensions/sync.h" => vec!["xext", "Xext"],
+        "X11/extensions/scrnsaver.h" => vec!["xscrnsaver", "Xss"],
+        _ => Vec::new(),
     };
-    let mut out: Vec<_> = aliases.iter().map(|name| (*name).to_owned()).collect();
-    let mut stem = path
-        .file_stem()
-        .map(|name| name.to_string_lossy().into_owned());
+    let mut stem = path.file_stem().and_then(|name| name.to_str());
     if include.starts_with("X11/extensions/") {
         out.extend(stem.take());
     }
     if include.contains('/')
         && let Some(first) = path.components().next()
     {
-        out.push(first.as_os_str().to_string_lossy().into_owned());
+        out.extend(first.as_os_str().to_str());
     }
     out.extend(stem);
     if include == "bzlib.h" {
         // The bzip2 pkg-config package links libbz2. Some installs ship
         // the header and library without a .pc file.
-        out.extend(["bzip2".into(), "bz2".into()]);
+        out.extend(["bzip2", "bz2"]);
     }
     out.dedup();
     out
