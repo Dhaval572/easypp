@@ -221,35 +221,30 @@ impl ResultFile {
         let path = std::env::current_dir()
             .map_err(|error| error.to_string())?
             .join(path);
+        let display = path.display();
         match std::fs::symlink_metadata(&path) {
-            Ok(_) => Err(format!(
-                "test results file already exists: {}",
-                path.display()
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let directory = path.parent().ok_or("test results need a file path")?;
-                let mut builder = tempfile::Builder::new();
-                #[cfg(unix)]
-                builder.permissions(std::fs::Permissions::from_mode(0o666));
-                #[cfg(windows)]
-                builder.prefix(".easypp-test-results-");
-                let staged = builder.tempfile_in(directory).map_err(|error| {
-                    format!(
-                        "cannot prepare test results file {}: {error}",
-                        path.display()
-                    )
-                })?;
-                Ok(Self {
-                    path,
-                    staged,
-                    phase: Phase::Setup,
-                })
+            Ok(_) => return Err(format!("test results file already exists: {display}")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "cannot access test results file {display}: {error}"
+                ));
             }
-            Err(error) => Err(format!(
-                "cannot access test results file {}: {error}",
-                path.display()
-            )),
         }
+        let directory = path.parent().ok_or("test results need a file path")?;
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+        #[cfg(windows)]
+        builder.prefix(".easypp-test-results-");
+        let staged = builder
+            .tempfile_in(directory)
+            .map_err(|error| format!("cannot prepare test results file {display}: {error}"))?;
+        Ok(Self {
+            path,
+            staged,
+            phase: Phase::Setup,
+        })
     }
 
     pub fn write_error(self, message: &str) -> Result<(), String> {
@@ -327,17 +322,13 @@ impl ResultFile {
     }
 
     fn write(mut self, content: &str) -> Result<(), String> {
-        let error = |error| {
-            format!(
-                "cannot write test results to {}: {error}",
-                self.path.display()
-            )
-        };
+        let path = self.path.display();
+        let error = |error| format!("cannot write test results to {path}: {error}");
         self.staged.write_all(content.as_bytes()).map_err(error)?;
         self.staged
             .persist_noclobber(&self.path)
             .map_err(|failure| error(failure.error))?;
-        ui::status("Wrote", &self.path.display().to_string());
+        ui::status("Wrote", &path.to_string());
         Ok(())
     }
 }
