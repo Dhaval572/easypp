@@ -1012,59 +1012,47 @@ fn find_generators(w: &mut String, tools: &codegen::Tools) {
 }
 
 fn emit_command(w: &mut String, step: &codegen::Step) {
-    let files = |paths: &[PathBuf]| cmake_arguments(paths.iter().map(|p| p.to_string_lossy()));
+    let outputs = cmake_arguments(step.outputs().map(|p| p.to_string_lossy()));
     let dir = step.output.parent().unwrap().display();
     let output = step.output.display();
-    let mut command = cmake_arguments(&step.cmd);
-    let capture = if step.stdout {
-        let script = format!("\"${{PROJECT_SOURCE_DIR}}/{CAPTURE_STDOUT}\"");
-        command = format!("\"${{CMAKE_COMMAND}}\" \"-Doutput={output}\" -P {script} -- {command}");
-        script
-    } else {
-        String::new()
-    };
-    let (normalize, helper, depfile) = step.depfile.as_ref().map_or_else(Default::default, |path| {
-            let path = path.display();
-            let script = match step.tool {
-                "qsb" => SHADER_DEPFILE,
-                "protoc" => PROTOBUF_DEPFILE,
-                _ => return (String::new(), String::new(), format!("  DEPFILE \"{path}\"\n")),
-            };
-            let helper = format!("\"${{PROJECT_SOURCE_DIR}}/{script}\"");
-            (
-                format!("  COMMAND \"${{CMAKE_COMMAND}}\" \"-Ddepfile={path}\" \"-Doutput={output}\" -P {helper}\n"),
-                helper,
-                format!("  DEPFILE \"{path}\"\n"),
-            )
-    });
-    let expand = if step.tool == Tool::Qsb.name() {
-        "  COMMAND_EXPAND_LISTS\n"
-    } else {
-        ""
-    };
+    let command = cmake_arguments(&step.cmd);
+    let mut dependencies = vec![step.cmd[0].clone()];
+    dependencies.extend(step.inputs.iter().map(codegen::arg));
     let _ = writeln!(
         w,
-        "add_custom_command(OUTPUT \"{output}\" {}\n  COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"{dir}\"\n  COMMAND {command}\n{normalize}  DEPENDS \"{}\" {} {helper} {capture}\n{depfile}{expand}  VERBATIM)",
-        files(&step.additional_outputs),
-        step.cmd[0],
-        files(&step.inputs)
+        "add_custom_command(OUTPUT {outputs}\n  COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"{dir}\""
     );
-}
-
-fn emit_binding_sources(w: &mut String, plan: &codegen::Plan, sources: &mut Vec<String>) {
-    for step in &plan.steps {
-        emit_command(w, step);
+    let mut script = |w: &mut String, file: &str, args: &str, tail: &str| {
+        let path = format!("${{PROJECT_SOURCE_DIR}}/{file}");
+        let _ = writeln!(
+            w,
+            "  COMMAND \"${{CMAKE_COMMAND}}\" {args} \"-Doutput={output}\" -P \"{path}\"{tail}"
+        );
+        dependencies.push(path);
+    };
+    if step.stdout {
+        script(w, CAPTURE_STDOUT, "", &format!(" -- {command}"));
+    } else {
+        let _ = writeln!(w, "  COMMAND {command}");
     }
-    emit_generated_files(w, plan);
-    let compiled = cmake_arguments(plan.sources().map(Path::to_string_lossy));
-    let _ = writeln!(
-        w,
-        "set_source_files_properties({compiled} PROPERTIES COMPILE_OPTIONS -w)"
-    );
-    sources.extend(plan.sources().map(|p| format!("\"{}\"", p.display())));
+    if let Some(depfile) = &step.depfile {
+        let path = depfile.display();
+        let arg = format!("\"-Ddepfile={path}\"");
+        match step.tool {
+            "qsb" => script(w, SHADER_DEPFILE, &arg, ""),
+            "protoc" => script(w, PROTOBUF_DEPFILE, &arg, ""),
+            _ => {}
+        }
+        let _ = writeln!(w, "  DEPFILE \"{path}\"");
+    }
+    if step.tool == Tool::Qsb.name() {
+        w.push_str("  COMMAND_EXPAND_LISTS\n");
+    }
+    let depends = cmake_arguments(dependencies);
+    let _ = writeln!(w, "  DEPENDS {depends}\n  VERBATIM)");
 }
 
-fn emit_generated_files(w: &mut String, plan: &codegen::Plan) {
+fn emit_plan(w: &mut String, plan: &codegen::Plan) {
     for file in &plan.files {
         let _ = writeln!(
             w,
@@ -1072,6 +1060,9 @@ fn emit_generated_files(w: &mut String, plan: &codegen::Plan) {
             file.path.display(),
             file.contents
         );
+    }
+    for step in &plan.steps {
+        emit_command(w, step);
     }
 }
 
@@ -1134,14 +1125,8 @@ fn qt_resource_sources<'a>(
                 },
             );
         }
-        emit_generated_files(w, &plan);
-        for step in &plan.steps {
-            emit_command(w, step);
-        }
-        sources.extend(
-            plan.resources()
-                .map(|path| format!("\"{}\"", path.display())),
-        );
+        emit_plan(w, &plan);
+        sources.extend(plan.resources().map(|p| format!("\"{}\"", p.display())));
     }
 }
 
@@ -1167,7 +1152,13 @@ fn binding_sources(
     );
     sources.extend(headers.iter().map(|p| format!("\"{}\"", p.display())));
     if !plan.steps.is_empty() {
-        emit_binding_sources(w, &plan, sources);
+        emit_plan(w, &plan);
+        sources.extend(plan.sources().map(|p| format!("\"{}\"", p.display())));
+        let compiled = cmake_arguments(plan.sources().map(Path::to_string_lossy));
+        let _ = writeln!(
+            w,
+            "set_source_files_properties({compiled} PROPERTIES COMPILE_OPTIONS -w)"
+        );
     }
     if inputs.uses_dbus() {
         let dir = binding_directory("qt-dbus", target);
@@ -1185,58 +1176,42 @@ fn binding_sources(
         dirs.push(dir);
     }
     if inputs.uses_wayland() {
-        dirs.push(wayland_sources(
-            w,
-            project,
-            &inputs.wayland,
-            target,
-            sources,
-        ));
-    }
-    dirs
-}
-
-fn wayland_sources(
-    w: &mut String,
-    project: &Project,
-    inputs: &[qt::wayland::Input],
-    target: &str,
-    sources: &mut Vec<String>,
-) -> String {
-    let dir = binding_directory("qt-wayland", target);
-    for input in inputs {
-        let xml = input.xml();
-        let xml = if xml.is_absolute() && !xml.starts_with(&project.root) {
-            let filename = quoted_body(&xml.file_name().unwrap().to_string_lossy());
-            let _ = writeln!(
-                w,
-                "easypp_find_wayland_protocol(_easypp_protocol \"{filename}\")"
-            );
-            "${_easypp_protocol}".into()
-        } else {
-            build_source_body(project, xml.strip_prefix(&project.root).unwrap_or(xml))
-        };
-        let mut plan = codegen::Plan::default();
-        input.plan(&mut plan, Path::new(&dir), Path::new(&xml), |tool| {
-            Path::new(match tool {
-                Tool::WaylandScanner => "${EASYPP_WAYLAND_SCANNER}",
-                Tool::QtWaylandScanner => "${_easypp_qt_wayland_scanner}",
-                _ => unreachable!("Wayland uses only the Wayland scanner tools"),
-            })
-        });
-        for step in &plan.steps {
-            emit_command(w, step);
-            sources.push(format!("\"{}\"", step.output.display()));
-            if Lang::of(&step.output) == Some(Lang::C) {
+        let dir = directory("qt-wayland");
+        for input in &inputs.wayland {
+            let xml = input.xml();
+            let xml = if xml.is_absolute() && !xml.starts_with(&project.root) {
+                let filename = quoted_body(&xml.file_name().unwrap().to_string_lossy());
                 let _ = writeln!(
                     w,
-                    "set_source_files_properties(\"{}\" PROPERTIES COMPILE_OPTIONS \"-Wno-overlength-strings;-Wno-pedantic\")",
-                    step.output.display(),
+                    "easypp_find_wayland_protocol(_easypp_protocol \"{filename}\")"
                 );
+                "${_easypp_protocol}".into()
+            } else {
+                build_source_body(project, xml.strip_prefix(&project.root).unwrap_or(xml))
+            };
+            let mut plan = codegen::Plan::default();
+            input.plan(&mut plan, Path::new(&dir), Path::new(&xml), |tool| {
+                Path::new(match tool {
+                    Tool::WaylandScanner => "${EASYPP_WAYLAND_SCANNER}",
+                    Tool::QtWaylandScanner => "${_easypp_qt_wayland_scanner}",
+                    _ => unreachable!("Wayland uses only the Wayland scanner tools"),
+                })
+            });
+            emit_plan(w, &plan);
+            for step in &plan.steps {
+                sources.push(format!("\"{}\"", step.output.display()));
+                if Lang::of(&step.output) == Some(Lang::C) {
+                    let _ = writeln!(
+                        w,
+                        "set_source_files_properties(\"{}\" PROPERTIES COMPILE_OPTIONS \"-Wno-overlength-strings;-Wno-pedantic\")",
+                        step.output.display(),
+                    );
+                }
             }
         }
+        dirs.push(dir);
     }
-    dir
+    dirs
 }
 
 fn grammar_sources(
