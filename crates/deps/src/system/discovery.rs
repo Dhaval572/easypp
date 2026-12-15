@@ -236,13 +236,6 @@ impl Snapshot {
             .iter()
             .chain(&self.lib_dirs)
             .chain(&self.pc_dirs);
-        for dir in dirs {
-            parts.push(format!(
-                "{} {}",
-                dir.display(),
-                process::file_stamp(Some(dir))
-            ));
-        }
         // Qt installs private headers under the public module's include directory.
         // Include that directory in the fingerprint so installing them refreshes
         // an existing project's snapshot.
@@ -252,18 +245,14 @@ impl Snapshot {
             .filter(|package| package.name.starts_with("Qt6") && !package.name.contains("::"))
             .flat_map(|package| &package.include_dirs)
             .collect();
-        for dir in qt_dirs {
+        for path in dirs
+            .chain(qt_dirs)
+            .chain(&crate::dependency::metadata_files())
+        {
             parts.push(format!(
                 "{} {}",
-                dir.display(),
-                process::file_stamp(Some(dir))
-            ));
-        }
-        for file in crate::dependency::metadata_files() {
-            parts.push(format!(
-                "{} {}",
-                file.display(),
-                process::file_stamp(Some(&file))
+                path.display(),
+                process::file_stamp(Some(path))
             ));
         }
         parts.join("\n")
