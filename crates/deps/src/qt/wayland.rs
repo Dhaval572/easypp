@@ -221,7 +221,11 @@ fn read_protocol(file: &Path) -> Result<Option<Protocol>, String> {
 fn installed_protocols() -> BTreeMap<String, PathBuf> {
     let mut protocol_dirs: Vec<_> = ["wayland-scanner", "wayland-protocols"]
         .into_iter()
-        .filter_map(|name| crate::system::pkg_directory(name, "pkgdatadir"))
+        .filter_map(|name| {
+            let bytes = crate::system::pkg_variable(name, "pkgdatadir")?;
+            let dir = std::str::from_utf8(&bytes).ok()?;
+            (!dir.trim().is_empty()).then(|| PathBuf::from(dir.trim()))
+        })
         .collect();
     let data_dirs = env::var_os("XDG_DATA_DIRS")
         .filter(|dirs| !dirs.is_empty())

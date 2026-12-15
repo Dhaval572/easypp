@@ -201,7 +201,11 @@ fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
 fn qt_tool_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = ["libexecdir", "bindir"]
         .iter()
-        .filter_map(|var| crate::system::pkg_directory("Qt6Core", var))
+        .filter_map(|var| {
+            let bytes = crate::system::pkg_variable("Qt6Core", var)?;
+            let dir = String::from_utf8_lossy(&bytes);
+            (!dir.trim().is_empty()).then(|| PathBuf::from(dir.trim()))
+        })
         .collect();
     if let Some(paths) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&paths));

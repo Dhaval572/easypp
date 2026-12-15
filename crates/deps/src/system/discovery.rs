@@ -467,19 +467,8 @@ pub(crate) fn pkg_config_command() -> Command {
     command
 }
 
-fn pkg_value(command: &mut Command, name: &str, option: &str) -> Option<String> {
-    capture(command.args([option, name]))
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
-
-pub(crate) fn pkg_directory(name: &str, variable: &str) -> Option<PathBuf> {
-    pkg_value(
-        &mut pkg_config_command(),
-        name,
-        &format!("--variable={variable}"),
-    )
-    .map(PathBuf::from)
+pub(crate) fn pkg_variable(name: &str, variable: &str) -> Option<Vec<u8>> {
+    output(pkg_config_command().args([&format!("--variable={variable}"), name])).ok()
 }
 
 /// Version and metadata location reported by the same pkg-config setup used for builds.
@@ -487,13 +476,16 @@ pub fn package_metadata(
     name: &str,
     target: Option<&cross::Target>,
 ) -> (Option<String>, Option<String>) {
-    let command = || {
-        target.map_or_else(pkg_config_command, |target| {
+    let value = |option: &str| {
+        let mut command = target.map_or_else(pkg_config_command, |target| {
             target.pkg_config(&target.pkg_config_dirs())
-        })
+        });
+        capture(command.args([option, name]))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
     };
-    let version = pkg_value(&mut command(), name, "--modversion");
-    let metadata = pkg_value(&mut command(), name, "--variable=pcfiledir").map(|dir| {
+    let version = value("--modversion");
+    let metadata = value("--variable=pcfiledir").map(|dir| {
         Path::new(&dir)
             .join(format!("{name}.pc"))
             .to_string_lossy()
@@ -507,14 +499,8 @@ pub(crate) fn query_pkg_flag(
     name: &str,
     flag: &str,
 ) -> Result<Vec<String>, String> {
-    let out = command
-        .args([flag, name])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(split_flags(&String::from_utf8_lossy(&out.stdout)))
+    let bytes = output(command.args([flag, name]))?;
+    Ok(split_flags(&String::from_utf8_lossy(&bytes)))
 }
 
 pub(super) fn query_pkg_flags(name: &str, command: impl Fn() -> Command) -> Result<Flags, String> {
@@ -524,11 +510,16 @@ pub(super) fn query_pkg_flags(name: &str, command: impl Fn() -> Command) -> Resu
     ))
 }
 
+fn output(command: &mut Command) -> Result<Vec<u8>, String> {
+    let out = command.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    Ok(out.stdout)
+}
+
 fn capture(command: &mut Command) -> Option<String> {
-    let out = command.output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    Some(String::from_utf8_lossy(&output(command).ok()?).into_owned())
 }
 
 /// Minimal `.pc` reader: variables, `Cflags:` and `Libs:`.
