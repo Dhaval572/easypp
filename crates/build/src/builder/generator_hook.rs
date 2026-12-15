@@ -22,6 +22,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 pub const SCRIPT: &str = "easypp/generate.py";
+pub const GENERATOR_RUNNER: &str = include_str!("generator.py");
 const JOBS_DIR: &str = ".easypp-jobs";
 
 pub fn exists(root: &Path) -> Result<bool, String> {
@@ -169,6 +170,7 @@ fn plan_fingerprint(
     started: Option<SystemTime>,
 ) -> Option<u64> {
     let mut key = DefaultHasher::new();
+    GENERATOR_RUNNER.hash(&mut key);
     process::program_identity(python).hash(&mut key);
     let mut environment: Vec<_> = std::env::vars_os().collect();
     environment.sort_unstable();
@@ -225,7 +227,9 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
 
     let started = SystemTime::now();
     let mut command = opts.build_command(&python);
-    command.current_dir(root).args(["-B", SCRIPT, "plan"]);
+    command
+        .current_dir(root)
+        .args(["-B", "-c", GENERATOR_RUNNER, "hook", "-", SCRIPT, "plan"]);
     let output = process::output_with_progress(&mut command, |elapsed| {
         ui::status(
             "Waiting",
@@ -357,9 +361,12 @@ pub(crate) fn generate(
     prune_generated(root, opts, selection, &generated);
     let easypp = std::env::current_exe()
         .map_err(|error| format!("cannot locate easypp for {SCRIPT}: {error}"))?;
+    let adapter = opts.dir().join("generator-runner.py");
+    generated::write_if_changed(&adapter, GENERATOR_RUNNER)
+        .map_err(|error| format!("cannot write {}: {error}", adapter.display()))?;
     let runner = JobRunner::new(opts, None);
     let completed = graph.run(opts.jobs, |plan| {
-        match generation_job(plan, root, &python, &easypp) {
+        match generation_job(plan, root, &python, &easypp, &adapter) {
             Ok(Some(job)) => runner.run(job),
             Ok(None) => true,
             Err(error) => runner.fail(error),
@@ -377,6 +384,7 @@ fn generation_job(
     root: &Path,
     python: &Path,
     easypp: &Path,
+    adapter: &Path,
 ) -> Result<Option<Job>, String> {
     let name = &plan.task.name;
     if let Some(path) = plan.task.inputs.iter().find(|path| !path.is_file()) {
@@ -392,13 +400,16 @@ fn generation_job(
     generated::write_if_changed(&plan.state, &state)
         .map_err(|error| format!("cannot record job '{name}': {error}"))?;
     let mut inputs = plan.task.inputs;
-    inputs.extend([SCRIPT.into(), plan.state]);
+    inputs.extend([SCRIPT.into(), plan.state.clone(), adapter.into()]);
     for file in plan.task.generated_inputs {
         inputs.push(plan.directory.join(file));
     }
     let cmd = vec![
         python.as_os_str().to_owned(),
         "-B".into(),
+        adapter.into(),
+        "hook".into(),
+        plan.state.into(),
         SCRIPT.into(),
         "generate".into(),
         name.into(),

@@ -116,7 +116,37 @@ generation step. Python 3 is required for projects with this script. Build,
 run, test, kernel-test, install, lint, and watch can execute the hook with your user
 permissions.
 
-Easypp calls the script with two forms:
+For one output per input, use the built-in `@generate` decorator. Easypp
+provides the Python module when it runs the script, including in exported
+CMake builds. No Python package installation is needed for the decorator.
+
+```python
+import subprocess
+from easypp import generate
+
+@generate("src/firmware/gba/*.png", "spritesheet_{stem}.inc")
+def spritesheet(source, output):
+    subprocess.run(["img2bytes", source, output], check=True)
+```
+
+Each matching file creates an independent job. For example, `bg.png`
+produces `spritesheet_bg.inc`. The function receives two `pathlib.Path`
+objects, a project-relative source and an absolute output. Easypp creates
+the output directory, tracks additions and removals, and rebuilds only
+the affected jobs when inputs change.
+
+Use a fixed project subdirectory with wildcards in the filename only.
+By default the input directory is the component. For assets elsewhere,
+supply `component=` explicitly, for example
+`@generate("data/*.png", "{stem}.inc", component="src/bin/demo")`.
+Give each decorated function a distinct name. Keep top-level code free
+of side effects because the script loads during planning and for each job.
+
+#### Manual generator protocol
+
+For multiple inputs or outputs per job, or dependencies between jobs,
+use the existing protocol instead of decorators. Easypp calls the script
+with two forms:
 
 ```text
 generate.py plan

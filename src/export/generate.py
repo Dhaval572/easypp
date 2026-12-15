@@ -1,7 +1,6 @@
-import json
-from pathlib import Path
+
+# Appended to the embedded project generator adapter by export-cmake.
 import subprocess
-import sys
 
 
 def normalized_plan(plan):
@@ -24,13 +23,13 @@ def normalized_plan(plan):
 
 
 def check(script, snapshot):
-    output = subprocess.check_output([sys.executable, "-B", script, "plan"])
+    output = subprocess.check_output([sys.executable, "-B", __file__, "hook", "-", script, "plan"])
     exported = json.loads(Path(snapshot).read_text(encoding="utf-8"))
     if normalized_plan(json.loads(output)) != normalized_plan(exported):
         raise ValueError("the generator plan changed. Run easypp export-cmake --force again.")
 
 
-def generate(script, name, build_directory, relative_directory, easypp, relative_outputs):
+def generate(script, name, snapshot, build_directory, relative_directory, easypp, *relative_outputs):
     directory = Path(build_directory).resolve() / relative_directory
     if directory.resolve() != directory:
         raise ValueError(f"generator output directory is a symbolic link: {directory}")
@@ -46,7 +45,8 @@ def generate(script, name, build_directory, relative_directory, easypp, relative
 
     try:
         subprocess.run(
-            [sys.executable, "-B", script, "generate", name, str(directory), easypp],
+            [sys.executable, "-B", __file__, "hook", snapshot, script,
+             "generate", name, str(directory), easypp],
             check=True,
         )
         for path in outputs:
@@ -65,7 +65,6 @@ if __name__ == "__main__":
         if action == "check":
             check(script, *args)
         else:
-            name, build_directory, relative_directory, easypp, *outputs = args
-            generate(script, name, build_directory, relative_directory, easypp, outputs)
+            generate(script, *args)
     except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"{script} {action} {args[0]}: {error}")

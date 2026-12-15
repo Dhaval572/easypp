@@ -37,7 +37,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub use crate::builder::generator_hook::{
-    Generated, Generation, GeneratorExport, SCRIPT as GENERATOR_SCRIPT, exists as has_generator,
+    GENERATOR_RUNNER, Generated, Generation, GeneratorExport, SCRIPT as GENERATOR_SCRIPT,
+    exists as has_generator,
 };
 
 /// All components participating in one invocation of the generator graph.

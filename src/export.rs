@@ -400,6 +400,7 @@ endif()
     let helper = |path: &str, body: &str| {
         let prelude = match path {
             SHADER_DEPFILE | PROTOBUF_DEPFILE => DEPFILE_PATHS,
+            RUN_GENERATOR => easypp_build::project::GENERATOR_RUNNER,
             _ => "",
         };
         (PathBuf::from(path), format!("{GENERATED}{prelude}{body}"))
@@ -1058,7 +1059,7 @@ fn generator_commands(
         let name = &job.name;
         let _ = writeln!(
             w,
-            "add_custom_command(OUTPUT {}\n  COMMAND \"${{Python3_EXECUTABLE}}\" -B \"${{PROJECT_SOURCE_DIR}}/{RUN_GENERATOR}\" generate \"{GENERATOR_SCRIPT}\" \"{name}\" \"${{PROJECT_BINARY_DIR}}\" \"${{EASYPP_GENERATED_LAYOUT}}/{component_path}\" \"${{EASYPP_EXECUTABLE}}\" {args}\n  DEPENDS \"${{Python3_EXECUTABLE}}\" \"${{PROJECT_SOURCE_DIR}}/{GENERATOR_SCRIPT}\" \"${{PROJECT_SOURCE_DIR}}/{RUN_GENERATOR}\" {}\n  WORKING_DIRECTORY \"${{PROJECT_SOURCE_DIR}}\"\n  COMMENT \"Running {GENERATOR_SCRIPT} ({name})\"\n  VERBATIM)",
+            "add_custom_command(OUTPUT {}\n  COMMAND \"${{Python3_EXECUTABLE}}\" -B \"${{PROJECT_SOURCE_DIR}}/{RUN_GENERATOR}\" generate \"{GENERATOR_SCRIPT}\" \"{name}\" \"{GENERATOR_PLAN}\" \"${{PROJECT_BINARY_DIR}}\" \"${{EASYPP_GENERATED_LAYOUT}}/{component_path}\" \"${{EASYPP_EXECUTABLE}}\" {args}\n  DEPENDS \"${{Python3_EXECUTABLE}}\" \"${{PROJECT_SOURCE_DIR}}/{GENERATOR_SCRIPT}\" \"${{PROJECT_SOURCE_DIR}}/{RUN_GENERATOR}\" {}\n  WORKING_DIRECTORY \"${{PROJECT_SOURCE_DIR}}\"\n  COMMENT \"Running {GENERATOR_SCRIPT} ({name})\"\n  VERBATIM)",
             cmake_arguments(outputs.clone()),
             cmake_arguments(inputs),
         );

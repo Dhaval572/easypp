@@ -15,6 +15,74 @@ fn builds_when_easypp_is_a_file_in_the_project_root() {
 }
 
 #[test]
+fn decorated_generators_track_each_match_and_export_to_cmake() {
+    if !have("python3") {
+        return;
+    }
+    let project = Project::temporary("decorated-generator");
+    project
+        .write(
+            "src/bin/demo/main.cpp",
+            "#include \"first.h\"\nint main() { return VALUE != 42; }\n",
+        )
+        .write("src/bin/demo/first.value", "42")
+        .write(
+            "easypp/generate.py",
+            r##"from easypp import generate
+
+@generate("src/bin/demo/*.value", "{stem}.h")
+def header(source, output):
+    output.write_text("#define VALUE " + source.read_text())
+
+@generate("data/*.value", "extra/{stem}.h", component="src/bin/demo")
+def extra(source, output):
+    output.write_bytes(source.read_bytes())
+"##,
+        )
+        .write("data/first.value", "extra");
+    let build = || project.ok(&["build", "--release"]);
+    let generated = project.dir.join("build/release/gen/project/src/bin/demo");
+    build();
+    assert_eq!(
+        fs::read_to_string(generated.join("extra/first.h")).unwrap(),
+        "extra"
+    );
+    assert!(!build().contains("Generating"));
+    project.write("src/bin/demo/second.value", "7");
+    build();
+    assert!(generated.join("second.h").exists());
+    project.write("src/bin/demo/second.value", "123");
+    let edited = build();
+    assert!(edited.contains("(header-second)"), "{edited}");
+    assert!(!edited.contains("(header-first)"), "{edited}");
+    assert_eq!(
+        fs::read_to_string(generated.join("second.h")).unwrap(),
+        "#define VALUE 123"
+    );
+    project.remove("src/bin/demo/second.value");
+    build();
+    assert!(!generated.join("second.h").exists());
+
+    if have("cmake") && have("ninja") {
+        project.ok(&["export-cmake"]);
+        run_cmake(
+            &project,
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ],
+        );
+        run_cmake(&project, &["--build", "build-cmake"]);
+        assert!(project.dir.join("build-cmake/demo").exists());
+    }
+}
+
+#[test]
 fn tracked_generator_plan_is_reused_and_notices_new_inputs() {
     if !have("python3") {
         return;
