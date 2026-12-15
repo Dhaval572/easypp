@@ -630,29 +630,6 @@ fn discover(
     }
     let lib_order = topo_order(&libs)?;
 
-    let lib_cflags: Vec<(String, Vec<String>, Vec<String>)> = libs
-        .values()
-        .map(|lib| {
-            let closure = link_order(&lib.deps, &libs, &lib_order);
-            let mut used = lib.system.clone();
-            for dep in &closure {
-                used.extend(libs[dep].system.iter().cloned());
-            }
-            let mut flags: Vec<_> = generated.include_flags(&lib.dir).collect();
-            flags.extend(component_compile_flags(
-                &system,
-                opts,
-                &used,
-                Some(&lib.name),
-            ));
-            (lib.name.clone(), flags, closure)
-        })
-        .collect();
-    for (name, cflags, closure) in lib_cflags {
-        let lib = libs.get_mut(&name).unwrap();
-        lib.cflags = cflags;
-        lib.closure = closure;
-    }
     let ctx = Context {
         resolver: &resolver,
         system: &system,
@@ -702,21 +679,27 @@ fn discover(
         let qml = sdk_metatypes
             .as_deref()
             .filter(|_| lib.codegen.qt.qml_module().is_some());
+        let closure = link_order(&lib.deps, &libs, &lib_order);
+        let deps = lib
+            .system
+            .iter()
+            .chain(closure.iter().flat_map(|name| &libs[name].system));
+        let mut used = BTreeSet::new();
+        let mut ordered = Vec::new();
+        for dep in deps {
+            if used.insert(dep.clone()) && (opts.shared || qml.is_some()) {
+                ordered.push(dep.clone());
+            }
+        }
+        let lib = libs.get_mut(name).unwrap();
+        lib.closure = closure;
+        lib.cflags.extend(generated.include_flags(&lib.dir));
+        lib.cflags
+            .extend(component_compile_flags(&system, opts, &used, Some(name)));
         if !opts.shared && qml.is_none() {
             continue;
         }
-        let mut deps = Vec::new();
-        for dep in lib
-            .system
-            .iter()
-            .chain(lib.closure.iter().flat_map(|name| &libs[name].system))
-        {
-            if !deps.contains(dep) {
-                deps.push(dep.clone());
-            }
-        }
-        let flags = system.link_flags(&deps);
-        let lib = libs.get_mut(name).unwrap();
+        let flags = system.link_flags(&ordered);
         if let Some(directory) = qml {
             lib.codegen.qt.set_sdk_metatypes(directory, &flags);
         }
@@ -1050,19 +1033,16 @@ fn link_order(
     libs: &BTreeMap<String, Library>,
     lib_order: &[String],
 ) -> Vec<String> {
-    let mut needed = HashSet::new();
-    let mut stack: Vec<&String> = direct.iter().collect();
-    while let Some(name) = stack.pop() {
-        if needed.insert(name.clone()) {
-            stack.extend(libs[name].deps.iter());
+    // In reverse build order each library is visited before its dependencies.
+    let mut needed: HashSet<_> = direct.iter().collect();
+    let mut order = Vec::new();
+    for name in lib_order.iter().rev() {
+        if needed.contains(name) {
+            needed.extend(&libs[name].deps);
+            order.push(name.clone());
         }
     }
-    lib_order
-        .iter()
-        .rev()
-        .filter(|n| needed.contains(*n))
-        .cloned()
-        .collect()
+    order
 }
 
 /// Orders libraries so that dependencies come first; fails on cycles.
