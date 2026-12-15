@@ -29,6 +29,7 @@ const FALLBACK_PC_DIRS: &[&str] = &[
 ];
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(test, derive(Default))]
 pub struct Package {
     pub name: String,
     /// `-I` folders from Cflags, minus the compiler's default ones.
@@ -43,6 +44,7 @@ pub struct Package {
 /// the slow part of start-up (tens of milliseconds), so it is cached per
 /// project and only redone when [`Snapshot::fingerprint`] changes.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(test, derive(Default))]
 pub struct Snapshot {
     /// The compiler's `#include <...>` search list.
     pub include_dirs: Vec<PathBuf>,
@@ -672,7 +674,8 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn resolves_private_headers_for_the_selected_qt_version() {
-        let root = std::env::temp_dir().join(format!("easypp-qt-private-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         let gui = root.join("QtGui");
         let core = root.join("QtCore");
         let current = "6.12.1";
@@ -697,16 +700,11 @@ mod tests {
         };
         assert!(qt_private_package(&public, "6.12.0").is_none());
         let private = qt_private_package(&public, current).unwrap();
-        let snapshot = Snapshot {
-            include_dirs: vec![],
-            builtin_dirs: vec![],
-            lib_dirs: vec![],
-            default_lib_dirs: vec![],
-            pc_dirs: vec![],
+        let system = Snapshot {
             packages: vec![public, private],
-            pkg_config: false,
-        };
-        let system = super::super::System::new(snapshot, HashMap::new(), HashMap::new());
+            ..Default::default()
+        }
+        .system();
         let dependency = system.resolve(header).unwrap();
         assert_eq!(dependency.label(), "Qt6::GuiPrivate");
         let flags = system.compile_flags(&[dependency.clone()].into());
@@ -718,6 +716,5 @@ mod tests {
                 .link_flags(&[dependency])
                 .contains(&"-lQt6Gui".into())
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }

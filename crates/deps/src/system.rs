@@ -1075,6 +1075,26 @@ fn push_pair(out: &mut Vec<String>, flag: &str, value: &str) {
 mod tests {
     use super::*;
 
+    impl Snapshot {
+        pub(super) fn system(self) -> System {
+            System::new(self, HashMap::new(), HashMap::new())
+        }
+    }
+
+    fn packages<'a>(dir: &Path, names: impl IntoIterator<Item = &'a str>) -> Snapshot {
+        Snapshot {
+            include_dirs: vec![dir.to_owned()],
+            packages: names
+                .into_iter()
+                .map(|name| Package {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn identifies_declared_linker_inputs_by_library_name() {
         let flags = [
@@ -1131,9 +1151,7 @@ mod tests {
         let package = |name: &str, dir: &str| Package {
             name: name.into(),
             include_dirs: vec![PathBuf::from(dir)],
-            cflags: vec![],
-            libs: vec![],
-            declared_libraries: vec![],
+            ..Default::default()
         };
         for (base, extension) in [("Core", "3DCore"), ("Gui", "3DInput")] {
             let base = package(&format!("Qt6{base}"), &format!("/usr/include/qt6/Qt{base}"));
@@ -1155,7 +1173,8 @@ mod tests {
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn picks_the_latest_version_of_a_header() {
         // foo-4.0 has more include folders, which used to make foo-3.0 win.
-        let root = std::env::temp_dir().join(format!("easypp-latest-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         for v in ["foo-3.0", "foo-4.0", "extra"] {
             fs::create_dir_all(root.join(v).join("foo")).unwrap();
             fs::write(root.join(v).join("foo/foo.h"), "").unwrap();
@@ -1163,69 +1182,42 @@ mod tests {
         let package = |name: &str, dirs: &[&str]| Package {
             name: name.into(),
             include_dirs: dirs.iter().map(|d| root.join(d)).collect(),
-            cflags: vec![],
-            libs: vec![],
-            declared_libraries: vec![],
+            ..Default::default()
         };
-        let snapshot = Snapshot {
-            include_dirs: vec![],
-            builtin_dirs: vec![],
-            lib_dirs: vec![],
-            default_lib_dirs: vec![],
-            pc_dirs: vec![],
+        let system = Snapshot {
             packages: vec![
                 package("foo-3.0", &["foo-3.0"]),
                 package("foo-4.0", &["foo-4.0", "extra"]),
             ],
-            pkg_config: false,
-        };
-        let system = System::new(snapshot, HashMap::new(), HashMap::new());
+            ..Default::default()
+        }
+        .system();
         assert_eq!(
             system.resolve("foo/foo.h"),
             Some(SysDep::Pkg("foo-4.0".into()))
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn exact_package_names_win_over_normalized_aliases() {
-        let root =
-            std::env::temp_dir().join(format!("easypp-exact-package-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         fs::write(root.join("foo-bar.h"), "").unwrap();
-        let snapshot = Snapshot {
-            include_dirs: vec![root.clone()],
-            builtin_dirs: vec![],
-            lib_dirs: vec![],
-            default_lib_dirs: vec![],
-            pc_dirs: vec![],
-            packages: ["foobar", "foo-bar"]
-                .into_iter()
-                .map(|name| Package {
-                    name: name.into(),
-                    include_dirs: vec![],
-                    cflags: vec![],
-                    libs: vec![],
-                    declared_libraries: vec![],
-                })
-                .collect(),
-            pkg_config: false,
-        };
-        let system = System::new(snapshot, HashMap::new(), HashMap::new());
+        let system = packages(root, ["foobar", "foo-bar"]).system();
         assert_eq!(
             system.resolve("foo-bar.h"),
             Some(SysDep::Pkg("foo-bar".into()))
         );
         assert_eq!(system.package("foobar"), Some(SysDep::Pkg("foobar".into())));
         assert_eq!(system.package("FooBar"), Some(SysDep::Pkg("foobar".into())));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn shared_x11_include_tree_selects_the_extension_package() {
-        let root = std::env::temp_dir().join(format!("easypp-x11-packages-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         let cases = [
             ("X11/Xlib-xcb.h", "x11-xcb"),
             ("X11/extensions/sync.h", "xext"),
@@ -1238,93 +1230,47 @@ mod tests {
             fs::create_dir_all(header.parent().unwrap()).unwrap();
             fs::write(header, "").unwrap();
         }
-        let snapshot = Snapshot {
-            include_dirs: vec![root.clone()],
-            builtin_dirs: vec![],
-            lib_dirs: vec![],
-            default_lib_dirs: vec![],
-            pc_dirs: vec![],
-            packages: ["x11", "xcb"]
-                .into_iter()
-                .chain(cases.iter().map(|(_, package)| *package))
-                .map(|name| Package {
-                    name: name.into(),
-                    include_dirs: vec![],
-                    cflags: vec![],
-                    libs: vec![],
-                    declared_libraries: vec![],
-                })
-                .collect(),
-            pkg_config: false,
-        };
-        let system = System::new(snapshot, HashMap::new(), HashMap::new());
+        let names = ["x11", "xcb"]
+            .into_iter()
+            .chain(cases.iter().map(|(_, package)| *package));
+        let system = packages(root, names).system();
         for (header, package) in cases {
             assert_eq!(system.resolve(header), Some(SysDep::Pkg(package.into())));
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn resolves_packages_with_versioned_pkg_config_filenames() {
-        let root =
-            std::env::temp_dir().join(format!("easypp-versioned-packages-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         let header = "plist/plist.h";
         fs::create_dir_all(root.join("plist")).unwrap();
         fs::write(root.join(header), "").unwrap();
-        let snapshot = Snapshot {
-            include_dirs: vec![root.clone()],
-            builtin_dirs: vec![],
-            lib_dirs: vec![],
-            default_lib_dirs: vec![],
-            pc_dirs: vec![],
-            packages: ["libplist++-2.0", "libplist-1.10", "libplist-2.0"]
-                .into_iter()
-                .map(|name| Package {
-                    name: name.into(),
-                    include_dirs: vec![],
-                    cflags: vec![],
-                    libs: vec![],
-                    declared_libraries: vec![],
-                })
-                .collect(),
-            pkg_config: false,
-        };
-        let system = System::new(snapshot, HashMap::new(), HashMap::new());
+        let system = packages(root, ["libplist++-2.0", "libplist-1.10", "libplist-2.0"]).system();
         assert_eq!(
             system.resolve(header),
             Some(SysDep::Pkg("libplist-2.0".into()))
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn resolves_bzip2_with_or_without_pkg_config_metadata() {
-        let root = std::env::temp_dir().join(format!("easypp-bzip2-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         fs::write(root.join("bzlib.h"), "").unwrap();
         fs::write(root.join("libbz2.a"), "").unwrap();
-        let mut snapshot = Snapshot {
-            include_dirs: vec![root.clone()],
-            builtin_dirs: vec![],
-            lib_dirs: vec![root.clone()],
-            default_lib_dirs: vec![root.clone()],
-            pc_dirs: vec![],
-            packages: vec![Package {
-                name: "bzip2".into(),
-                include_dirs: vec![],
-                cflags: vec![],
-                libs: vec!["-lbz2".into()],
-                declared_libraries: vec!["bz2".into()],
-            }],
-            pkg_config: false,
-        };
-        let system = System::new(snapshot.clone(), HashMap::new(), HashMap::new());
+        let mut snapshot = packages(root, ["bzip2"]);
+        snapshot.lib_dirs.push(root.to_owned());
+        snapshot.default_lib_dirs.push(root.to_owned());
+        snapshot.packages[0].libs.push("-lbz2".into());
+        snapshot.packages[0].declared_libraries.push("bz2".into());
+        let system = snapshot.clone().system();
         assert_eq!(system.resolve("bzlib.h"), Some(SysDep::Pkg("bzip2".into())));
 
         snapshot.packages.clear();
-        let system = System::new(snapshot, HashMap::new(), HashMap::new());
+        let system = snapshot.system();
         assert_eq!(
             system.resolve("bzlib.h"),
             Some(SysDep::Lib {
@@ -1332,23 +1278,13 @@ mod tests {
                 dir: None,
             })
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn link_flags_are_deduplicated() {
         let paired = ["-Wl,-rpath", "-Wl,/a", "-Wl,-rpath", "-Wl,/b"];
         assert_eq!(dedup_link_flags(paired.map(String::from).into()), paired);
-        let snapshot = Snapshot {
-            include_dirs: vec![],
-            builtin_dirs: vec![],
-            lib_dirs: vec![],
-            default_lib_dirs: vec![],
-            pc_dirs: vec![],
-            packages: vec![],
-            pkg_config: false,
-        };
-        let system = System::new(snapshot, HashMap::new(), HashMap::new());
+        let system = Snapshot::default().system();
         let m = SysDep::Lib {
             name: "m".into(),
             dir: None,
