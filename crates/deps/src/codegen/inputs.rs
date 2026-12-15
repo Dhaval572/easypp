@@ -177,52 +177,29 @@ impl Inputs {
     /// Libraries the generated code uses, even when no source includes them.
     pub fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
         let mut deps = Vec::new();
-        let mut package = |used: bool, name: &str, error: &str| {
-            if used {
-                deps.push(system.package(name).ok_or_else(|| error.to_owned())?);
-            }
+        let mut require = |name: &str, feature: &str| {
+            let dep = system.package(name).ok_or_else(|| {
+                format!("{feature} requires {name} development files (via pkg-config)")
+            })?;
+            deps.push(dep);
             Ok::<_, String>(())
         };
-        package(
-            self.uses_wayland(),
-            "Qt6Core",
-            "Qt Wayland protocol generation needs Qt6Core development files (via pkg-config)",
-        )?;
-        package(
-            self.uses_wayland(),
-            "wayland-client",
-            "Qt Wayland protocol generation needs wayland-client development files (via pkg-config)",
-        )?;
-        package(
-            self.uses_dbus(),
-            "Qt6DBus",
-            "D-Bus XML generation needs Qt 6 D-Bus development files (Qt6DBus via pkg-config)",
-        )?;
-        package(
-            self.qt.qml.is_some(),
-            "Qt6Qml",
-            "QML resources need Qt 6 QML development files (Qt6Qml via pkg-config)",
-        )?;
-        package(
-            !self.translations.is_empty(),
-            "Qt6Core",
-            "Qt translations need Qt 6 Core development files (Qt6Core via pkg-config)",
-        )?;
-        package(
-            !self.qt.qrc.is_empty(),
-            "Qt6Core",
-            "Qt resource manifests need Qt 6 Core development files (Qt6Core via pkg-config)",
-        )?;
-        package(
-            self.uses_shaders(),
-            "Qt6Core",
-            "Qt shader resources need Qt 6 Core development files (Qt6Core via pkg-config)",
-        )?;
-        package(
-            !self.gresource.is_empty() || !self.gdbus.is_empty(),
-            "gio-2.0",
-            "GResource and GDBus generation need GIO development headers",
-        )?;
+        if self.uses_wayland() {
+            require("Qt6Core", "Qt Wayland protocol generation")?;
+            require("wayland-client", "Qt Wayland protocol generation")?;
+        }
+        if self.uses_dbus() {
+            require("Qt6DBus", "D-Bus XML generation")?;
+        }
+        if self.qt.qml.is_some() {
+            require("Qt6Qml", "QML resource generation")?;
+        }
+        if self.uses_translations() || !self.qt.qrc.is_empty() || self.uses_shaders() {
+            require("Qt6Core", "Qt resource generation")?;
+        }
+        if !self.gresource.is_empty() || !self.gdbus.is_empty() {
+            require("gio-2.0", "GResource and GDBus generation")?;
+        }
         deps.extend(protobuf::Input::packages(&self.protobuf, system)?);
         if !self.kconfig.is_empty() {
             deps.extend(system.resolve("KConfigSkeleton"));
@@ -350,17 +327,14 @@ impl Inputs {
         if let Some(qml) = &self.qt.qml {
             parts.push(format!("qml: {} files", qml.files.len()));
         }
-        if self.uses_dbus() {
-            parts.push(format!("qdbusxml2cpp: {} outputs", self.dbus.len()));
-        }
-        if !self.translations.is_empty() {
-            parts.push(format!("lrelease: {} catalogs", self.translations.len()));
-        }
-        if self.uses_wayland() {
-            parts.push(format!(
-                "qtwaylandscanner: {} protocols",
-                self.wayland.len()
-            ));
+        for (tool, count, unit) in [
+            (Tool::QDBusXml2Cpp, self.dbus.len(), "outputs"),
+            (Tool::LRelease, self.translations.len(), "catalogs"),
+            (Tool::QtWaylandScanner, self.wayland.len(), "protocols"),
+        ] {
+            if count > 0 {
+                parts.push(format!("{}: {count} {unit}", tool.name()));
+            }
         }
         if !parts.is_empty() {
             lines.push(format!("qt: {}", parts.join("; ")));
@@ -368,26 +342,22 @@ impl Inputs {
         if self.uses_shaders() {
             lines.push(format!("qsb: {} shaders", self.shaders.len()));
         }
-        lines.extend(
-            self.gresource
-                .iter()
-                .map(|manifest| format!("GResource {}", manifest.display())),
-        );
-        lines.extend(
-            self.grammar
-                .iter()
-                .map(|input| format!("{} {}", input.generator.tool(), input.path.display())),
-        );
-        lines.extend(
-            self.gdbus
-                .iter()
-                .map(|input| format!("gdbus-codegen {}", input.path.display())),
-        );
-        lines.extend(
-            self.protobuf
-                .iter()
-                .map(|input| format!("protoc {}", input.path.display())),
-        );
+        for file in &self.gresource {
+            lines.push(format!("GResource {}", file.display()));
+        }
+        for input in &self.grammar {
+            lines.push(format!(
+                "{} {}",
+                input.generator.tool(),
+                input.path.display()
+            ));
+        }
+        for input in &self.gdbus {
+            lines.push(format!("gdbus-codegen {}", input.path.display()));
+        }
+        for input in &self.protobuf {
+            lines.push(format!("protoc {}", input.path.display()));
+        }
         lines.extend(self.soap.iter().map(|input| {
             let tool = if input.uses_qt() {
                 "kdwsdl2cpp"
