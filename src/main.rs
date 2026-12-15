@@ -865,6 +865,15 @@ fn print_info(project: &Project, opts: &Options) {
         );
     }
 
+    let details = |build: &project::BuildInputs, width: usize| {
+        if !build.system.is_empty() {
+            let sys: Vec<_> = build.system.iter().map(SysDep::label).collect();
+            println!("  {:width$} system: {}", "", sys.join(", "));
+        }
+        for line in build.codegen.summary() {
+            println!("  {:width$} {line}", "");
+        }
+    };
     println!("libraries (build order):");
     if project.lib_order.is_empty() {
         println!("  (none)");
@@ -878,14 +887,8 @@ fn print_info(project: &Project, opts: &Options) {
             (false, true) => "third-party, headers".into(),
         };
         let deps: Vec<String> = lib.deps.iter().cloned().collect();
-        let sys: Vec<String> = lib.build.system.iter().map(|d| d.label()).collect();
         println!("  {name:<20} {kind:<20} uses: {}", list(&deps));
-        if !sys.is_empty() {
-            println!("  {:<41} system: {}", "", sys.join(", "));
-        }
-        for line in lib.build.codegen.summary() {
-            println!("  {:<41} {line}", "");
-        }
+        details(&lib.build, 41);
     }
 
     for (title, targets) in [("executables", &project.bins), ("tests", &project.tests)] {
@@ -895,13 +898,7 @@ fn print_info(project: &Project, opts: &Options) {
         }
         for t in targets {
             println!("  {:<20} links: {}", t.name, list(&t.build.libs));
-            if !t.build.system.is_empty() {
-                let sys: Vec<String> = t.build.system.iter().map(|d| d.label()).collect();
-                println!("  {:<20} system: {}", "", sys.join(", "));
-            }
-            for line in t.build.codegen.summary() {
-                println!("  {:<20} {line}", "");
-            }
+            details(&t.build, 20);
         }
     }
 
