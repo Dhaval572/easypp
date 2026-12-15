@@ -61,19 +61,16 @@ impl Destination {
     }
 
     pub(crate) fn recover_pending(&self) -> Result<(), String> {
+        let report = |path: &Path, error: std::io::Error| {
+            format!("cannot recover installation in {}: {error}", path.display())
+        };
         if let Self::Staged { root, prefix } = self {
-            return transaction::recover_staged(root, prefix).map_err(|e| {
-                format!(
-                    "cannot recover installation in {}: {e}",
-                    root.join(prefix).display()
-                )
-            });
+            return transaction::recover_staged(root, prefix)
+                .map_err(|e| report(&root.join(prefix), e));
         }
-        for prefix in self.managed_prefixes() {
-            transaction::recover_pending(&prefix)
-                .map_err(|e| format!("cannot recover installation in {}: {e}", prefix.display()))?;
-        }
-        Ok(())
+        self.managed_prefixes().try_for_each(|prefix| {
+            transaction::recover_pending(&prefix).map_err(|e| report(&prefix, e))
+        })
     }
 }
 
