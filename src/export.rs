@@ -116,7 +116,10 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
         check_path(catalog.source())?;
         check_path(catalog.destination())?;
     }
-    let check_sources = |name: &str, build: &BuildInputs| {
+    let libraries = project.libs.values().map(|l| (&l.name, &l.dir, &l.build));
+    let programs = project.targets().map(|t| (&t.name, &t.dir, &t.build));
+    for (name, dir, build) in libraries.chain(programs) {
+        check_path(dir)?;
         let (sources, inputs) = (&build.sources, &build.codegen);
         check_name(name)?;
         for flag in sources
@@ -162,15 +165,6 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
                 check_path(file)?;
             }
         }
-        Ok::<_, String>(())
-    };
-    for lib in project.libs.values() {
-        check_path(&lib.dir)?;
-        check_sources(&lib.name, &lib.build)?;
-    }
-    for target in project.targets() {
-        check_path(&target.dir)?;
-        check_sources(&target.name, &target.build)?;
     }
     Ok(())
 }
@@ -1309,8 +1303,9 @@ fn link_dependencies<'a>(
 
 fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTargets<'_>) -> bool {
     let shared = names.shared;
+    let inputs = &lib.build.codegen;
     let target = &names.build[lib.name.as_str()];
-    let named_qml = lib.build.codegen.qt.qml_module().is_some();
+    let named_qml = inputs.qt.qml_module().is_some();
     let dir = &lib.dir;
     let generator = generator_commands(w, project, dir, target, &names.generator_prefix);
     let mut sources = component_sources(w, project, dir, target, &lib.build, &names.bison_prefix);
@@ -1318,20 +1313,15 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
         qt_resource_sources(
             w,
             project,
-            std::iter::once(&lib.build.codegen),
+            std::iter::once(inputs),
             target,
             &mut sources.files,
         );
     }
     if named_qml {
-        sources.files.extend(
-            lib.build
-                .codegen
-                .qt
-                .qrc
-                .iter()
-                .map(|p| source_path(project, dir, p)),
-        );
+        sources
+            .files
+            .extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
     }
     let mut include_dir = format!(
         "\"$<BUILD_INTERFACE:{}>\"",
@@ -1358,11 +1348,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
                 "set_property(TARGET {target} PROPERTY INSTALL_RPATH \"$ORIGIN\")"
             );
         }
-        if shared
-            && (named_qml
-                || lib.build.codegen.uses_translations()
-                || lib.build.codegen.uses_shaders())
-        {
+        if shared && (named_qml || inputs.uses_translations() || inputs.uses_shaders()) {
             // A library with an inline public API may only be needed for its startup code.
             let _ = writeln!(
                 w,
@@ -1391,7 +1377,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
         };
         let _ = writeln!(w, "target_compile_options({target} PRIVATE {warnings})");
         if named_qml {
-            named_qml_module(w, project, target, dir, &lib.build.codegen.qt);
+            named_qml_module(w, project, target, dir, &inputs.qt);
             if let Some(interface) = names.qml_interfaces.get(lib.name.as_str()) {
                 // Force the registration objects into consumers even when the API is all inline.
                 let _ = writeln!(
@@ -1399,8 +1385,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
                     "add_library({interface} INTERFACE)\ntarget_link_libraries({interface} INTERFACE\n  \"$<BUILD_INTERFACE:$<LINK_LIBRARY:WHOLE_ARCHIVE,{target}>>\"\n  \"$<INSTALL_INTERFACE:$<LINK_LIBRARY:WHOLE_ARCHIVE,${{PROJECT_NAME}}::{interface}>>\")"
                 );
             }
-        } else if names.foreign_metatypes.contains(lib.name.as_str())
-            && lib.build.codegen.qt.has_moc_headers()
+        } else if names.foreign_metatypes.contains(lib.name.as_str()) && inputs.qt.has_moc_headers()
         {
             let _ = writeln!(w, "qt6_extract_metatypes({target})");
         }
@@ -1418,32 +1403,31 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
     let name = &target.name;
     let dir = &target.dir;
     let generator = generator_commands(w, project, &target.entry, name, &names.generator_prefix);
-    let mut sources = component_sources(w, project, dir, name, &target.build, &names.bison_prefix);
+    let build = &target.build;
+    let mut sources = component_sources(w, project, dir, name, build, &names.bison_prefix);
 
-    let libraries = || {
-        target
-            .build
-            .libs
-            .iter()
-            .map(|lib| &project.libs[lib].build.codegen)
-    };
-    let components = || std::iter::once(&target.build.codegen).chain(libraries());
+    let components = project.linked_inputs(build).map(|build| &build.codegen);
     // Named QML modules own their resources. For other libraries, registration
     // objects would be dropped from static archives, so link them into the program.
-    let resources = libraries().filter(|lib| lib.qt.qml_module().is_none());
+    let libraries = components
+        .clone()
+        .skip(1)
+        .filter(|inputs| inputs.qt.qml_module().is_none());
+    let own = std::iter::once(&build.codegen);
     qt_resource_sources(
         w,
         project,
-        std::iter::once(&target.build.codegen).chain(resources.clone().filter(|_| !names.shared)),
+        own.clone()
+            .chain(libraries.clone().filter(|_| !names.shared)),
         name,
         &mut sources.files,
     );
-    for inputs in std::iter::once(&target.build.codegen).chain(resources) {
+    for inputs in own.chain(libraries) {
         sources
             .files
             .extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
     }
-    let manifests = components().flat_map(|inputs| &inputs.gresource);
+    let manifests = components.clone().flat_map(|inputs| &inputs.gresource);
     for (i, manifest) in manifests.enumerate() {
         let name = glib::symbol(&target.name, i);
         let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
@@ -1461,7 +1445,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         sources.files.push(format!("\"{output}\""));
     }
     let _ = writeln!(w, "add_executable({name} {})", sources.files.join(" "));
-    source_compile_options(w, project, dir, &target.build.sources);
+    source_compile_options(w, project, dir, &build.sources);
     sources.attach(w, name, "PRIVATE");
     if project.target_has_cuda_sources(target) {
         let _ = writeln!(
@@ -1469,8 +1453,8 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
             "set_target_properties({name} PROPERTIES LINKER_LANGUAGE CXX CUDA_RUNTIME_LIBRARY Shared CUDA_RESOLVE_DEVICE_SYMBOLS ON)"
         );
     }
-    named_qml_module(w, project, name, dir, &target.build.codegen.qt);
-    let qml = components()
+    named_qml_module(w, project, name, dir, &build.codegen.qt);
+    let qml = components
         .filter_map(|inputs| inputs.qt.qml.as_ref())
         .filter(|qml| qml.module.is_none());
     for (index, resources) in qml.enumerate() {
@@ -1499,14 +1483,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         w,
         "target_sources({name} PRIVATE \"$<$<CONFIG:Debug>:${{EASYPP_SANITIZER_DEFAULTS}}>\")"
     );
-    link_dependencies(
-        w,
-        name,
-        "PRIVATE",
-        names,
-        &target.build.libs,
-        &target.build.system,
-    );
+    link_dependencies(w, name, "PRIVATE", names, &build.libs, &build.system);
     if target.kind == Kind::Test {
         let _ = writeln!(
             w,
@@ -1514,7 +1491,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         );
         let _ = writeln!(w, "set_tests_properties({name} PROPERTIES TIMEOUT 60)");
         let mut environment = Vec::new();
-        if target.build.system.iter().any(qt::is_qt) {
+        if build.system.iter().any(qt::is_qt) {
             environment.extend(
                 crate::testrun::QT_TEST_ENVIRONMENT
                     .map(|(name, value)| format!("{name}=set:{value}")),
