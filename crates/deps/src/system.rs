@@ -784,6 +784,7 @@ impl System {
         let mut flags = Vec::new();
         if let [base_library] = base.declared_libraries.as_slice() {
             let base_flag = format!("-l{base_library}");
+            let mut pkg_flags = self.pkg_flags.borrow_mut();
             for package in &self.snapshot.packages {
                 if package.name.len() <= name.len()
                     || !package.name.starts_with(name)
@@ -799,22 +800,18 @@ impl System {
                     continue;
                 }
                 let flag = format!("-l{library}");
-                let cached = self.pkg_flags.borrow().get(&package.name).cloned();
-                let Some(expanded) = cached.or_else(|| {
-                    let expanded = query_pkg_flags(&package.name, pkg_config_command).ok()?;
-                    self.pkg_flags
-                        .borrow_mut()
-                        .insert(package.name.clone(), expanded.clone());
-                    Some(expanded)
-                }) else {
-                    continue;
-                };
+                if !pkg_flags.contains_key(&package.name) {
+                    let Ok(expanded) = query_pkg_flags(&package.name, pkg_config_command) else {
+                        continue;
+                    };
+                    pkg_flags.insert(package.name.clone(), expanded);
+                }
+                let expanded = &pkg_flags[&package.name].1;
                 // Require a link to the base package and reject components
                 // with extra link flags or search paths of their own.
-                if expanded.1.contains(&base_flag)
-                    && expanded.1.contains(&flag)
+                if expanded.contains(&base_flag)
+                    && expanded.contains(&flag)
                     && expanded
-                        .1
                         .iter()
                         .all(|arg| arg == &flag || libs.contains(arg))
                     && library_dirs(libs)
@@ -835,9 +832,10 @@ impl System {
         if let Some(flags) = self.pkg_flags.borrow().get(name) {
             return flags.clone();
         }
-        let from_tool = if let Some(module) = crate::qt::private_module(name) {
+        let package = &self.snapshot.packages[self.by_exact_name[name]];
+        let fallback = || (package.cflags.clone(), package.libs.clone());
+        let flags = if let Some(module) = crate::qt::private_module(name) {
             let (mut cflags, libs) = self.flags_for(&format!("Qt6{module}"));
-            let package = &self.snapshot.packages[self.by_exact_name[name]];
             let version = package.include_dirs[0].file_name().unwrap();
             let private_includes: Vec<_> = cflags
                 .iter()
@@ -851,27 +849,16 @@ impl System {
                 .map(|dir| format!("-I{}", dir.display()))
                 .collect();
             cflags.extend(private_includes);
-            Some(Ok((cflags, libs)))
+            (cflags, libs)
+        } else if self.snapshot.pkg_config && !crate::kde::is_native(name) {
+            query_pkg_flags(name, pkg_config_command).unwrap_or_else(|e| {
+                ui::warn(&format!(
+                    "pkg-config failed for '{name}', using its .pc file as is: {e}"
+                ));
+                fallback()
+            })
         } else {
-            (self.snapshot.pkg_config && !crate::kde::is_native(name))
-                .then(|| query_pkg_flags(name, pkg_config_command))
-        };
-        let flags = match from_tool {
-            Some(Ok(flags)) => flags,
-            other => {
-                if let Some(Err(e)) = other {
-                    ui::warn(&format!(
-                        "pkg-config failed for '{name}', using its .pc file as is: {e}"
-                    ));
-                }
-                let p = self
-                    .snapshot
-                    .packages
-                    .iter()
-                    .find(|p| p.name == name)
-                    .unwrap();
-                (p.cflags.clone(), p.libs.clone())
-            }
+            fallback()
         };
         self.pkg_flags
             .borrow_mut()
