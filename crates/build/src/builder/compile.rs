@@ -112,25 +112,15 @@ fn source_job(
     freshness: Option<&mut super::Freshness>,
 ) -> Option<Job> {
     let obj = object_path(opts, src);
-    let cmd = compile_command(project, opts, src, &obj, cflags);
+    let (cmd, imports) = compile_command(project, opts, src, &obj, cflags);
     let depfile = depfile_path(&obj);
     let bmi = project.modules.provides(src).then(|| bmi_path(opts, src));
     let fresh = bmi.as_ref().is_none_or(|path| path.is_file())
         && depfile_inputs(&depfile).is_some_and(|mut inputs| {
-            if let Some(plan) = project.modules.plan(src) {
+            if project.modules.plan(src).is_some() {
                 inputs.extend(compiler.map(Path::to_path_buf));
-                inputs.extend(
-                    plan.imports
-                        .iter()
-                        .map(|name| bmi_path(opts, project.modules.provider(name))),
-                );
             }
-            inputs.extend(
-                project
-                    .modules
-                    .headers(src)
-                    .map(|header| header_unit(project, opts, src, cflags, header).0),
-            );
+            inputs.extend(imports);
             if let Some(freshness) = freshness {
                 freshness.up_to_date(&obj, &cmd, &inputs)
             } else {
@@ -409,13 +399,16 @@ fn source_class_flags(
     cmd
 }
 
+/// Return the compiler arguments and the module files they reference, so
+/// incremental builds track exactly the imports the compiler reads.
 pub(super) fn compile_command(
     project: &Project,
     opts: &Options,
     src: &Path,
     obj: &Path,
     cflags: &[String],
-) -> Vec<String> {
+) -> (Vec<String>, Vec<PathBuf>) {
+    let mut imports = Vec::new();
     let mut cmd = compile_flags(project, opts, src, cflags);
     if project.modules.headers(src).next().is_some() {
         cmd.push("-Wno-experimental-header-units".into());
@@ -423,6 +416,7 @@ pub(super) fn compile_command(
     for header in project.modules.headers(src) {
         let (path, _) = header_unit(project, opts, src, cflags, header);
         cmd.push(format!("-fmodule-file={}", path.display()));
+        imports.push(path);
     }
     if project.modules.provides(src) {
         cmd.extend([
@@ -433,10 +427,9 @@ pub(super) fn compile_command(
     }
     if let Some(plan) = project.modules.plan(src) {
         for name in &plan.imports {
-            cmd.push(format!(
-                "-fmodule-file={name}={}",
-                bmi_path(opts, project.modules.provider(name)).display()
-            ));
+            let path = bmi_path(opts, project.modules.provider(name));
+            cmd.push(format!("-fmodule-file={name}={}", path.display()));
+            imports.push(path);
         }
     }
     cmd.extend([
@@ -448,7 +441,7 @@ pub(super) fn compile_command(
         path_str(&depfile_path(obj)),
     ]);
     cmd.extend(["-c".into(), path_str(src), "-o".into(), path_str(obj)]);
-    cmd
+    (cmd, imports)
 }
 
 fn depfile_inputs(path: &Path) -> Option<Vec<PathBuf>> {

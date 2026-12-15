@@ -247,17 +247,13 @@ impl<'a> BuildPlan<'a> {
             .flat_map(|component| {
                 component.originals.iter().map(|src| {
                     let obj = object_path(self.opts, src);
+                    let (arguments, _) =
+                        compile_command(self.project, self.opts, src, &obj, &component.cflags);
                     CompileEntry {
                         directory,
                         file: path_str(src),
                         output: path_str(&obj),
-                        arguments: compile_command(
-                            self.project,
-                            self.opts,
-                            src,
-                            &obj,
-                            &component.cflags,
-                        ),
+                        arguments,
                     }
                 })
             })
