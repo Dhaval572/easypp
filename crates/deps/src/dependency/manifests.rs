@@ -31,20 +31,16 @@ pub(super) fn install_vcpkg(
     let install_root = vcpkg_install_root(root);
     generated::ensure_directory(&install_root)
         .map_err(|e| format!("cannot prepare {}: {e}", install_root.display()))?;
-    let inputs = [VCPKG, "vcpkg-configuration.json"];
-    let before = read_inputs(root, &inputs)?;
-    let state = stamp(root, "vcpkg");
-    invalidate(&state)?;
-    run(
+    install(
+        root,
+        "vcpkg",
+        &[VCPKG, "vcpkg-configuration.json"],
         Command::new(program)
-            .current_dir(root)
             .arg("install")
             .arg(format!("--triplet={selection}"))
             .arg(path_option("--x-install-root=", &install_root)),
-        "vcpkg",
-    )?;
-    let installed = vcpkg_snapshot(root, &selection)?;
-    record_install(root, &inputs, before, &state, installed)
+        || vcpkg_snapshot(root, &selection),
+    )
 }
 
 pub(super) fn spack_dirs(root: &Path) -> Vec<PathBuf> {
@@ -70,22 +66,20 @@ pub(super) fn install_spack(
     check_install("Spack", SPACK, root, packages, flags)?;
     let program =
         process::executable_in_path("spack").ok_or("Spack is required. Put spack on PATH.")?;
-    let inputs = [SPACK];
-    let before = read_inputs(root, &inputs)?;
-    let state = stamp(root, "spack");
-    invalidate(&state)?;
-    run(
+    install(
+        root,
+        "Spack",
+        &[SPACK],
         Command::new(&program)
-            .current_dir(root)
             .args(["-e", ".", "install", "-j"])
             .arg(opts.jobs.to_string()),
-        "Spack",
-    )?;
-    if !spack_view(root).is_dir() && !spack_is_empty(&program, root)? {
-        return Err("Spack did not produce .spack-env/view. Enable the default view in spack.yaml (view: true).".into());
-    }
-    let installed = spack_snapshot(root)?;
-    record_install(root, &inputs, before, &state, installed)
+        || {
+            if !spack_view(root).is_dir() && !spack_is_empty(&program, root)? {
+                return Err("Spack did not produce .spack-env/view. Enable the default view in spack.yaml (view: true).".into());
+            }
+            spack_snapshot(root)
+        },
+    )
 }
 
 fn vcpkg_install_root(root: &Path) -> PathBuf {
@@ -217,16 +211,6 @@ fn check_install(
     Ok(())
 }
 
-fn run(command: &mut Command, name: &str) -> Result<(), String> {
-    let status = command
-        .status()
-        .map_err(|e| format!("cannot run {name}: {e}"))?;
-    if !status.success() {
-        return Err(format!("{name} install failed ({status})"));
-    }
-    Ok(())
-}
-
 fn stamp(root: &Path, key: &str) -> PathBuf {
     root.join(BUILD_DIR)
         .join("deps")
@@ -273,19 +257,30 @@ fn invalidate(path: &Path) -> Result<(), String> {
     }
 }
 
-fn record_install(
+fn install(
     root: &Path,
+    name: &str,
     inputs: &[&str],
-    before: Vec<Option<Vec<u8>>>,
-    path: &Path,
-    snapshot: String,
+    command: &mut Command,
+    snapshot: impl FnOnce() -> Result<String, String>,
 ) -> Result<(), String> {
+    let before = read_inputs(root, inputs)?;
+    let path = stamp(root, &name.to_ascii_lowercase());
+    invalidate(&path)?;
+    let status = command
+        .current_dir(root)
+        .status()
+        .map_err(|e| format!("cannot run {name}: {e}"))?;
+    if !status.success() {
+        return Err(format!("{name} install failed ({status})"));
+    }
+    let snapshot = snapshot()?;
     if read_inputs(root, inputs)? != before {
         return Err(
             "Dependency inputs changed during installation. Run easypp deps install again.".into(),
         );
     }
-    generated::write_if_changed(path, &snapshot)
+    generated::write_if_changed(&path, &snapshot)
         .map_err(|e| format!("cannot record {}: {e}", path.display()))?;
     Ok(())
 }
