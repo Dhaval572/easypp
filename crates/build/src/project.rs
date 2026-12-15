@@ -31,7 +31,7 @@ use easypp_core::{
 };
 use easypp_deps::{
     codegen, dependency, gettext, grammar, qt,
-    system::{SysDep, System},
+    system::{Flags, SysDep, System},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -50,6 +50,8 @@ pub struct Library {
     pub deps: BTreeSet<String>,
     /// System libraries this library includes headers from.
     pub system: BTreeSet<SysDep>,
+    /// Flags for direct CMake-only dependencies that have no pkg-config entry.
+    pub native_flags: Flags,
     pub(crate) header_libraries: BTreeMap<String, Option<SysDep>>,
     /// Compiler flags for this library, including flags for transitive system
     /// dependencies and private definitions for its own sources.
@@ -76,6 +78,7 @@ impl Library {
                 .collect(),
             deps: BTreeSet::new(),
             system: BTreeSet::new(),
+            native_flags: Flags::default(),
             header_libraries: BTreeMap::new(),
             cflags: Vec::new(),
             link_flags: Vec::new(),
@@ -569,6 +572,7 @@ fn discover(
             lib.system.insert(SysDep::CudaRuntime);
         }
         lib.system.extend(codegen.packages(&system)?);
+        lib.native_flags = system.native_flags(&lib.system);
         lib.codegen = codegen;
     }
     let lib_order = topo_order(&libs)?;

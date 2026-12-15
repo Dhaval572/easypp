@@ -1,11 +1,7 @@
 //! Development metadata shared by the native installer and the CMake export.
 
 use easypp_build::project::{Library, Project};
-use easypp_core::cross;
-use easypp_deps::{
-    kde,
-    system::{SysDep, System},
-};
+use easypp_deps::{kde, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
@@ -290,26 +286,9 @@ pub(crate) fn link_dir(dep: &SysDep) -> Option<&Path> {
     }
 }
 
-pub(crate) fn native_system(
-    project: &Project,
-    packages: &BTreeSet<&str>,
-    cross: Option<&cross::Target>,
-) -> Option<System> {
-    packages
-        .iter()
-        .any(|&name| {
-            project.libs[name]
-                .system
-                .iter()
-                .any(|dep| matches!(dep, SysDep::Pkg(name) if kde::is_native(name)))
-        })
-        .then(|| System::detect(cross))
-}
-
 pub(crate) fn pkg_config(
     project: &Project,
     lib: &Library,
-    system: Option<&System>,
     dirs: &str,
     library: Option<&str>,
     sanitizer: &str,
@@ -327,12 +306,9 @@ pub(crate) fn pkg_config(
             libs.push(sanitizer.to_string());
         }
     }
-    let mut native = BTreeSet::new();
     for dep in &lib.system {
         match dep {
-            SysDep::Pkg(name) if kde::is_native(name) => {
-                native.insert(dep.clone());
-            }
+            SysDep::Pkg(name) if kde::is_native(name) => continue,
             SysDep::Pkg(name) => {
                 requires.insert(
                     qt_component(name)
@@ -358,21 +334,9 @@ pub(crate) fn pkg_config(
             }
         }
     }
-    if !native.is_empty() {
-        let system = system.expect("system metadata for native CMake dependencies");
-        cflags.extend(
-            system
-                .compile_flags(&native)
-                .iter()
-                .map(|flag| pc_quote(flag)),
-        );
-        libs.extend(
-            system
-                .link_flags(&native.into_iter().collect::<Vec<_>>())
-                .iter()
-                .map(|flag| pc_quote(flag)),
-        );
-    }
+    let (compile, link) = &lib.native_flags;
+    cflags.extend(compile.iter().map(|flag| pc_quote(flag)));
+    libs.extend(link.iter().map(|flag| pc_quote(flag)));
     let _ = writeln!(
         out,
         "Requires: {}",

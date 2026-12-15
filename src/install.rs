@@ -292,7 +292,6 @@ fn library_metadata(
         config,
         "get_filename_component(_easypp_prefix \"${{CMAKE_CURRENT_LIST_DIR}}/../../..\" ABSOLUTE)"
     );
-    let system = package::native_system(project, packages, opts.cross.as_ref());
     for name in project
         .lib_order
         .iter()
@@ -318,7 +317,6 @@ fn library_metadata(
         let pc = package::pkg_config(
             project,
             lib,
-            system.as_ref(),
             "prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\nincludedir=${prefix}/include",
             artifact.is_some().then_some(link.as_str()),
             sanitizer,

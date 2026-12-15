@@ -614,7 +614,6 @@ endif()
         let _ = writeln!(w, "include({INSTALL})\n");
         files.push(helper(INSTALL, include_str!("export/install.cmake")));
     }
-    let install_system = package::native_system(project, &packages, None);
     let mut src = GENERATED.to_string();
     let mut has_compiled_targets = !targets.is_empty();
     let mut installed_compiled = Vec::new();
@@ -636,7 +635,6 @@ endif()
             let pc = package::pkg_config(
                 project,
                 lib,
-                install_system.as_ref(),
                 "prefix=${pcfiledir}/@EASYPP_PC_PREFIX@\nlibdir=${pcfiledir}/..\nincludedir=${pcfiledir}/@EASYPP_PC_INCLUDE@",
                 compiled.then_some(link.as_str()),
                 if compiled { &pkg_config_sanitizers } else { "" },

@@ -665,6 +665,23 @@ impl System {
         out
     }
 
+    /// Reuse the discovered packages when writing metadata for CMake-only providers.
+    pub fn native_flags(&self, deps: &BTreeSet<SysDep>) -> Flags {
+        let native: BTreeSet<_> = deps
+            .iter()
+            .filter(|dep| matches!(dep, SysDep::Pkg(name) if crate::kde::is_native(name)))
+            .cloned()
+            .collect();
+        if native.is_empty() {
+            return Flags::default();
+        }
+        let compile = self.compile_flags(&native);
+        (
+            compile,
+            self.link_flags(&native.into_iter().collect::<Vec<_>>()),
+        )
+    }
+
     fn pinned_header(&self, include: &str, name: &str) -> Option<PathBuf> {
         self.flags_for(name)
             .0
