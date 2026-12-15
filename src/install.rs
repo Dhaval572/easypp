@@ -96,7 +96,6 @@ pub fn run(
     opts: &Options,
     destination: &Destination,
     overwrite: bool,
-    version: Option<&str>,
 ) -> Result<(), String> {
     let programs: Vec<_> = project.bins.iter().collect();
     crate::build_project(project, opts, &programs, builder::Libraries::All)?;
@@ -117,7 +116,7 @@ pub fn run(
     }
     let packages = package::libraries(project);
     library_headers(project, opts, &packages, &mut files)?;
-    let metadata = library_metadata(project, opts, &packages, &mut files, version)?;
+    let metadata = library_metadata(project, opts, &packages, &mut files)?;
     let data = Path::new("data");
     let mut add_data = |source: PathBuf, destination: PathBuf| {
         if let Some(other) = files.insert(destination.clone(), source.clone()) {
@@ -278,7 +277,6 @@ fn library_metadata(
     opts: &Options,
     packages: &BTreeSet<&str>,
     files: &mut BTreeMap<PathBuf, PathBuf>,
-    version: Option<&str>,
 ) -> Result<BTreeMap<PathBuf, String>, String> {
     let mut metadata = BTreeMap::new();
     let Some(first) = packages.first() else {
@@ -322,7 +320,6 @@ fn library_metadata(
             lib,
             system.as_ref(),
             "prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\nincludedir=${prefix}/include",
-            version,
             artifact.is_some().then_some(link.as_str()),
             sanitizer,
         );
@@ -340,7 +337,7 @@ fn library_metadata(
     let _ = writeln!(config, "unset(_easypp_prefix)");
     let cmake_dir = Path::new("lib/cmake").join(&namespace);
     metadata.insert(cmake_dir.join(format!("{namespace}Config.cmake")), config);
-    if let Some(version) = version {
+    if let Some(version) = &project.version {
         metadata.insert(
             cmake_dir.join(format!("{namespace}ConfigVersion.cmake")),
             package::cmake_version_file(version),
@@ -420,17 +417,12 @@ fn installed_target(
             );
         }
     }
+    let includes = package::include_dirs(lib, "${_easypp_prefix}/include");
     if has_headers {
-        let subdir = package::include_subdir(lib);
-        let _ = writeln!(
-            out,
-            "target_include_directories({target} INTERFACE \"${{_easypp_prefix}}/include/{subdir}\")"
-        );
-        if !lib.third_party && !lib.codegen.protobuf.is_empty() {
+        for dir in &includes {
             let _ = writeln!(
                 out,
-                "target_include_directories({target} INTERFACE \"${{_easypp_prefix}}/include/{}\")",
-                lib.name
+                "target_include_directories({target} INTERFACE \"{dir}\")"
             );
         }
     }
@@ -469,12 +461,12 @@ fn installed_target(
     }
     if !modules.is_empty() {
         let module_dir = export::quoted_body(&include.to_string_lossy());
-        let include_dir = package::include_subdir(lib);
+        let include_dir = &includes[0];
         let _ = writeln!(
             out,
             "set_target_properties({target} PROPERTIES\n  \
              IMPORTED_CXX_MODULES_COMPILE_FEATURES cxx_std_23\n  \
-             IMPORTED_CXX_MODULES_INCLUDE_DIRECTORIES \"${{_easypp_prefix}}/include/{include_dir}\"\n  \
+             IMPORTED_CXX_MODULES_INCLUDE_DIRECTORIES \"{include_dir}\"\n  \
              IMPORTED_CXX_MODULES_LINK_LIBRARIES \"{}\"\n)\n\
              target_compile_features({target} INTERFACE cxx_std_23)\n\
              target_sources({target} INTERFACE FILE_SET CXX_MODULES\n  \

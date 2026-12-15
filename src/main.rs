@@ -497,18 +497,12 @@ fn run_action(
         Actions::Run(args) => run_bin(&project, &mut opts, &args, &invoked_from),
         #[cfg(target_os = "linux")]
         Actions::Install { overwrite, .. } => {
-            install::run(
-                &project,
-                &opts,
-                destination.as_ref().unwrap(),
-                overwrite,
-                project.version.as_deref(),
-            )?;
+            install::run(&project, &opts, destination.as_ref().unwrap(), overwrite)?;
             Ok(ExitCode::SUCCESS)
         }
         Actions::Debug(args) => debug_bin(&project, &mut opts, &args, &invoked_from),
         Actions::ExportCmake { force } => {
-            let count = export::write(&project, force, opts.shared, project.version.as_deref())?;
+            let count = export::write(&project, force, opts.shared)?;
             ui::status(
                 "Wrote",
                 &format!(

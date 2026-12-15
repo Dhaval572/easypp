@@ -52,19 +52,22 @@ pub(crate) fn libraries(project: &Project) -> BTreeSet<&str> {
         .collect()
 }
 
-pub(crate) fn include_subdir(lib: &Library) -> String {
+pub(crate) fn header_dir(lib: &Library) -> PathBuf {
     if lib.third_party {
-        format!("easypp/thirdparty/{}", lib.name)
+        Path::new("easypp/thirdparty").join(&lib.name)
     } else {
-        String::new()
+        PathBuf::from(&lib.name)
     }
 }
 
-pub(crate) fn header_dir(lib: &Library) -> PathBuf {
+/// Search roots used by pkg-config and both kinds of CMake consumers.
+pub(crate) fn include_dirs(lib: &Library, base: &str) -> Vec<String> {
     if lib.third_party {
-        include_subdir(lib).into()
+        vec![format!("{base}/easypp/thirdparty/{}", lib.name)]
+    } else if lib.codegen.protobuf.is_empty() {
+        vec![base.into()]
     } else {
-        PathBuf::from(&lib.name)
+        vec![base.into(), format!("{base}/{}", lib.name)]
     }
 }
 
@@ -308,26 +311,16 @@ pub(crate) fn pkg_config(
     lib: &Library,
     system: Option<&System>,
     dirs: &str,
-    version: Option<&str>,
     library: Option<&str>,
     sanitizer: &str,
 ) -> String {
     let name = &lib.name;
-    let version = version.unwrap_or("0");
+    let version = project.version.as_deref().unwrap_or("0");
     let mut out =
         format!("{dirs}\nName: {name}\nDescription: {name} library\nVersion: {version}\n");
     let mut requires = lib.deps.clone();
     let mut libs = Vec::new();
-    let subdir = include_subdir(lib);
-    let include = if subdir.is_empty() {
-        "${includedir}".into()
-    } else {
-        format!("${{includedir}}/{subdir}")
-    };
-    let mut cflags = vec![format!("-I{include}")];
-    if subdir.is_empty() && !lib.codegen.protobuf.is_empty() {
-        cflags.push(format!("-I${{includedir}}/{name}"));
-    }
+    let mut cflags = include_dirs(lib, "-I${includedir}");
     if let Some(library) = library {
         libs.extend(["-L${libdir}".to_string(), library.to_owned()]);
         if !sanitizer.is_empty() {
