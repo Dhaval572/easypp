@@ -14,6 +14,9 @@ pub(super) const NAME: &str = ".easypp-installed.json";
 #[derive(Deserialize, Serialize, Default)]
 pub(super) struct Manifest {
     pub(super) files: Vec<Installed>,
+    /// Identity of the file we read, checked again before replacing it.
+    #[serde(skip)]
+    pub(super) original: Option<Identity>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -31,9 +34,9 @@ pub(in crate::install) struct Signature {
 }
 
 impl Manifest {
-    pub(super) fn read(root: &File, owner: u32) -> io::Result<Option<(Self, Option<Identity>)>> {
+    pub(super) fn read(root: &File, owner: u32) -> io::Result<Option<Self>> {
         let Some(stat) = file_stat(root, OsStr::new(NAME))? else {
-            return Ok(Some((Self::default(), None)));
+            return Ok(Some(Self::default()));
         };
         let validate = |stat: &Stat| {
             if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
@@ -59,10 +62,9 @@ impl Manifest {
                 "installation manifest changed while opening it",
             ));
         }
-        Ok(Some((
-            serde_json::from_reader(BufReader::new(file))?,
-            Some(identity),
-        )))
+        let mut manifest: Self = serde_json::from_reader(BufReader::new(file))?;
+        manifest.original = Some(identity);
+        Ok(Some(manifest))
     }
 }
 

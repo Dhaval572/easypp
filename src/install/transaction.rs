@@ -117,7 +117,6 @@ pub(super) fn install_into<'a>(
         planned.sort_by_key(|(record, payload)| match payload {
             Payload::Remove(_) => 3,
             Payload::Launcher => 2,
-            Payload::Manifest => 4,
             _ => usize::from(record.path.starts_with(b"bin/")),
         });
         transact(&root, &path, planned, registry, owner, cancelled)
@@ -139,7 +138,7 @@ fn prepare_manifest<'a>(
     overwrite: bool,
 ) -> io::Result<(&'a [u8], Manifest)> {
     let project = project.as_os_str().as_bytes();
-    let (mut registry, original) = Manifest::read(root, owner)?.ok_or_else(|| {
+    let mut registry = Manifest::read(root, owner)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
             "the installation manifest belongs to another user",
@@ -155,7 +154,6 @@ fn prepare_manifest<'a>(
     if overwrite {
         plan_removals(root, &mut registry, project, planned, owner)?;
     }
-    planned.push(manifest_update(original));
     Ok((project, registry))
 }
 
@@ -178,7 +176,7 @@ pub(super) fn uninstall_from(
     };
     recover(&root)?;
     check_cancelled(cancelled)?;
-    let Some((mut registry, original)) = Manifest::read(&root, owner)? else {
+    let Some(mut registry) = Manifest::read(&root, owner)? else {
         return Ok(None);
     };
     let project = project.as_os_str().as_bytes();
@@ -186,7 +184,6 @@ pub(super) fn uninstall_from(
     let Some(count) = plan_removals(&root, &mut registry, project, &mut planned, owner)? else {
         return Ok(None);
     };
-    planned.push(manifest_update(original));
     transact(
         &root,
         prefix,
@@ -248,24 +245,22 @@ fn plan_removals(
     Ok(removals)
 }
 
-fn manifest_update(original: Option<Identity>) -> (Record, Payload<'static>) {
-    (
-        Record {
-            path: manifest::NAME.as_bytes().to_vec(),
-            original,
-        },
-        Payload::Manifest,
-    )
-}
-
 fn transact(
     root: &File,
     prefix: &Path,
-    planned: Vec<(Record, Payload<'_>)>,
+    mut planned: Vec<(Record, Payload<'_>)>,
     registry: Option<(&[u8], Manifest)>,
     owner: u32,
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<()> {
+    // Publish the manifest last, after all file signatures and removals are final.
+    if let Some((_, manifest)) = &registry {
+        let record = Record {
+            path: manifest::NAME.as_bytes().to_vec(),
+            original: manifest.original,
+        };
+        planned.push((record, Payload::Manifest));
+    }
     let records: Vec<_> = planned.iter().map(|(record, _)| record).collect();
     mkdirat(root, JOURNAL, Mode::from_raw_mode(0o700))?;
     let result = (|| {
