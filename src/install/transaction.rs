@@ -85,7 +85,7 @@ pub(super) fn recover_staged(root: &Path, prefix: &Path) -> io::Result<()> {
 pub(super) fn install_into<'a>(
     prefix: &Path,
     project: &Path,
-    files: impl Iterator<Item = (&'a Path, Payload<'a>)>,
+    files: impl IntoIterator<Item = (&'a Path, Payload<'a>)>,
     owner: u32,
     overwrite: bool,
     cancelled: &impl Fn() -> bool,
@@ -109,7 +109,7 @@ pub(super) fn install_into<'a>(
 pub(super) fn stage_into<'a>(
     staging: &Path,
     prefix: &Path,
-    files: impl Iterator<Item = (&'a Path, Payload<'a>)>,
+    files: impl IntoIterator<Item = (&'a Path, Payload<'a>)>,
     owner: u32,
     overwrite: bool,
     cancelled: &impl Fn() -> bool,
@@ -133,7 +133,7 @@ fn install_files<'a>(
     root: &File,
     prefix: &Path,
     project: Option<&Path>,
-    files: impl Iterator<Item = (&'a Path, Payload<'a>)>,
+    files: impl IntoIterator<Item = (&'a Path, Payload<'a>)>,
     owner: u32,
     overwrite: bool,
     cancelled: &impl Fn() -> bool,
@@ -389,7 +389,7 @@ pub(super) fn permission_blocked(error: &io::Error) -> bool {
 
 fn preflight<'a>(
     root: &File,
-    files: impl Iterator<Item = (&'a Path, Payload<'a>)>,
+    files: impl IntoIterator<Item = (&'a Path, Payload<'a>)>,
     owner: u32,
     overwrite: bool,
 ) -> io::Result<Vec<(Record, Payload<'a>)>> {

@@ -493,7 +493,7 @@ mod tests {
         install_into(
             &prefix,
             &dir,
-            files.into_iter(),
+            files,
             rustix::process::getuid().as_raw(),
             false,
             &|| false,
@@ -531,7 +531,7 @@ mod tests {
             install_into(
                 &prefix,
                 &dir,
-                files.into_iter(),
+                files,
                 rustix::process::getuid().as_raw(),
                 true,
                 &|| false
