@@ -199,19 +199,22 @@ impl Package {
     }
 }
 
+impl Snapshot {
+    fn into_system(self) -> System {
+        System::new(self, HashMap::new(), HashMap::new())
+    }
+}
+
 impl System {
     /// Asks the compiler and pkg-config from scratch.
     pub fn detect(cross: Option<&cross::Target>) -> System {
-        let snapshot = cross.map_or_else(Snapshot::detect, Snapshot::detect_cross);
-        System::new(snapshot, HashMap::new(), HashMap::new())
+        cross
+            .map_or_else(Snapshot::detect, Snapshot::detect_cross)
+            .into_system()
     }
 
     pub fn detect_cached_host() -> System {
-        Self::new(
-            Snapshot::detect_with_host_cache(),
-            HashMap::new(),
-            HashMap::new(),
-        )
+        Snapshot::detect_with_host_cache().into_system()
     }
 
     /// Builds the lookup state from a snapshot and previously resolved answers.
@@ -1063,12 +1066,6 @@ fn push_pair(out: &mut Vec<String>, flag: &str, value: &str) {
 mod tests {
     use super::*;
 
-    impl Snapshot {
-        pub(super) fn system(self) -> System {
-            System::new(self, HashMap::new(), HashMap::new())
-        }
-    }
-
     fn packages<'a>(dir: &Path, names: impl IntoIterator<Item = &'a str>) -> Snapshot {
         Snapshot {
             include_dirs: vec![dir.to_owned()],
@@ -1179,7 +1176,7 @@ mod tests {
             ],
             ..Default::default()
         }
-        .system();
+        .into_system();
         assert_eq!(
             system.resolve("foo/foo.h"),
             Some(SysDep::Pkg("foo-4.0".into()))
@@ -1192,7 +1189,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::write(root.join("foo-bar.h"), "").unwrap();
-        let system = packages(root, ["foobar", "foo-bar"]).system();
+        let system = packages(root, ["foobar", "foo-bar"]).into_system();
         assert_eq!(
             system.resolve("foo-bar.h"),
             Some(SysDep::Pkg("foo-bar".into()))
@@ -1221,7 +1218,7 @@ mod tests {
         let names = ["x11", "xcb"]
             .into_iter()
             .chain(cases.iter().map(|(_, package)| *package));
-        let system = packages(root, names).system();
+        let system = packages(root, names).into_system();
         for (header, package) in cases {
             assert_eq!(system.resolve(header), Some(SysDep::Pkg(package.into())));
         }
@@ -1235,7 +1232,8 @@ mod tests {
         let header = "plist/plist.h";
         fs::create_dir_all(root.join("plist")).unwrap();
         fs::write(root.join(header), "").unwrap();
-        let system = packages(root, ["libplist++-2.0", "libplist-1.10", "libplist-2.0"]).system();
+        let system =
+            packages(root, ["libplist++-2.0", "libplist-1.10", "libplist-2.0"]).into_system();
         assert_eq!(
             system.resolve(header),
             Some(SysDep::Pkg("libplist-2.0".into()))
@@ -1254,11 +1252,11 @@ mod tests {
         snapshot.default_lib_dirs.push(root.to_owned());
         snapshot.packages[0].libs.push("-lbz2".into());
         snapshot.packages[0].declared_libraries.push("bz2".into());
-        let system = snapshot.clone().system();
+        let system = snapshot.clone().into_system();
         assert_eq!(system.resolve("bzlib.h"), Some(SysDep::Pkg("bzip2".into())));
 
         snapshot.packages.clear();
-        let system = snapshot.system();
+        let system = snapshot.into_system();
         assert_eq!(
             system.resolve("bzlib.h"),
             Some(SysDep::Lib {
@@ -1277,7 +1275,7 @@ mod tests {
         ] {
             assert_eq!(dedup_link_flags(paired.map(String::from).into()), paired);
         }
-        let system = Snapshot::default().system();
+        let system = Snapshot::default().into_system();
         let local = SysDep::Lib {
             name: "foo".into(),
             dir: Some("/usr/local/lib".into()),

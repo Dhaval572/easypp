@@ -628,7 +628,7 @@ mod tests {
             packages: vec![public, private],
             ..Default::default()
         }
-        .system();
+        .into_system();
         let dependency = system.resolve(header).unwrap();
         assert_eq!(dependency.label(), "Qt6::GuiPrivate");
         let flags = system.compile_flags(&[dependency.clone()].into());
