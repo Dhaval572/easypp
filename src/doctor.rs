@@ -111,13 +111,10 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
                 }
                 Err(error) => {
                     let executable = name.to_ascii_lowercase();
-                    let found = process::in_path(&executable)
-                        || (manager == dependency::Kind::Vcpkg
-                            && std::env::var_os("VCPKG_ROOT").is_some_and(|dir| {
-                                Path::new(&dir)
-                                    .join(format!("vcpkg{}", std::env::consts::EXE_SUFFIX))
-                                    .is_file()
-                            }));
+                    let found = match manager {
+                        dependency::Kind::Vcpkg => dependency::vcpkg_program().is_some(),
+                        _ => process::in_path(&executable),
+                    };
                     if found {
                         ui::warn(&error);
                     } else {

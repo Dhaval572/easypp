@@ -1,110 +1,91 @@
-use super::DependencyManager;
 use easypp_core::{generated, layout::BUILD_DIR, options::Options, process};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(super) struct Vcpkg;
-pub(super) struct Spack;
+pub(super) const VCPKG: &str = "vcpkg.json";
+pub(super) const SPACK: &str = "spack.yaml";
 
-impl DependencyManager for Vcpkg {
-    fn manifest(&self) -> &'static str {
-        "vcpkg.json"
-    }
-
-    fn metadata_dirs(&self, root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
-        Ok(vcpkg_metadata_dirs(root, &triplet()?, opts.release))
-    }
-
-    fn ready(&self, root: &Path, _: &Options) -> Result<bool, String> {
-        let selection = triplet()?;
-        vcpkg_current(root, &selection)
-    }
-
-    fn install(
-        &self,
-        root: &Path,
-        _: &Options,
-        packages: &[String],
-        flags: &[String],
-    ) -> Result<(), String> {
-        check_install("vcpkg", self.manifest(), root, packages, flags)?;
-        let program = process::executable_in_path("vcpkg")
-            .or_else(|| {
-                std::env::var_os("VCPKG_ROOT")
-                    .map(PathBuf::from)
-                    .map(|dir| dir.join(format!("vcpkg{}", std::env::consts::EXE_SUFFIX)))
-                    .filter(|file| file.is_file())
-            })
-            .ok_or("vcpkg is required. Put it on PATH or set VCPKG_ROOT.")?;
-        let selection = triplet()?;
-        let install_root = vcpkg_install_root(root);
-        generated::ensure_directory(&install_root)
-            .map_err(|e| format!("cannot prepare {}: {e}", install_root.display()))?;
-        let inputs = [self.manifest(), "vcpkg-configuration.json"];
-        let before = read_inputs(root, &inputs)?;
-        let state = stamp(root, "vcpkg");
-        invalidate(&state)?;
-        run(
-            Command::new(program)
-                .current_dir(root)
-                .arg("install")
-                .arg(format!("--triplet={selection}"))
-                .arg(path_option("--x-install-root=", &install_root)),
-            "vcpkg",
-        )?;
-        let installed = vcpkg_snapshot(root, &selection)?;
-        record_install(root, &inputs, before, &state, installed)
-    }
+pub fn vcpkg_program() -> Option<PathBuf> {
+    process::executable_in_path("vcpkg").or_else(|| {
+        std::env::var_os("VCPKG_ROOT")
+            .map(PathBuf::from)
+            .map(|dir| dir.join(format!("vcpkg{}", std::env::consts::EXE_SUFFIX)))
+            .filter(|file| file.is_file())
+    })
 }
 
-impl DependencyManager for Spack {
-    fn manifest(&self) -> &'static str {
-        "spack.yaml"
-    }
+pub(super) fn vcpkg_dirs(root: &Path, release: bool) -> Result<Vec<PathBuf>, String> {
+    Ok(vcpkg_metadata_dirs(root, &triplet()?, release))
+}
 
-    fn metadata_dirs(&self, root: &Path, _: &Options) -> Result<Vec<PathBuf>, String> {
-        let view = spack_view(root);
-        Ok(["lib/pkgconfig", "lib64/pkgconfig", "share/pkgconfig"]
-            .map(|suffix| view.join(suffix))
-            .into())
-    }
+pub(super) fn install_vcpkg(
+    root: &Path,
+    packages: &[String],
+    flags: &[String],
+) -> Result<(), String> {
+    check_install("vcpkg", VCPKG, root, packages, flags)?;
+    let program = vcpkg_program().ok_or("vcpkg is required. Put it on PATH or set VCPKG_ROOT.")?;
+    let selection = triplet()?;
+    let install_root = vcpkg_install_root(root);
+    generated::ensure_directory(&install_root)
+        .map_err(|e| format!("cannot prepare {}: {e}", install_root.display()))?;
+    let inputs = [VCPKG, "vcpkg-configuration.json"];
+    let before = read_inputs(root, &inputs)?;
+    let state = stamp(root, "vcpkg");
+    invalidate(&state)?;
+    run(
+        Command::new(program)
+            .current_dir(root)
+            .arg("install")
+            .arg(format!("--triplet={selection}"))
+            .arg(path_option("--x-install-root=", &install_root)),
+        "vcpkg",
+    )?;
+    let installed = vcpkg_snapshot(root, &selection)?;
+    record_install(root, &inputs, before, &state, installed)
+}
 
-    fn ready(&self, root: &Path, opts: &Options) -> Result<bool, String> {
-        let Some(record) = read(&stamp(root, "spack"))? else {
-            return Ok(false);
-        };
-        Ok(record == spack_snapshot(root, &self.metadata_dirs(root, opts)?)?.as_bytes())
-    }
+pub(super) fn spack_dirs(root: &Path) -> Vec<PathBuf> {
+    let view = spack_view(root);
+    ["lib/pkgconfig", "lib64/pkgconfig", "share/pkgconfig"]
+        .map(|suffix| view.join(suffix))
+        .into()
+}
 
-    fn install(
-        &self,
-        root: &Path,
-        opts: &Options,
-        packages: &[String],
-        flags: &[String],
-    ) -> Result<(), String> {
-        check_install("Spack", self.manifest(), root, packages, flags)?;
-        let program =
-            process::executable_in_path("spack").ok_or("Spack is required. Put spack on PATH.")?;
-        let inputs = [self.manifest()];
-        let before = read_inputs(root, &inputs)?;
-        let state = stamp(root, "spack");
-        invalidate(&state)?;
-        run(
-            Command::new(&program)
-                .current_dir(root)
-                .args(["-e", ".", "install", "-j"])
-                .arg(opts.jobs.to_string()),
-            "Spack",
-        )?;
-        if !spack_view(root).is_dir() && !spack_is_empty(&program, root)? {
-            return Err("Spack did not produce .spack-env/view. Enable the default view in spack.yaml (view: true).".into());
-        }
-        let installed = spack_snapshot(root, &self.metadata_dirs(root, opts)?)?;
-        record_install(root, &inputs, before, &state, installed)
+pub(super) fn spack_current(root: &Path) -> Result<bool, String> {
+    let Some(record) = read(&stamp(root, "spack"))? else {
+        return Ok(false);
+    };
+    Ok(record == spack_snapshot(root)?.as_bytes())
+}
+
+pub(super) fn install_spack(
+    root: &Path,
+    opts: &Options,
+    packages: &[String],
+    flags: &[String],
+) -> Result<(), String> {
+    check_install("Spack", SPACK, root, packages, flags)?;
+    let program =
+        process::executable_in_path("spack").ok_or("Spack is required. Put spack on PATH.")?;
+    let inputs = [SPACK];
+    let before = read_inputs(root, &inputs)?;
+    let state = stamp(root, "spack");
+    invalidate(&state)?;
+    run(
+        Command::new(&program)
+            .current_dir(root)
+            .args(["-e", ".", "install", "-j"])
+            .arg(opts.jobs.to_string()),
+        "Spack",
+    )?;
+    if !spack_view(root).is_dir() && !spack_is_empty(&program, root)? {
+        return Err("Spack did not produce .spack-env/view. Enable the default view in spack.yaml (view: true).".into());
     }
+    let installed = spack_snapshot(root)?;
+    record_install(root, &inputs, before, &state, installed)
 }
 
 fn vcpkg_install_root(root: &Path) -> PathBuf {
@@ -134,7 +115,7 @@ fn vcpkg_snapshot(root: &Path, triplet: &str) -> Result<String, String> {
     snapshot(
         root,
         &[
-            "vcpkg.json",
+            VCPKG,
             "vcpkg-configuration.json",
             "build/vcpkg/vcpkg/status",
         ],
@@ -143,24 +124,25 @@ fn vcpkg_snapshot(root: &Path, triplet: &str) -> Result<String, String> {
     )
 }
 
-fn vcpkg_current(root: &Path, triplet: &str) -> Result<bool, String> {
+pub(super) fn vcpkg_current(root: &Path) -> Result<bool, String> {
+    let selection = triplet()?;
     let Some(record) = read(&stamp(root, "vcpkg"))? else {
         return Ok(false);
     };
-    Ok(record == vcpkg_snapshot(root, triplet)?.as_bytes())
+    Ok(record == vcpkg_snapshot(root, &selection)?.as_bytes())
 }
 
 fn spack_view(root: &Path) -> PathBuf {
     root.join(".spack-env/view")
 }
 
-fn spack_snapshot(root: &Path, dirs: &[PathBuf]) -> Result<String, String> {
+fn spack_snapshot(root: &Path) -> Result<String, String> {
     let view = if spack_view(root).is_dir() {
         "view"
     } else {
         "empty"
     };
-    snapshot(root, &["spack.yaml", "spack.lock"], dirs, view)
+    snapshot(root, &[SPACK, "spack.lock"], &spack_dirs(root), view)
 }
 
 fn spack_is_empty(program: &Path, root: &Path) -> Result<bool, String> {

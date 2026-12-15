@@ -39,7 +39,7 @@ fn package_metadata(directory: &Path) -> Vec<PathBuf> {
     files
 }
 
-const MANIFEST: &str = "conanfile.txt";
+pub(crate) const MANIFEST: &str = "conanfile.txt";
 const LOCKFILE: &str = "conan.lock";
 const INSTALL_CONTEXT: &str = ".easypp-install-context.json";
 
