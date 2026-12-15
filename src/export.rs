@@ -1128,52 +1128,59 @@ fn generator_dependencies(
     );
 }
 
-fn named_qml_module(
+fn qml_resources<'a>(
     w: &mut String,
     project: &Project,
     target: &str,
     dir: &Path,
-    files: &qt::QtFiles,
+    components: impl Iterator<Item = &'a codegen::Inputs>,
 ) {
-    let Some(qml) = &files.qml else {
-        return;
-    };
-    let Some(module) = &qml.module else {
-        return;
-    };
-    for header_dir in files.qml_header_dirs() {
+    let mut anonymous = 0;
+    for files in components.map(|inputs| &inputs.qt) {
+        let Some(qml) = &files.qml else { continue };
+        let (id, args) = if let Some(module) = &qml.module {
+            for header_dir in files.qml_header_dirs() {
+                let _ = writeln!(
+                    w,
+                    "target_include_directories({target} PRIVATE {})",
+                    source_path(project, dir, header_dir)
+                );
+            }
+            let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/easypp-qml/{target}");
+            let _ = writeln!(
+                w,
+                "qt6_add_qml_module({target} URI {} VERSION {}.{} RESOURCE_PREFIX /qt/qml NO_PLUGIN NO_GENERATE_QMLDIR NO_CACHEGEN TYPEINFO {} OUTPUT_DIRECTORY \"{output}\")",
+                module.uri,
+                module.version.0,
+                module.version.1,
+                qt::QML_TYPEINFO
+            );
+            let typeinfo = format!("{output}/{}", qt::QML_TYPEINFO);
+            let _ = writeln!(
+                w,
+                "set_source_files_properties(\"{typeinfo}\" PROPERTIES QT_RESOURCE_ALIAS {})",
+                qt::QML_TYPEINFO
+            );
+            (
+                qt::component_identifier(Path::new(target)),
+                format!("OUTPUT_TARGETS _easypp_qml_resources FILES\n    \"{typeinfo}\""),
+            )
+        } else {
+            let id = anonymous.to_string();
+            anonymous += 1;
+            (id, "FILES".into())
+        };
+        let prefix = quoted(&qml.prefix);
+        let base = source_path(project, dir, &qml.base);
         let _ = writeln!(
             w,
-            "target_include_directories({target} PRIVATE {})",
-            source_path(project, dir, header_dir)
+            "qt6_add_resources({target} easypp_qml_{id} PREFIX {prefix} BASE {base} {args}"
         );
+        for path in &qml.files {
+            let _ = writeln!(w, "    {}", source_path(project, dir, path));
+        }
+        let _ = writeln!(w, ")");
     }
-    let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/easypp-qml/{target}");
-    let _ = writeln!(
-        w,
-        "qt6_add_qml_module({target} URI {} VERSION {}.{} RESOURCE_PREFIX /qt/qml NO_PLUGIN NO_GENERATE_QMLDIR NO_CACHEGEN TYPEINFO {} OUTPUT_DIRECTORY \"{output}\")",
-        module.uri,
-        module.version.0,
-        module.version.1,
-        qt::QML_TYPEINFO
-    );
-    let typeinfo = format!("{output}/{}", qt::QML_TYPEINFO);
-    let _ = writeln!(
-        w,
-        "set_source_files_properties(\"{typeinfo}\" PROPERTIES QT_RESOURCE_ALIAS {})",
-        qt::QML_TYPEINFO
-    );
-    let id = qt::component_identifier(Path::new(target));
-    let _ = writeln!(
-        w,
-        "qt6_add_resources({target} easypp_qml_{id} PREFIX {} BASE {} OUTPUT_TARGETS _easypp_qml_resources FILES\n    \"{typeinfo}\"",
-        quoted(&qml.prefix),
-        source_path(project, dir, &qml.base)
-    );
-    for path in &qml.files {
-        let _ = writeln!(w, "    {}", source_path(project, dir, path));
-    }
-    let _ = writeln!(w, ")");
 }
 
 fn link_dependencies<'a>(
@@ -1257,7 +1264,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
         }
         include_dir.push_str(" \"$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>\"");
         if named_qml {
-            named_qml_module(w, project, target, dir, &inputs.qt);
+            qml_resources(w, project, target, dir, std::iter::once(inputs));
             if let Some(interface) = names.qml_interfaces.get(lib.name.as_str()) {
                 // Force the registration objects into consumers even when the API is all inline.
                 let _ = writeln!(
@@ -1302,7 +1309,8 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         name,
         &mut sources.files,
     );
-    for inputs in own.chain(libraries) {
+    let resources = own.chain(libraries);
+    for inputs in resources.clone() {
         sources
             .files
             .extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
@@ -1329,22 +1337,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
             "set_target_properties({name} PROPERTIES LINKER_LANGUAGE CXX CUDA_RUNTIME_LIBRARY Shared CUDA_RESOLVE_DEVICE_SYMBOLS ON)"
         );
     }
-    named_qml_module(w, project, name, dir, &build.codegen.qt);
-    let qml = components
-        .filter_map(|inputs| inputs.qt.qml.as_ref())
-        .filter(|qml| qml.module.is_none());
-    for (index, resources) in qml.enumerate() {
-        let _ = writeln!(
-            w,
-            "qt6_add_resources({name} easypp_qml_{index} PREFIX {} BASE {} FILES",
-            quoted(&resources.prefix),
-            source_path(project, dir, &resources.base)
-        );
-        for file in &resources.files {
-            let _ = writeln!(w, "    {}", source_path(project, dir, file));
-        }
-        let _ = writeln!(w, ")");
-    }
+    qml_resources(w, project, name, dir, resources);
     generator_dependencies(w, name, &target.entry, "PRIVATE", generator);
     link_dependencies(w, name, "PRIVATE", names, &build.libs, &build.system);
     if target.kind == Kind::Test {
