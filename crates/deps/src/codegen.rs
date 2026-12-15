@@ -218,7 +218,7 @@ impl Plan {
         self.steps.iter().filter(move |step| step.stage == stage)
     }
 
-    fn outputs(&self, role: Role) -> impl Iterator<Item = &Path> {
+    fn outputs(&self, role: Role) -> impl Iterator<Item = &Path> + Clone {
         self.steps
             .iter()
             .filter(move |step| step.role == role)
@@ -241,7 +241,7 @@ impl Plan {
     }
 
     /// Generated resource and registration sources, linked directly into programs.
-    pub fn resources(&self) -> impl Iterator<Item = &Path> {
+    pub fn resources(&self) -> impl Iterator<Item = &Path> + Clone {
         self.outputs(Role::Resource)
     }
 

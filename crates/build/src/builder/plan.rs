@@ -73,16 +73,22 @@ impl DatabaseStamp {
 pub(super) struct Component {
     /// Own sources plus generated ones, such as moc_*.cpp.
     pub(super) sources: Vec<PathBuf>,
-    /// Generated qrc_*.cpp: linked straight into programs, never archived.
-    pub(super) resources: Vec<PathBuf>,
     /// Compiler flags for the component, including generated include paths.
     pub(super) cflags: Vec<String>,
     pub(super) plan: codegen::Plan,
 }
 
 impl Component {
+    /// Resource objects are compiled with the component but never put in static archives.
+    pub(super) fn all_sources(&self) -> impl Iterator<Item = &Path> + Clone {
+        self.sources
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(self.plan.resources())
+    }
+
     pub(super) fn produces_library(&self, opts: &Options) -> bool {
-        !self.sources.is_empty() || (opts.shared && !self.resources.is_empty())
+        !self.sources.is_empty() || (opts.shared && self.plan.resources().next().is_some())
     }
 }
 
@@ -171,7 +177,6 @@ fn component(
             .cloned()
             .chain(plan.sources().map(Path::to_path_buf))
             .collect(),
-        resources: plan.resources().map(Path::to_path_buf).collect(),
         cflags,
         plan,
     }

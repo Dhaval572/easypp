@@ -197,28 +197,23 @@ fn build_targets(
     let start = Instant::now();
     let plan = BuildPlan::new(project, opts);
     let libs = &plan.libs;
-    let selected_libs = libraries.iter().map(|&name| &libs[name]);
     let programs: Vec<_> = targets.iter().map(|t| (*t, plan.program(t))).collect();
     // 1. Code generation.
-    let plans: Vec<&Component> = selected_libs
-        .clone()
+    let plans: Vec<&Component> = libraries
+        .iter()
+        .map(|&name| &libs[name])
         .chain(programs.iter().map(|(_, c)| *c))
         .collect();
     run_codegen(project, &plans, opts)?;
     plan.write_compile_commands()?;
 
     // 2. Compile (in parallel) everything that is out of date.
-    let units = selected_libs
-        .chain(programs.iter().map(|(_, c)| *c))
-        .flat_map(|c| {
-            c.sources
-                .iter()
-                .chain(&c.resources)
-                .map(move |s| (s, c.cflags.as_slice()))
-        });
+    let units = plans
+        .iter()
+        .flat_map(|c| c.all_sources().map(move |src| (src, c.cflags.as_slice())));
     let required_standard = project
         .modules
-        .required_standard_sources(units.clone().map(|(src, _)| src.as_path()));
+        .required_standard_sources(units.clone().map(|(src, _)| src));
     let sanitizer = sanitizer_defaults_source(opts);
     if opts.sanitizers() {
         generated::write_if_changed(&sanitizer, SANITIZER_DEFAULTS)
@@ -228,15 +223,12 @@ fn build_targets(
     compile_units(
         project,
         opts,
-        units
-            .map(|(src, flags)| (src.as_path(), flags))
-            .chain(sanitizer_unit)
-            .chain(
-                project
-                    .modules
-                    .standard_sources()
-                    .filter(|(path, _)| required_standard.contains(path)),
-            ),
+        units.chain(sanitizer_unit).chain(
+            project
+                .modules
+                .standard_sources()
+                .filter(|(path, _)| required_standard.contains(path)),
+        ),
     )?;
 
     // 3. Produce the project libraries.
@@ -254,16 +246,11 @@ fn build_targets(
     //    plus the Qt resources of those libraries.
     for (target, own) in &programs {
         let exe = guest_exe.map_or_else(|| exe_path(opts, target), Path::to_path_buf);
-        let used: Vec<&Component> = target.libs.iter().map(|n| &libs[n.as_str()]).collect();
+        let used = target.libs.iter().map(|n| &libs[n.as_str()]);
+        let archived = used.clone().filter(|_| !opts.shared);
         let mut objects: Vec<PathBuf> = own
-            .sources
-            .iter()
-            .chain(&own.resources)
-            .chain(
-                used.iter()
-                    .filter(|_| !opts.shared)
-                    .flat_map(|l| l.resources.iter()),
-            )
+            .all_sources()
+            .chain(archived.clone().flat_map(|lib| lib.plan.resources()))
             .map(|s| object_path(opts, s))
             .collect();
         if opts.sanitizers() {
@@ -283,19 +270,12 @@ fn build_targets(
         let standard_modules: BTreeSet<&Path> = project.modules.required_standard_sources(
             own.sources
                 .iter()
-                .chain(
-                    used.iter()
-                        .filter(|_| !opts.shared)
-                        .flat_map(|lib| lib.sources.iter()),
-                )
+                .chain(archived.flat_map(|lib| &lib.sources))
                 .map(PathBuf::as_path),
         );
         objects.extend(standard_modules.iter().map(|path| object_path(opts, path)));
 
-        let mut sources = own
-            .sources
-            .iter()
-            .chain(used.iter().flat_map(|l| l.sources.iter()));
+        let mut sources = own.sources.iter().chain(used.flat_map(|lib| &lib.sources));
         let any_cuda = target.system.contains(&SysDep::CudaRuntime);
         let any_cpp = any_cuda || sources.any(|s| Lang::of(s) == Some(Lang::Cpp));
         let link_lang = if any_cpp { Lang::Cpp } else { Lang::C };
@@ -427,10 +407,8 @@ fn link_shared_library(plan: &BuildPlan<'_>, name: &str) -> Result<(), String> {
     let opts = plan.opts;
     let lib = &project.libs[name];
     let component = &plan.libs[name];
-    let sources = component.sources.iter().chain(&component.resources);
-    let standard = project
-        .modules
-        .required_standard_sources(sources.clone().map(PathBuf::as_path));
+    let sources = component.all_sources();
+    let standard = project.modules.required_standard_sources(sources.clone());
     let lang =
         if sources.clone().any(|src| Lang::of(src) == Some(Lang::Cpp)) || !standard.is_empty() {
             Lang::Cpp
@@ -438,7 +416,6 @@ fn link_shared_library(plan: &BuildPlan<'_>, name: &str) -> Result<(), String> {
             Lang::C
         };
     let objects: Vec<_> = sources
-        .map(PathBuf::as_path)
         .chain(standard)
         .map(|src| object_path(opts, src))
         .collect();
@@ -523,7 +500,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
         expected.insert(bmi_path(opts, src));
     }
     for c in plan.components() {
-        for src in c.sources.iter().chain(&c.resources) {
+        for src in c.all_sources() {
             expect_compiled(&mut expected, object_path(opts, src));
             for header in project.modules.headers(src) {
                 expect_compiled(
