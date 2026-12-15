@@ -598,23 +598,11 @@ fn pick_target<'a>(
     name: Option<&str>,
     with_tests: bool,
 ) -> Result<&'a Target, String> {
-    let candidates: Vec<&Target> = if with_tests {
-        project.targets().collect()
-    } else {
-        project.bins.iter().collect()
-    };
-    let names = || {
-        candidates
-            .iter()
-            .map(|b| b.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    // load_selected already restricted the project to the requested executables.
     match name {
-        Some(name) => candidates
-            .iter()
-            .find(|b| b.name == name)
-            .copied()
+        Some(name) => project
+            .targets()
+            .find(|target| target.name == name)
             .ok_or_else(|| {
                 let dirs = [Some(BIN_DIR), with_tests.then_some(TESTS_DIR)];
                 let available = dirs
@@ -632,7 +620,12 @@ fn pick_target<'a>(
             _ => Err(format!(
                 "several programs exist; pick one: easypp {} <{}>",
                 if with_tests { "debug" } else { "run" },
-                names()
+                project
+                    .bins
+                    .iter()
+                    .map(|bin| bin.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )),
         },
     }
