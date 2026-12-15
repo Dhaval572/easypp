@@ -11,7 +11,11 @@
 //! needs no platform-specific API and is cheap for projects this size.
 
 use easypp_build::{builder, project};
-use easypp_core::{layout::walk_all, options::Options, project_config, ui};
+use easypp_core::{
+    layout::{ExecutableSelection, walk_all},
+    options::Options,
+    project_config, ui,
+};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -56,10 +60,24 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
 fn regenerate(root: &Path, opts: &Options, first: bool, inputs: &mut BTreeSet<PathBuf>) {
     // A broken state (say, a library cycle being edited) is reported, and the
     // watch goes on; the next save will try again.
-    let project = match project::load_for_watch(root, opts, inputs) {
+    let project = match project::load_selected(
+        root,
+        opts,
+        ExecutableSelection::ALL,
+        project::Generation::Watch(inputs),
+    ) {
         Ok(project) => project,
         Err(e) => return ui::error(&e),
     };
+    for binding in project.codegen_inputs().flat_map(|inputs| &inputs.soap) {
+        let files =
+            std::iter::once(binding.path()).chain(binding.imports().iter().map(PathBuf::as_path));
+        inputs.extend(
+            files
+                .filter(|path| !path.starts_with("src"))
+                .map(Path::to_owned),
+        );
+    }
     // Generated files go to build/, outside src/, so this cannot retrigger us.
     let plan = builder::BuildPlan::new(&project, opts);
     if let Err(e) = plan.generate() {

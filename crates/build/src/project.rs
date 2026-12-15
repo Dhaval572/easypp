@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub use crate::builder::generator_hook::{
-    GeneratorExport, SCRIPT as GENERATOR_SCRIPT, exists as has_generator,
+    Generation, GeneratorExport, SCRIPT as GENERATOR_SCRIPT, exists as has_generator,
 };
 
 #[derive(Debug)]
@@ -218,77 +218,20 @@ impl Project {
 /// Discovers the project at `root` (the current directory), using the cache
 /// unless disabled. The cache is released before returning.
 pub fn load(root: &Path, opts: &Options) -> Result<Project, String> {
-    load_selected(root, opts, ExecutableSelection::ALL)
+    load_selected(root, opts, ExecutableSelection::ALL, Generation::Skip)
 }
 
 pub fn load_selected(
     root: &Path,
     opts: &Options,
     executables: ExecutableSelection,
-) -> Result<Project, String> {
-    load_project(root, opts, executables, || Ok(Generated::default()))
-}
-
-/// Discovers a project after making its custom generated inputs available.
-pub fn load_for_build(
-    root: &Path,
-    opts: &Options,
-    executables: ExecutableSelection,
-) -> Result<Project, String> {
-    load_project(root, opts, executables.clone(), || {
-        generator_hook::generate(root, opts, &executables, |_| {})
-    })
-}
-
-/// Prepare the files that source discovery needs and preserve the declared jobs.
-pub fn load_for_export(
-    root: &Path,
-    opts: &Options,
-    executables: ExecutableSelection,
-) -> Result<Project, String> {
-    load_project(root, opts, executables.clone(), || {
-        generator_hook::generate_for_export(root, opts, &executables)
-    })
-}
-
-/// Publish watched inputs as soon as the hook declares them, even on a failed build.
-pub fn load_for_watch(
-    root: &Path,
-    opts: &Options,
-    inputs: &mut BTreeSet<PathBuf>,
-) -> Result<Project, String> {
-    let project = load_project(root, opts, ExecutableSelection::ALL, || {
-        generator_hook::generate(root, opts, &ExecutableSelection::ALL, |generated| {
-            inputs.clear();
-            inputs.insert(PathBuf::from(GENERATOR_SCRIPT));
-            inputs.extend(generated.inputs().cloned());
-        })
-    })?;
-    inputs.extend(
-        project
-            .codegen_inputs()
-            .flat_map(|codegen| &codegen.soap)
-            .flat_map(|binding| {
-                std::iter::once(binding.path())
-                    .chain(binding.imports().iter().map(PathBuf::as_path))
-            })
-            .filter(|path| !path.starts_with("src"))
-            .map(Path::to_path_buf),
-    );
-    Ok(project)
-}
-
-fn load_project(
-    root: &Path,
-    opts: &Options,
-    executables: ExecutableSelection,
-    generate: impl FnOnce() -> Result<Generated, String>,
+    generation: Generation,
 ) -> Result<Project, String> {
     if let Some(target) = &opts.cross {
         target.check_sysroot()?;
     }
     dependency::require_installed(root, opts)?;
-    let generated = generate()?;
+    let generated = generator_hook::generate(root, opts, &executables, generation)?;
     let mut cache = if opts.cache {
         match Cache::open(&opts.cache_dir()) {
             Ok(cache) => Some(cache),

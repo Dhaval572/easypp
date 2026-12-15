@@ -16,7 +16,7 @@ use clap::{CommandFactory, Parser};
 use cli::{Actions, BuildArgs, Cli, DependencyAction, ProgramArgs, TestArgs};
 use easypp_build::{
     builder,
-    project::{self, Project, Target},
+    project::{self, Generation, Project, Target},
 };
 use easypp_core::{
     cross,
@@ -449,18 +449,19 @@ fn run_action(
     if write_report || expected.is_some() {
         opts.cache = false;
     }
-    let loader = match action {
-        _ if builds_project || matches!(action, Actions::Lint) => project::load_for_build,
-        Actions::ExportCmake { .. } => project::load_for_export,
-        _ => project::load_selected,
+    let generation = match action {
+        _ if builds_project || matches!(action, Actions::Lint) => Generation::Build,
+        Actions::ExportCmake { .. } => Generation::Export,
+        _ => Generation::Skip,
     };
-    let project = loader(&root, &opts, executables).map_err(|error| {
-        if expected.is_some() {
-            format!("frozen build: {error}")
-        } else {
-            error
-        }
-    })?;
+    let project =
+        project::load_selected(&root, &opts, executables, generation).map_err(|error| {
+            if expected.is_some() {
+                format!("frozen build: {error}")
+            } else {
+                error
+            }
+        })?;
     match action {
         Actions::Build {
             libs,

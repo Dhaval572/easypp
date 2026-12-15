@@ -115,10 +115,6 @@ impl Generated {
             .flat_map(|part| &part.files)
             .chain(&self.metadata)
     }
-
-    pub(crate) fn inputs(&self) -> impl Iterator<Item = &PathBuf> {
-        self.inputs.iter()
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Hash, Serialize)]
@@ -301,39 +297,33 @@ pub(crate) fn declared_files(root: &Path, opts: &Options) -> Result<Generated, S
     )
 }
 
+/// How discovery should handle the project's custom generators.
+pub enum Generation<'a> {
+    Skip,
+    Build,
+    Export,
+    Watch(&'a mut BTreeSet<PathBuf>),
+}
+
 pub(crate) fn generate(
     root: &Path,
     opts: &Options,
     selection: &ExecutableSelection,
-    observe: impl FnOnce(&Generated),
+    mode: Generation,
 ) -> Result<Generated, String> {
-    generate_selected(root, opts, selection, observe, false)
-}
-
-pub(crate) fn generate_for_export(
-    root: &Path,
-    opts: &Options,
-    selection: &ExecutableSelection,
-) -> Result<Generated, String> {
-    generate_selected(root, opts, selection, |_| {}, true)
-}
-
-fn generate_selected(
-    root: &Path,
-    opts: &Options,
-    selection: &ExecutableSelection,
-    observe: impl FnOnce(&Generated),
-    export: bool,
-) -> Result<Generated, String> {
+    if matches!(mode, Generation::Skip) {
+        return Ok(Generated::default());
+    }
     let Some(HookPlan {
         python,
         tasks: mut plans,
         inputs,
     }) = read_plan(root, opts, true)?
     else {
-        let generated = Generated::default();
-        observe(&generated);
-        return Ok(generated);
+        if let Generation::Watch(paths) = mode {
+            *paths = BTreeSet::from([SCRIPT.into()]);
+        }
+        return Ok(Generated::default());
     };
     plans.retain(|_, plan| {
         let component = &plan.task.component;
@@ -347,7 +337,7 @@ fn generate_selected(
     });
 
     let mut generated = Generated::from_plans(plans.values());
-    if export {
+    if matches!(mode, Generation::Export) {
         generated.export = Some(GeneratorExport {
             root: opts.dir().join("gen/project"),
             jobs: plans.values().map(|plan| plan.task.clone()).collect(),
@@ -355,7 +345,11 @@ fn generate_selected(
         });
     }
     generated.inputs.extend(inputs);
-    observe(&generated);
+    // Keep watching declared inputs even if one of the jobs fails.
+    if let Generation::Watch(paths) = mode {
+        paths.clone_from(&generated.inputs);
+        paths.insert(SCRIPT.into());
+    }
     let names: BTreeMap<_, _> = plans
         .keys()
         .enumerate()
