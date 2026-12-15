@@ -676,6 +676,7 @@ endfunction()
 
 #[derive(Default)]
 struct Sources {
+    qml: String,
     files: Vec<String>,
     modules: Vec<String>,
     include_dirs: Vec<String>,
@@ -699,6 +700,7 @@ impl Sources {
                 list(self.modules)
             );
         }
+        w.push_str(&self.qml);
     }
 }
 
@@ -708,7 +710,8 @@ fn component_sources(
     dir: &Path,
     target: &str,
     build: &BuildInputs,
-    bison_prefix: &str,
+    names: &LibraryTargets<'_>,
+    program: bool,
 ) -> Sources {
     let mut sources = Sources::default();
     let inputs = &build.codegen;
@@ -722,7 +725,7 @@ fn component_sources(
             sources.files.push(path);
         }
     }
-    grammar_sources(w, project, inputs, target, &mut sources, bison_prefix);
+    grammar_sources(w, project, inputs, target, &mut sources, names);
     binding_sources(w, project, inputs, target, &mut sources);
     let files = &mut sources.files;
     if !inputs.kconfig.is_empty() {
@@ -742,6 +745,24 @@ fn component_sources(
             .chain(inputs.qt.ui.iter().map(PathBuf::as_path))
             .map(|p| source_path(project, dir, p)),
     );
+    // Named QML modules always own their resources. Otherwise the program
+    // owns the QRC and QML files and inherits shader and translation bundles
+    // from static libraries whose registration objects would be dropped.
+    let named = inputs.qt.qml_module().is_some();
+    let own = (program || named).then_some(inputs);
+    let inherited = project
+        .linked_inputs(build)
+        .skip(1)
+        .take_while(|_| program)
+        .map(|build| &build.codegen)
+        .filter(|inputs| inputs.qt.qml_module().is_none());
+    let bundles = (own.is_some() || names.shared)
+        .then_some(inputs)
+        .into_iter()
+        .chain(inherited.clone().filter(|_| !names.shared));
+    qt_resource_sources(w, project, bundles, target, files);
+    let resources = own.into_iter().chain(inherited).map(|i| &i.qt);
+    qml_resources(&mut sources, project, target, dir, resources);
     sources
 }
 
@@ -972,8 +993,9 @@ fn grammar_sources(
     inputs: &codegen::Inputs,
     target: &str,
     sources: &mut Sources,
-    bison_prefix: &str,
+    names: &LibraryTargets<'_>,
 ) {
+    let bison_prefix = &names.bison_prefix;
     if inputs.grammar.is_empty() {
         return;
     }
@@ -1071,14 +1093,18 @@ fn generator_dependencies(
 }
 
 fn qml_resources<'a>(
-    w: &mut String,
+    sources: &mut Sources,
     project: &Project,
     target: &str,
     dir: &Path,
-    components: impl Iterator<Item = &'a codegen::Inputs>,
+    components: impl Iterator<Item = &'a qt::QtFiles>,
 ) {
+    let w = &mut sources.qml;
     let mut anonymous = 0;
-    for files in components.map(|inputs| &inputs.qt) {
+    for files in components {
+        sources
+            .files
+            .extend(files.qrc.iter().map(|p| source_path(project, dir, p)));
         let Some(qml) = &files.qml else { continue };
         let (id, args) = if let Some(module) = &qml.module {
             for header_dir in files.qml_header_dirs() {
@@ -1150,21 +1176,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
     let named_qml = inputs.qt.qml_module().is_some();
     let dir = &lib.dir;
     let generator = generator_commands(w, project, dir, target, &names.generator_prefix);
-    let mut sources = component_sources(w, project, dir, target, &lib.build, &names.bison_prefix);
-    if shared || named_qml {
-        qt_resource_sources(
-            w,
-            project,
-            std::iter::once(inputs),
-            target,
-            &mut sources.files,
-        );
-    }
-    if named_qml {
-        sources
-            .files
-            .extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
-    }
+    let sources = component_sources(w, project, dir, target, &lib.build, names, false);
     let mut include_dir = format!(
         "\"$<BUILD_INTERFACE:{}>\"",
         project_path_body(&lib.include_root)
@@ -1206,7 +1218,6 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
         }
         include_dir.push_str(" \"$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>\"");
         if named_qml {
-            qml_resources(w, project, target, dir, std::iter::once(inputs));
             if let Some(interface) = names.qml_interfaces.get(lib.name.as_str()) {
                 // Force the registration objects into consumers even when the API is all inline.
                 let _ = writeln!(
@@ -1233,31 +1244,10 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
     let dir = &target.dir;
     let generator = generator_commands(w, project, &target.entry, name, &names.generator_prefix);
     let build = &target.build;
-    let mut sources = component_sources(w, project, dir, name, build, &names.bison_prefix);
-
-    let components = project.linked_inputs(build).map(|build| &build.codegen);
-    // Named QML modules own their resources. For other libraries, registration
-    // objects would be dropped from static archives, so link them into the program.
-    let libraries = components
-        .clone()
-        .skip(1)
-        .filter(|inputs| inputs.qt.qml_module().is_none());
-    let own = std::iter::once(&build.codegen);
-    qt_resource_sources(
-        w,
-        project,
-        own.clone()
-            .chain(libraries.clone().filter(|_| !names.shared)),
-        name,
-        &mut sources.files,
-    );
-    let resources = own.chain(libraries);
-    for inputs in resources.clone() {
-        sources
-            .files
-            .extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
-    }
-    let manifests = components.clone().flat_map(|inputs| &inputs.gresource);
+    let mut sources = component_sources(w, project, dir, name, build, names, true);
+    let manifests = project
+        .linked_inputs(build)
+        .flat_map(|build| &build.codegen.gresource);
     for (i, manifest) in manifests.enumerate() {
         let name = glib::symbol(&target.name, i);
         let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
@@ -1279,7 +1269,6 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
             "set_target_properties({name} PROPERTIES LINKER_LANGUAGE CXX CUDA_RUNTIME_LIBRARY Shared CUDA_RESOLVE_DEVICE_SYMBOLS ON)"
         );
     }
-    qml_resources(w, project, name, dir, resources);
     generator_dependencies(w, name, &target.entry, "PRIVATE", generator);
     link_dependencies(w, name, "PRIVATE", names, &build.libs, &build.system);
     if target.kind == Kind::Test {
