@@ -755,6 +755,23 @@ fn sanitizers(has_programs: bool, flags: &[&str]) -> String {
          target_link_options(${{target}} PRIVATE \"$<HOST_LINK:{sanitize}>\")\n\
          endfunction()"
     );
+    out.push_str(r#"
+function(easypp_configure_target target vendor)
+  easypp_enable_sanitizers(${target})
+  if(vendor)
+    target_compile_options(${target} PRIVATE -w)
+  else()
+    target_compile_options(${target} PRIVATE ${EASYPP_WARNINGS})
+  endif()
+  get_target_property(kind ${target} TYPE)
+  if(kind STREQUAL "EXECUTABLE")
+    target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src/libs" "${CMAKE_CURRENT_BINARY_DIR}")
+    target_sources(${target} PRIVATE "$<$<CONFIG:Debug>:${EASYPP_SANITIZER_DEFAULTS}>")
+  elseif(kind STREQUAL "SHARED_LIBRARY" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_property(TARGET ${target} PROPERTY INSTALL_RPATH "$ORIGIN")
+  endif()
+endfunction()
+"#);
     if has_programs {
         let _ = writeln!(
             out,
@@ -777,8 +794,8 @@ struct Sources {
 impl Sources {
     // Generated headers are public in the build tree. Installed consumers get
     // their own include paths from the package metadata.
-    fn attach(self, w: &mut String, target: &str, scope: &str) {
-        let _ = writeln!(w, "easypp_enable_sanitizers({target})");
+    fn attach(self, w: &mut String, target: &str, scope: &str, vendor: bool) {
+        let _ = writeln!(w, "easypp_configure_target({target} {vendor})");
         for dir in self.include_dirs {
             let _ = writeln!(
                 w,
@@ -1270,13 +1287,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
             "add_library({target} {kind} {})",
             sources.files.join(" ")
         );
-        sources.attach(w, target, scope);
-        if shared && cfg!(target_os = "linux") {
-            let _ = writeln!(
-                w,
-                "set_property(TARGET {target} PROPERTY INSTALL_RPATH \"$ORIGIN\")"
-            );
-        }
+        sources.attach(w, target, scope, lib.third_party);
         if shared && (named_qml || inputs.uses_translations() || inputs.uses_shaders()) {
             // A library with an inline public API may only be needed for its startup code.
             let _ = writeln!(
@@ -1299,12 +1310,6 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
             );
         }
         include_dir.push_str(" \"$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>\"");
-        let warnings = if lib.third_party {
-            "-w"
-        } else {
-            "${EASYPP_WARNINGS}"
-        };
-        let _ = writeln!(w, "target_compile_options({target} PRIVATE {warnings})");
         if named_qml {
             named_qml_module(w, project, target, dir, &inputs.qt);
             if let Some(interface) = names.qml_interfaces.get(lib.name.as_str()) {
@@ -1371,7 +1376,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         sources.files.push(format!("\"{output}\""));
     }
     let _ = writeln!(w, "add_executable({name} {})", sources.files.join(" "));
-    sources.attach(w, name, "PRIVATE");
+    sources.attach(w, name, "PRIVATE", false);
     if project.target_has_cuda_sources(target) {
         let _ = writeln!(
             w,
@@ -1394,20 +1399,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         }
         let _ = writeln!(w, ")");
     }
-    let _ = writeln!(
-        w,
-        "target_include_directories({name} PRIVATE {} ${{CMAKE_CURRENT_BINARY_DIR}})",
-        source_path(project, dir, Path::new(LIBS_DIR))
-    );
     generator_dependencies(w, name, &target.entry, "PRIVATE", generator);
-    let _ = writeln!(
-        w,
-        "target_compile_options({name} PRIVATE ${{EASYPP_WARNINGS}})"
-    );
-    let _ = writeln!(
-        w,
-        "target_sources({name} PRIVATE \"$<$<CONFIG:Debug>:${{EASYPP_SANITIZER_DEFAULTS}}>\")"
-    );
     link_dependencies(w, name, "PRIVATE", names, &build.libs, &build.system);
     if target.kind == Kind::Test {
         let _ = writeln!(
