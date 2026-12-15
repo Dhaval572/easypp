@@ -158,17 +158,13 @@ fn prepare_manifest<'a>(
         )
     })?;
     if overwrite {
-        let keep = planned
-            .iter()
-            .map(|(record, _)| record.path.clone())
-            .collect();
-        let removals = plan_removals(root, &mut registry, project, &keep, owner)?;
-        planned.extend(removals.files);
+        plan_removals(root, &mut registry, project, planned, owner)?;
     }
     planned.push(manifest_update(original));
     Ok((project, registry))
 }
 
+#[derive(Default)]
 pub(super) struct RemovalCount {
     pub removed: usize,
     pub preserved: usize,
@@ -191,15 +187,10 @@ pub(super) fn uninstall_from(
         return Ok(None);
     };
     let project = project.as_os_str().as_bytes();
-    let removals = plan_removals(&root, &mut registry, project, &BTreeSet::new(), owner)?;
-    if !removals.tracked {
+    let mut planned = Vec::new();
+    let Some(count) = plan_removals(&root, &mut registry, project, &mut planned, owner)? else {
         return Ok(None);
-    }
-    let count = RemovalCount {
-        removed: removals.files.len(),
-        preserved: removals.preserved,
     };
-    let mut planned = removals.files;
     planned.push(manifest_update(original));
     transact(
         &root,
@@ -212,30 +203,24 @@ pub(super) fn uninstall_from(
     Ok(Some(count))
 }
 
-struct Removals<'a> {
-    files: Vec<(Record, Payload<'a>)>,
-    tracked: bool,
-    preserved: usize,
-}
-
-fn plan_removals<'a>(
+fn plan_removals(
     root: &File,
     registry: &mut Manifest,
     project: &[u8],
-    keep: &BTreeSet<Vec<u8>>,
+    planned: &mut Vec<(Record, Payload<'_>)>,
     owner: u32,
-) -> io::Result<Removals<'a>> {
-    let mut removals = Removals {
-        files: Vec::new(),
-        tracked: false,
-        preserved: 0,
-    };
+) -> io::Result<Option<RemovalCount>> {
+    let keep: BTreeSet<_> = planned
+        .iter()
+        .map(|(record, _)| record.path.clone())
+        .collect();
+    let mut removals = None;
     for file in std::mem::take(&mut registry.files) {
         if file.project != project || keep.contains(&file.path) {
             registry.files.push(file);
             continue;
         }
-        removals.tracked = true;
+        let count = removals.get_or_insert_with(RemovalCount::default);
         let mut record = Record {
             path: file.path,
             original: None,
@@ -250,7 +235,7 @@ fn plan_removals<'a>(
             Ok(dir) => dir,
             Err(Errno::NOENT) => continue,
             Err(Errno::LOOP | Errno::NOTDIR) => {
-                removals.preserved += 1;
+                count.preserved += 1;
                 continue;
             }
             Err(error) => return Err(error.into()),
@@ -262,13 +247,12 @@ fn plan_removals<'a>(
         if fstat(&dir)?.st_uid != owner
             || Signature::read(&dir, name, stat)? != Some(file.signature)
         {
-            removals.preserved += 1;
+            count.preserved += 1;
             continue;
         }
         record.original = Some(stat.into());
-        removals
-            .files
-            .push((record, Payload::Remove(file.signature)));
+        planned.push((record, Payload::Remove(file.signature)));
+        count.removed += 1;
     }
     Ok(removals)
 }
