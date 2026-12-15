@@ -896,7 +896,6 @@ fn header_libraries(
     component: &str,
     local_libraries: &BTreeMap<String, Library>,
 ) -> Result<BTreeMap<String, Option<SysDep>>, String> {
-    let snapshot = system.snapshot();
     let mut libraries = BTreeMap::new();
     for header in headers {
         system.check_header_provider(&header)?;
@@ -914,14 +913,7 @@ fn header_libraries(
                 local.dir.display()
             ));
         }
-        let is_system_header = || {
-            snapshot
-                .include_dirs
-                .iter()
-                .find(|dir| dir.join(&header).is_file())
-                .is_some_and(|dir| !snapshot.builtin_dirs.contains(dir))
-        };
-        if dependency.is_some() || is_system_header() {
+        if dependency.is_some() || system.is_system_header(&header) {
             libraries.insert(header, dependency);
         }
     }

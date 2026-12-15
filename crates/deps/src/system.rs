@@ -178,6 +178,14 @@ pub struct System {
     component_flags: RefCell<HashMap<String, Vec<String>>>,
 }
 
+impl Package {
+    fn has_header(&self, include: &str) -> bool {
+        self.include_dirs
+            .iter()
+            .any(|dir| dir.join(include).is_file())
+    }
+}
+
 impl System {
     /// Asks the compiler and pkg-config from scratch.
     pub fn detect(cross: Option<&cross::Target>) -> System {
@@ -290,26 +298,33 @@ impl System {
         }
     }
 
-    /// Check whether the current compiler and dependency resolver can use a header.
-    pub fn has_header(&self, include: &str) -> bool {
-        if pinned_provider(include).is_some() && self.check_header_provider(include).is_err() {
-            return false;
-        }
-        let compiler_header = self
-            .snapshot
+    fn compiler_header_dir(&self, include: &str) -> Option<&PathBuf> {
+        self.snapshot
             .include_dirs
             .iter()
-            .any(|dir| dir.join(include).is_file());
+            .find(|dir| dir.join(include).is_file())
+    }
+
+    /// Headers found by the compiler outside its built-in and standard library paths.
+    pub fn is_system_header(&self, include: &str) -> bool {
+        self.compiler_header_dir(include)
+            .is_some_and(|dir| !self.snapshot.builtin_dirs.contains(dir))
+    }
+
+    /// Check whether the current compiler and dependency resolver can use a header.
+    pub fn has_header(&self, include: &str) -> bool {
+        if self.check_header_provider(include).is_err() {
+            return false;
+        }
+        let compiler_header = self.compiler_header_dir(include).is_some();
         match self.resolve(include) {
             Some(SysDep::Pkg(name)) => {
                 (compiler_header
-                    || self.snapshot.packages.iter().any(|package| {
-                        package.name == name
-                            && package
-                                .include_dirs
-                                .iter()
-                                .any(|dir| dir.join(include).is_file())
-                    }))
+                    || self
+                        .snapshot
+                        .packages
+                        .iter()
+                        .any(|package| package.name == name && package.has_header(include)))
                     && (!self.snapshot.pkg_config
                         || crate::kde::is_native(&name)
                         || crate::qt::private_module(&name).is_some()
@@ -418,11 +433,8 @@ impl System {
             })
             .collect();
         let compiler_header = self
-            .snapshot
-            .include_dirs
-            .iter()
-            .map(|dir| dir.join(include))
-            .find(|path| path.is_file());
+            .compiler_header_dir(include)
+            .map(|dir| dir.join(include));
         HeaderResolution {
             provider,
             rule,
@@ -451,9 +463,7 @@ impl System {
     fn lookup(&self, include: &str) -> (Option<SysDep>, &'static str) {
         if let Some(name) = pinned_provider(include) {
             return (
-                self.by_exact_name
-                    .contains_key(name)
-                    .then(|| SysDep::Pkg(name.into())),
+                self.exact_package(name),
                 "provider pinned by EASYPP_HEADER_PROVIDERS",
             );
         }
@@ -475,13 +485,11 @@ impl System {
             && let Some(module) = module.strip_prefix("Qt")
         {
             let name = format!("Qt6::{module}Private");
-            let present = self.by_exact_name.get(&name).is_some_and(|&index| {
-                self.snapshot.packages[index]
-                    .include_dirs
-                    .iter()
-                    .any(|dir| dir.join(include).is_file())
-            });
-            if present {
+            if self
+                .by_exact_name
+                .get(&name)
+                .is_some_and(|&index| self.snapshot.packages[index].has_header(include))
+            {
                 return (Some(SysDep::Pkg(name)), "version-matched Qt private header");
             }
         }
@@ -504,7 +512,7 @@ impl System {
             .managed_packages
             .iter()
             .map(|&i| &self.snapshot.packages[i])
-            .filter(|p| p.include_dirs.iter().any(|dir| dir.join(include).is_file()));
+            .filter(|p| p.has_header(include));
         if let Some(first) = managed_matches.next() {
             // Components such as gtest and gmock can share an include directory.
             let names: Vec<_> = candidates(include)
@@ -523,12 +531,7 @@ impl System {
         }
 
         // In the compiler's default folders: guess the library from the header's name.
-        if let Some(dir) = self
-            .snapshot
-            .include_dirs
-            .iter()
-            .find(|d| d.join(include).is_file())
-        {
+        if let Some(dir) = self.compiler_header_dir(include) {
             if self.snapshot.builtin_dirs.contains(dir) {
                 return (None, "compiler builtin header");
             }
