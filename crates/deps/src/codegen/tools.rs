@@ -67,6 +67,17 @@ tools! {
     SoapCpp2: "soapcpp2", Executable, "the gSOAP development tools";
 }
 
+impl Tool {
+    /// Executable names in search order. Frameworks locate their own tools.
+    pub fn path_names(self) -> Vec<&'static str> {
+        match self.lookup() {
+            Lookup::Qt | Lookup::Kf6 => Vec::new(),
+            Lookup::KdSoap => vec!["kdwsdl2cpp-qt6", self.name()],
+            Lookup::Path | Lookup::Executable => vec![self.name()],
+        }
+    }
+}
+
 /// A tool some input needs, and the feature to name when it is missing.
 #[derive(Clone, Debug)]
 pub struct Need {
@@ -154,10 +165,10 @@ impl Tools {
 fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
     let name = tool.name();
     match tool.lookup() {
-        Lookup::KdSoap => ["kdwsdl2cpp-qt6", name]
+        Lookup::KdSoap | Lookup::Executable => tool
+            .path_names()
             .into_iter()
             .find_map(process::executable_in_path),
-        Lookup::Executable => process::executable_in_path(name),
         Lookup::Path => process::in_path(name).then(|| PathBuf::from(name)),
         Lookup::Qt => qt_dirs
             .get_or_insert_with(qt_tool_dirs)

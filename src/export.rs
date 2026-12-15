@@ -984,22 +984,12 @@ fn program_reference(tool: Tool) -> String {
 /// Use the native plan's tool selection, but resolve paths on the CMake host.
 fn find_generators(w: &mut String, tools: &codegen::Tools) {
     for (tool, _) in tools.iter() {
-        let name = match tool {
-            Tool::KdWsdl2Cpp => "NAMES kdwsdl2cpp-qt6 kdwsdl2cpp",
-            Tool::Wsdl2h
-            | Tool::SoapCpp2
-            | Tool::Protoc
-            | Tool::ProtocGenC
-            | Tool::GrpcCppPlugin
-            | Tool::GlibCompileResources
-            | Tool::GdbusCodegen
-            | Tool::Msgfmt
-            | Tool::Flex
-            | Tool::Bison => tool.name(),
-            _ => continue,
-        };
-        let variable = program_variable(tool);
-        let _ = writeln!(w, "find_program({variable} {name} REQUIRED)");
+        let names = tool.path_names();
+        if !names.is_empty() {
+            let variable = program_variable(tool);
+            let names = names.join(" ");
+            let _ = writeln!(w, "find_program({variable} NAMES {names} REQUIRED)");
+        }
     }
     if tools.find(Tool::Wsdl2h).is_some() {
         let _ = writeln!(

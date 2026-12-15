@@ -1,4 +1,3 @@
-find_program(EASYPP_WAYLAND_SCANNER wayland-scanner REQUIRED)
 if(NOT TARGET Qt6::qtwaylandscanner)
   find_package(Qt6WaylandScannerTools QUIET)
 endif()
