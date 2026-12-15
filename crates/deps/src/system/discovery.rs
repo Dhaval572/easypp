@@ -239,29 +239,22 @@ impl Snapshot {
     }
 
     fn load_packages(&mut self) {
-        let mut dirs = pkg_config_paths();
+        self.pc_dirs = pkg_config_paths();
         if let Some(paths) = std::env::var_os("PKG_CONFIG_LIBDIR") {
-            dirs.extend(std::env::split_paths(&paths));
+            self.pc_dirs.extend(std::env::split_paths(&paths));
+        } else if self.pkg_config
+            && let Some(paths) =
+                capture(Command::new("pkg-config").args(["--variable", "pc_path", "pkg-config"]))
+        {
+            self.pc_dirs
+                .extend(paths.trim().split(':').map(PathBuf::from));
         } else {
-            match self
-                .pkg_config
-                .then(|| {
-                    capture(Command::new("pkg-config").args([
-                        "--variable",
-                        "pc_path",
-                        "pkg-config",
-                    ]))
-                })
-                .flatten()
-            {
-                Some(path) => dirs.extend(path.trim().split(':').map(PathBuf::from)),
-                None => dirs.extend(FALLBACK_PC_DIRS.iter().map(PathBuf::from)),
-            }
+            self.pc_dirs
+                .extend(FALLBACK_PC_DIRS.iter().map(PathBuf::from));
         }
 
-        self.pc_dirs = dirs.clone();
         let mut seen = HashSet::new();
-        for dir in dirs {
+        for dir in &self.pc_dirs {
             let mut files: Vec<_> = pc_paths(dir).collect();
             files.sort();
             for file in files {
