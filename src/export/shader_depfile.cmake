@@ -1,13 +1,6 @@
 # qsb writes literal paths for the shader and its direct includes. Walk the
 # includes again after every bake so the dependency graph can grow or shrink.
-file(READ "${depfile}" raw)
-string(FIND "${raw}" ": " separator)
-if(separator LESS 0)
-  message(FATAL_ERROR "qsb wrote an invalid dependency file at ${depfile}")
-endif()
-math(EXPR start "${separator} + 2")
-string(SUBSTRING "${raw}" ${start} -1 prerequisites)
-string(REPLACE ";" "\\;" prerequisites "${prerequisites}")
+read_depfile(qsb)
 string(REPLACE " \\\n  " ";" pending " ${prerequisites}")
 list(FILTER pending EXCLUDE REGEX "^$")
 
