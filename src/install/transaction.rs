@@ -100,45 +100,35 @@ pub(super) fn install_into<'a>(
         }
         Installation::Staged(root) => (root.join(prefix), None, lock_staged(root, prefix, true)),
     };
-    lock.and_then(|root| install_files(&root, &path, project, files, owner, overwrite, cancelled))
-        .map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!("cannot install in {}: {e}", path.display()),
-            )
-        })?;
+    lock.and_then(|root| {
+        recover(&root)
+            .map_err(|e| io::Error::other(format!("cannot recover prior installation: {e}")))?;
+        check_cancelled(cancelled)?;
+
+        let mut planned = preflight(&root, files, owner, overwrite)?;
+        if planned.is_empty() {
+            return Ok(());
+        }
+
+        let registry = project
+            .map(|project| prepare_manifest(&root, &mut planned, project, owner, overwrite))
+            .transpose()?;
+        // Data and libraries must be visible before the executables that use them.
+        planned.sort_by_key(|(record, payload)| match payload {
+            Payload::Remove(_) => 3,
+            Payload::Launcher => 2,
+            Payload::Manifest => 4,
+            _ => usize::from(record.path.starts_with(b"bin/")),
+        });
+        transact(&root, &path, planned, registry, owner, cancelled)
+    })
+    .map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("cannot install in {}: {e}", path.display()),
+        )
+    })?;
     Ok(path)
-}
-
-fn install_files<'a>(
-    root: &File,
-    prefix: &Path,
-    project: Option<&Path>,
-    files: impl IntoIterator<Item = (&'a Path, Payload<'a>)>,
-    owner: u32,
-    overwrite: bool,
-    cancelled: &impl Fn() -> bool,
-) -> io::Result<()> {
-    recover(root)
-        .map_err(|e| io::Error::other(format!("cannot recover prior installation: {e}")))?;
-    check_cancelled(cancelled)?;
-
-    let mut planned = preflight(root, files, owner, overwrite)?;
-    if planned.is_empty() {
-        return Ok(());
-    }
-
-    let registry = project
-        .map(|project| prepare_manifest(root, &mut planned, project, owner, overwrite))
-        .transpose()?;
-    // Data and libraries must be visible before the executables that use them.
-    planned.sort_by_key(|(record, payload)| match payload {
-        Payload::Remove(_) => 3,
-        Payload::Launcher => 2,
-        Payload::Manifest => 4,
-        _ => usize::from(record.path.starts_with(b"bin/")),
-    });
-    transact(root, prefix, planned, registry, owner, cancelled)
 }
 
 fn prepare_manifest<'a>(
