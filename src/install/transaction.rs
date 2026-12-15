@@ -17,7 +17,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 mod manifest;
-use manifest::{Manifest, Signature};
+use manifest::{Installed, Manifest, Signature};
 
 const JOURNAL: &str = ".easypp-install-transaction";
 const DIR: OFlags = OFlags::DIRECTORY
@@ -157,6 +157,13 @@ fn prepare_manifest<'a>(
             "the installation manifest belongs to another user",
         )
     })?;
+    // Drop superseded entries once, before appending the staged signatures.
+    let replaced: BTreeSet<_> = planned
+        .iter()
+        .filter(|(_, payload)| matches!(payload, Payload::File(_) | Payload::Text(_)))
+        .map(|(record, _)| &record.path)
+        .collect();
+    registry.files.retain(|file| !replaced.contains(&file.path));
     if overwrite {
         plan_removals(root, &mut registry, project, planned, owner)?;
     }
@@ -210,13 +217,9 @@ fn plan_removals(
     planned: &mut Vec<(Record, Payload<'_>)>,
     owner: u32,
 ) -> io::Result<Option<RemovalCount>> {
-    let keep: BTreeSet<_> = planned
-        .iter()
-        .map(|(record, _)| record.path.clone())
-        .collect();
     let mut removals = None;
     for file in std::mem::take(&mut registry.files) {
-        if file.project != project || keep.contains(&file.path) {
+        if file.project != project {
             registry.files.push(file);
             continue;
         }
@@ -513,7 +516,11 @@ fn publish(
             let signature = Signature::read(&dir, &new, stat)?.ok_or_else(|| {
                 io::Error::other("staged file changed while recording its contents")
             })?;
-            manifest.record(project, &record.path, signature);
+            manifest.files.push(Installed {
+                project: project.to_vec(),
+                path: record.path.clone(),
+                signature,
+            });
         }
         staged.push(Some(stat.into()));
     }

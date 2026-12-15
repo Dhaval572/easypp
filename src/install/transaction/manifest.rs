@@ -64,15 +64,6 @@ impl Manifest {
             Some(identity),
         )))
     }
-
-    pub(super) fn record(&mut self, project: &[u8], path: &[u8], signature: Signature) {
-        self.files.retain(|file| file.path != path);
-        self.files.push(Installed {
-            project: project.to_vec(),
-            path: path.to_vec(),
-            signature,
-        });
-    }
 }
 
 impl Signature {
