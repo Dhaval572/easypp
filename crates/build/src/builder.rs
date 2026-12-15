@@ -288,7 +288,8 @@ fn build_targets(
             &exe,
             cmd,
             objects,
-            LinkTarget::Program(target, device_runtime),
+            &target.build,
+            LinkKind::Program(device_runtime),
         )?;
     }
 
@@ -317,9 +318,9 @@ fn build_targets(
     Ok(())
 }
 
-enum LinkTarget<'a> {
-    Program(&'a Target, Option<PathBuf>),
-    Shared(&'a Library),
+enum LinkKind {
+    Program(Option<PathBuf>),
+    Shared,
 }
 
 /// Append inputs in linker order and track the same files for incremental builds.
@@ -328,14 +329,11 @@ fn link(
     output: &Path,
     mut cmd: Vec<String>,
     mut inputs: Vec<PathBuf>,
-    target: LinkTarget<'_>,
+    build: &BuildInputs,
+    kind: LinkKind,
 ) -> Result<(), String> {
     let opts = plan.opts;
     let project = plan.project;
-    let build = match &target {
-        LinkTarget::Program(t, _) => &t.build,
-        LinkTarget::Shared(lib) => &lib.build,
-    };
     cmd.extend(inputs.iter().map(|path| path_str(path)));
     let mut paths = build
         .libs
@@ -345,7 +343,7 @@ fn link(
         .peekable();
     let shared = opts.shared && paths.peek().is_some();
     if shared {
-        if matches!(target, LinkTarget::Program(..)) {
+        if matches!(kind, LinkKind::Program(..)) {
             cmd.push("-Wl,-rpath,$ORIGIN/../lib".into());
         }
         // Libraries can register resources at startup without exporting a used symbol.
@@ -362,12 +360,12 @@ fn link(
         cmd.extend_from_slice(toolchain::link_flags());
     }
     cmd.extend_from_slice(&build.link_flags);
-    if let LinkTarget::Program(program, runtime) = target {
+    if let LinkKind::Program(runtime) = kind {
         if let Some(runtime) = runtime {
             cmd.push(path_str(&runtime));
             inputs.push(runtime);
         }
-        if program.build.system.contains(&SysDep::CudaRuntime) {
+        if build.system.contains(&SysDep::CudaRuntime) {
             let dir = &project.cuda.as_ref().expect("discovered CUDA toolkit").lib;
             cmd.extend([
                 format!("-L{}", dir.display()),
@@ -425,7 +423,7 @@ fn link_shared_library(plan: &BuildPlan<'_>, name: &str) -> Result<(), String> {
         output.file_name().unwrap().to_string_lossy().into_owned(),
         "-Wl,-rpath,$ORIGIN".into(),
     ]);
-    link(plan, &output, cmd, objects, LinkTarget::Shared(lib))
+    link(plan, &output, cmd, objects, &lib.build, LinkKind::Shared)
 }
 
 fn cuda_device_object(opts: &Options, target: &Target) -> PathBuf {
@@ -443,15 +441,14 @@ fn link_cuda_device_code(
     runtime: &Path,
 ) -> Result<PathBuf, String> {
     let output = cuda_device_object(opts, target);
-    let mut inputs: Vec<_> = target
-        .build
+    let build = &target.build;
+    let mut inputs: Vec<_> = build
         .sources
         .iter()
         .filter(|path| Lang::of(path) == Some(Lang::Cuda))
         .map(|path| object_path(opts, path))
         .chain(
-            target
-                .build
+            build
                 .libs
                 .iter()
                 .filter(|lib| crate::cuda::contains_sources(&project.libs[*lib].build.sources))
