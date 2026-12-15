@@ -36,7 +36,6 @@ pub fn exists(root: &Path) -> Result<bool, String> {
 pub(crate) struct Generated {
     components: BTreeMap<PathBuf, ComponentFiles>,
     metadata: Vec<PathBuf>,
-    inputs: BTreeSet<PathBuf>,
     pub(crate) export: Option<GeneratorExport>,
 }
 
@@ -53,10 +52,8 @@ struct ComponentFiles {
 }
 
 impl Generated {
-    fn from_plans(plans: &BTreeMap<String, TaskPlan>, inputs: Vec<PathBuf>) -> Self {
+    fn from_plans(plans: &BTreeMap<String, TaskPlan>) -> Self {
         let mut generated = Self::default();
-        generated.inputs.extend(inputs);
-        generated.inputs.insert(PathBuf::from(SCRIPT));
         for plan in plans.values() {
             generated
                 .components
@@ -68,7 +65,6 @@ impl Generated {
                 .files
                 .extend(plan.outputs());
             generated.metadata.push(plan.state.clone());
-            generated.inputs.extend(plan.task.inputs.iter().cloned());
         }
         generated
     }
@@ -281,11 +277,10 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
 
 /// Read declared files without running generation jobs.
 pub(crate) fn declared_files(root: &Path, opts: &Options) -> Result<Generated, String> {
-    Ok(
-        read_plan(root, opts, false)?.map_or_else(Generated::default, |plan| {
-            Generated::from_plans(&plan.tasks, plan.inputs)
-        }),
-    )
+    let plan = read_plan(root, opts, false)?;
+    Ok(plan.map_or_else(Generated::default, |plan| {
+        Generated::from_plans(&plan.tasks)
+    }))
 }
 
 /// How discovery should handle the project's custom generators.
@@ -327,19 +322,22 @@ pub(crate) fn generate(
                 }))
     });
 
-    let export = matches!(mode, Generation::Export).then(|| GeneratorExport {
-        root: opts.dir().join("gen/project"),
-        plan: GeneratorPlan {
-            jobs: plans.values().map(|plan| plan.task.clone()).collect(),
-            plan_inputs: inputs.clone(),
-        },
-    });
-    let mut generated = Generated::from_plans(&plans, inputs);
-    generated.export = export;
-    // Keep watching declared inputs even if one of the jobs fails.
+    let mut generated = Generated::from_plans(&plans);
     if let Generation::Watch(paths) = mode {
-        paths.clone_from(&generated.inputs);
-        paths.insert(SCRIPT.into());
+        // Keep watching declared inputs even if one of the jobs fails.
+        *paths = BTreeSet::from([SCRIPT.into()]);
+        paths.extend(inputs);
+        for plan in plans.values() {
+            paths.extend(plan.task.inputs.iter().cloned());
+        }
+    } else if matches!(mode, Generation::Export) {
+        generated.export = Some(GeneratorExport {
+            root: opts.dir().join("gen/project"),
+            plan: GeneratorPlan {
+                jobs: plans.values().map(|plan| plan.task.clone()).collect(),
+                plan_inputs: inputs,
+            },
+        });
     }
     let names: BTreeMap<_, _> = plans
         .keys()
