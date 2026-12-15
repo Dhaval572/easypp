@@ -42,16 +42,6 @@ pub const QT_TEST_ENVIRONMENT: [(&str, &str); 2] = [
     ("QT_FORCE_STDERR_LOGGING", "1"),
 ];
 
-fn test_environment(command: &mut std::process::Command, test: &Test) {
-    if test.qt {
-        for (name, value) in QT_TEST_ENVIRONMENT {
-            if std::env::var_os(name).is_none() {
-                command.env(name, value);
-            }
-        }
-    }
-}
-
 /// Keep tests, their shared libraries, and already built project programs
 /// available after the project lock is released.
 pub fn snapshot(
@@ -428,7 +418,12 @@ fn run_one(
     let outcome = cross::command(cross, &test.exe)
         .and_then(|mut command| {
             crate::runtime_data(&mut command, root, &test.exe);
-            test_environment(&mut command, &test);
+            if test.qt {
+                let defaults = QT_TEST_ENVIRONMENT
+                    .into_iter()
+                    .filter(|(name, _)| std::env::var_os(name).is_none());
+                command.envs(defaults);
+            }
             #[cfg(unix)]
             command.process_group(0);
             let child = command
