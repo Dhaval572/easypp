@@ -153,6 +153,11 @@ fn cuda_builds_a_library_and_rebuilds_when_a_header_changes() {
         p.ok(&["export-cmake"]);
         let cmake = fs::read_to_string(p.dir.join("CMakeLists.txt")).unwrap();
         assert!(cmake.contains(&format!("CMAKE_CUDA_ARCHITECTURES {capability}")));
+        let config = fs::read_to_string(p.dir.join("cmake/pConfig.cmake.in")).unwrap();
+        assert!(
+            config.contains("INTERFACE -fsanitize=undefined)"),
+            "{config}"
+        );
         for args in [
             &["-S", ".", "-B", "build-cmake", "-G", "Ninja"][..],
             &["--build", "build-cmake", "-j4"],

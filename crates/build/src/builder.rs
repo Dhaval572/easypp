@@ -36,31 +36,23 @@ use std::time::{Instant, SystemTime};
 
 const STAMPS_DIR: &str = ".easypp-stamps";
 
-/// Debug builds: memory errors and undefined behaviour stop the program with
-/// a report that points at the source line.
-const SANITIZE: [&str; 3] = [
-    "-fsanitize=address,undefined",
-    "-fno-sanitize-recover=undefined",
-    "-fno-omit-frame-pointer",
-];
+/// The first flag selects the runtime that consumers of a debug library must link.
+pub fn sanitizer_flags(ubsan_only: bool) -> [&'static str; 3] {
+    [
+        if ubsan_only {
+            "-fsanitize=undefined"
+        } else {
+            "-fsanitize=address,undefined"
+        },
+        "-fno-sanitize-recover=undefined",
+        "-fno-omit-frame-pointer",
+    ]
+}
 
-/// zig bundles only UBSan and TSan; its ASan hooks are stubs that link but
-/// never report, so asking for them would hide memory errors instead of
-/// failing the build.
-const UBSAN_ONLY: [&str; 3] = [
-    "-fsanitize=undefined",
-    "-fno-sanitize-recover=undefined",
-    "-fno-omit-frame-pointer",
-];
-
-fn sanitize_flags(uses_cuda: bool) -> &'static [&'static str] {
-    // C and C++ objects can share one link, including the generated C defaults.
-    // ASan can interfere with CUDA runtime allocations in Debug builds.
-    if uses_cuda || toolchain::is_zig(Lang::C) || toolchain::is_zig(Lang::Cpp) {
-        UBSAN_ONLY.as_slice()
-    } else {
-        SANITIZE.as_slice()
-    }
+/// Zig has stub ASan hooks and ASan can interfere with CUDA allocations.
+/// C and C++ objects sharing a link must agree on their runtimes.
+pub fn native_sanitizer_flags(uses_cuda: bool) -> [&'static str; 3] {
+    sanitizer_flags(uses_cuda || toolchain::is_zig(Lang::C) || toolchain::is_zig(Lang::Cpp))
 }
 
 /// Compiled into every debug executable. GUI and system libraries keep some
@@ -378,12 +370,7 @@ fn link(
         }
     }
     if opts.sanitizers() {
-        cmd.extend(
-            sanitize_flags(project.cuda.is_some())
-                .iter()
-                .copied()
-                .map(String::from),
-        );
+        cmd.extend(native_sanitizer_flags(project.cuda.is_some()).map(String::from));
     }
     cmd.extend(["-o".into(), path_str(output)]);
     if !up_to_date(output, &cmd, &inputs) {

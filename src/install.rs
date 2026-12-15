@@ -311,7 +311,7 @@ fn library_metadata(
         let has_headers = files.keys().any(|path| path.starts_with(&include));
         let modules = install_modules(project, lib, &include, files)?;
         let sanitizer = if artifact.is_some() && opts.sanitizers() {
-            package::SANITIZER_LINK_FLAG
+            builder::native_sanitizer_flags(project.cuda.is_some())[0]
         } else {
             ""
         };
@@ -333,6 +333,12 @@ fn library_metadata(
             &include,
             &modules,
         ));
+        if !sanitizer.is_empty() {
+            let _ = writeln!(
+                config,
+                "target_link_options({namespace}::{name} INTERFACE {sanitizer})"
+            );
+        }
     }
     let _ = writeln!(config, "unset(_easypp_prefix)");
     let cmake_dir = Path::new("lib/cmake").join(&namespace);
@@ -421,13 +427,6 @@ fn installed_target(
         &lib.build.system,
         |p| package::quoted(&p.to_string_lossy()),
     );
-    if artifact.is_some() && opts.sanitizers() {
-        let _ = writeln!(
-            out,
-            "target_link_options({target} INTERFACE {})",
-            package::SANITIZER_LINK_FLAG
-        );
-    }
     if !modules.is_empty() {
         let module_dir = package::quoted_body(&include.to_string_lossy());
         let include_dir = &includes[0];

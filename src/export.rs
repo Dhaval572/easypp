@@ -313,12 +313,8 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
     } else {
         ""
     };
-    let host_sanitizers = if project.cuda.is_some() {
-        "undefined"
-    } else {
-        "address,undefined"
-    };
-    let pkg_config_sanitizers = format!("$<$<CONFIG:Debug>:-fsanitize={host_sanitizers}>");
+    let flags = builder::sanitizer_flags(project.cuda.is_some());
+    let pkg_config_sanitizers = format!("$<$<CONFIG:Debug>:{}>", flags[0]);
     if !cuda.is_empty()
         && let Some(code) = project
             .cuda
@@ -536,10 +532,7 @@ endif()
     }
     if has_compiled_targets {
         let _ = writeln!(w, "include({SANITIZERS})\n");
-        files.push((
-            SANITIZERS.into(),
-            sanitizers(!targets.is_empty(), host_sanitizers),
-        ));
+        files.push((SANITIZERS.into(), sanitizers(!targets.is_empty(), &flags)));
     }
     if !project.tests.is_empty() {
         let _ = writeln!(w, "enable_testing()\n");
@@ -664,7 +657,7 @@ fn install_package(
              if(\"DEBUG\" IN_LIST _easypp_configs)\n  \
              target_link_options({name}::{lib} INTERFACE {})\n\
              endif()",
-            package::SANITIZER_LINK_FLAG
+            builder::sanitizer_flags(project.cuda.is_some())[0]
         );
     }
     if !compiled.is_empty() {
@@ -765,11 +758,9 @@ fn add_subdirectory(w: &mut String, parent: &Path, dir: &Path) {
     );
 }
 
-fn sanitizers(has_programs: bool, host_sanitizers: &str) -> String {
+fn sanitizers(has_programs: bool, flags: &[&str]) -> String {
     let mut out = GENERATED.to_string();
-    let sanitize = format!(
-        "$<$<CONFIG:Debug>:-fsanitize={host_sanitizers};-fno-sanitize-recover=undefined;-fno-omit-frame-pointer>"
-    );
+    let sanitize = format!("$<$<CONFIG:Debug>:{}>", flags.join(";"));
     let _ = writeln!(
         out,
         "# Enable the host sanitizers for the project's Debug targets.\n\

@@ -1,5 +1,8 @@
 //! Read-only checks for the local toolchain and a project's build dependencies.
-use easypp_build::{builder::CPP_STD, project};
+use easypp_build::{
+    builder::{CPP_STD, native_sanitizer_flags},
+    project,
+};
 use easypp_core::{
     layout,
     options::Options,
@@ -80,7 +83,7 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
             flags.extend(toolchain::link_flags().iter().cloned());
         }
         if opts.sanitizers() {
-            flags.push("-fsanitize=address,undefined".into());
+            flags.push(native_sanitizer_flags(false)[0].into());
         }
         ok &= probe(
             cxx,

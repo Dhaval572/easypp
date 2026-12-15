@@ -7,8 +7,6 @@ use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub(crate) const SANITIZER_LINK_FLAG: &str = "-fsanitize=address,undefined";
-
 pub(crate) fn cmake_version_file(version: &str) -> String {
     format!(
         "set(PACKAGE_VERSION \"{version}\")\n\
