@@ -357,42 +357,32 @@ fn existing(dirs: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
 fn compiler_include_dirs(cross_flags: Option<&[String]>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for (lang, name) in [(Lang::Cpp, "c++"), (Lang::C, "c")] {
-        let (driver, flags) = if let Some(flags) = cross_flags {
-            (toolchain::cross_driver(Lang::C), flags.to_vec())
+        let mut command;
+        if let Some(flags) = cross_flags {
+            command = toolchain::cross_driver(Lang::C).command();
+            command.args(flags);
         } else {
-            (
-                toolchain::host(lang),
-                toolchain::compile_flags(lang).cloned().collect(),
-            )
-        };
-        for dir in include_dirs_for(driver, name, &flags) {
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
+            command = toolchain::host(lang).command();
+            command.args(toolchain::compile_flags(lang));
         }
+        let Ok(out) = command
+            .args(["-E", "-x", name, "-", "-v"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        dirs.extend(
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .skip_while(|l| !l.starts_with("#include <...> search starts here:"))
+                .skip(1)
+                .take_while(|l| !l.starts_with("End of search list."))
+                .map(|l| PathBuf::from(l.trim())),
+        );
     }
-    dirs
-}
-
-fn include_dirs_for(driver: &toolchain::Compiler, lang: &str, flags: &[String]) -> Vec<PathBuf> {
-    let Ok(out) = driver
-        .command()
-        .args(flags)
-        .args(["-E", "-x", lang, "-", "-v"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let dirs = stderr
-        .lines()
-        .skip_while(|l| !l.starts_with("#include <...> search starts here:"))
-        .skip(1)
-        .take_while(|l| !l.starts_with("End of search list."))
-        .map(|l| PathBuf::from(l.trim()));
-    existing(dirs)
+    existing(dirs.into_iter())
 }
 
 fn compiler_lib_dirs(driver: &toolchain::Compiler, flags: &[String]) -> Vec<PathBuf> {
