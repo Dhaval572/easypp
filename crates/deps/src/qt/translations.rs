@@ -72,12 +72,12 @@ pub(crate) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, Str
 
 /// Compile catalogs, and write the resource manifest that embeds them and the
 /// startup code that loads them.
-pub fn plan<'a>(
+pub fn plan<P: AsRef<Path>>(
     plan: &mut Plan,
     inputs: &[Input],
     output: &Path,
     name: String,
-    tool_path: impl Fn(Tool) -> &'a Path,
+    tool_path: impl Fn(Tool) -> P,
     source_path: impl Fn(&Path) -> PathBuf,
 ) {
     let gen_dir = output.parent().unwrap();
@@ -91,7 +91,7 @@ pub fn plan<'a>(
         let ts = if input.needs_conversion() {
             let ts = qm.with_extension("ts");
             plan.push(
-                Step::new("lconvert", tool_path(Tool::LConvert), &source, &ts)
+                Step::new("lconvert", tool_path(Tool::LConvert).as_ref(), &source, &ts)
                     .arg("-i")
                     .arg(&source)
                     .arg("-o")
@@ -104,7 +104,7 @@ pub fn plan<'a>(
             source.clone()
         };
         plan.push(
-            Step::new("lrelease", tool_path(Tool::LRelease), &source, &qm)
+            Step::new("lrelease", tool_path(Tool::LRelease).as_ref(), &source, &qm)
                 .stage(Stage::Generate)
                 .dependencies([ts.clone()])
                 .args(["-silent", "-nounfinished", "-removeidentical"])
@@ -135,7 +135,7 @@ pub fn plan<'a>(
     plan.write(loader, source, Role::Resource);
     plan.push(
         super::rcc_step(
-            tool_path(Tool::Rcc),
+            tool_path(Tool::Rcc).as_ref(),
             "rcc (translations)",
             name,
             &manifest,

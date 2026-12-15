@@ -275,12 +275,12 @@ impl Input {
         &self.xml
     }
 
-    pub fn plan<'a>(
+    pub fn plan<P: AsRef<Path>>(
         &self,
         plan: &mut Plan,
         gen_dir: &Path,
         xml: &Path,
-        tool_path: impl Fn(Tool) -> &'a Path,
+        tool_path: impl Fn(Tool) -> P,
     ) {
         let name = &self.name;
         let scanner = tool_path(Tool::WaylandScanner);
@@ -293,7 +293,7 @@ impl Input {
             ("private-code", code, Role::Source),
         ] {
             plan.push(
-                Step::new("wayland-scanner", scanner, xml, &output)
+                Step::new("wayland-scanner", scanner.as_ref(), xml, &output)
                     .role(role)
                     .args(["--include-core-only", mode])
                     .arg(xml)
@@ -311,7 +311,7 @@ impl Input {
             plan.push(
                 Step::new(
                     "qtwaylandscanner",
-                    tool_path(Tool::QtWaylandScanner),
+                    tool_path(Tool::QtWaylandScanner).as_ref(),
                     xml,
                     output,
                 )

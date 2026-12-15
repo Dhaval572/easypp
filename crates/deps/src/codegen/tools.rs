@@ -68,6 +68,10 @@ tools! {
 }
 
 impl Tool {
+    pub fn is_qt(self) -> bool {
+        self.lookup() == Lookup::Qt
+    }
+
     /// Executable names in search order. Frameworks locate their own tools.
     pub fn path_names(self) -> Vec<&'static str> {
         match self.lookup() {
@@ -114,7 +118,7 @@ impl Tools {
                 continue;
             }
             let tool = need.tool;
-            if tool.lookup() == Lookup::Qt && !uses_qt {
+            if tool.is_qt() && !uses_qt {
                 return Err(format!(
                     "'{owner}' needs Qt code generation, but no Qt installation \
                      was found through its #includes and pkg-config"
@@ -152,7 +156,7 @@ impl Tools {
     }
 
     pub fn uses_qt(&self) -> bool {
-        self.found.keys().any(|tool| tool.lookup() == Lookup::Qt)
+        self.found.keys().any(|tool| tool.is_qt())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (Tool, &Path)> {

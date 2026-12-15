@@ -978,7 +978,11 @@ fn program_variable(tool: Tool) -> String {
 }
 
 fn program_reference(tool: Tool) -> String {
-    format!("${{{}}}", program_variable(tool))
+    match tool {
+        Tool::QtWaylandScanner => "${_easypp_qt_wayland_scanner}".into(),
+        tool if tool.is_qt() => format!("$<TARGET_FILE:Qt6::{}>", tool.name()),
+        _ => format!("${{{}}}", program_variable(tool)),
+    }
 }
 
 /// Use the native plan's tool selection, but resolve paths on the CMake host.
@@ -1081,14 +1085,7 @@ fn qt_resource_sources<'a>(
                 &inputs.translations,
                 &output,
                 format!("easypp_translations_{id}_{index}"),
-                |tool| {
-                    Path::new(match tool {
-                        Tool::LConvert => "$<TARGET_FILE:Qt6::lconvert>",
-                        Tool::LRelease => "$<TARGET_FILE:Qt6::lrelease>",
-                        Tool::Rcc => "$<TARGET_FILE:Qt6::rcc>",
-                        _ => unreachable!("Qt translations use only Linguist and rcc tools"),
-                    })
-                },
+                program_reference,
                 |path| PathBuf::from(build_source_body(project, path)),
             );
         }
@@ -1104,10 +1101,10 @@ fn qt_resource_sources<'a>(
                 inputs,
                 &dir,
                 &format!("{id}_{index}"),
-                Path::new("$<TARGET_FILE:Qt6::rcc>"),
+                Path::new(&program_reference(Tool::Rcc)),
                 |input| {
                     input.bake(
-                        Path::new("$<TARGET_FILE:Qt6::qsb>"),
+                        Path::new(&program_reference(Tool::Qsb)),
                         Path::new(&build_source_body(project, input.source())),
                         &dir,
                         &flags,
@@ -1155,7 +1152,7 @@ fn binding_sources(
         for input in &inputs.dbus {
             let step = input.bindings(
                 &Path::new(&dir).join("dbus"),
-                Path::new("$<TARGET_FILE:Qt6::qdbusxml2cpp>"),
+                Path::new(&program_reference(Tool::QDBusXml2Cpp)),
                 |path| PathBuf::from(build_source_body(project, path)),
                 |path| build_source_body(project, path),
             );
@@ -1180,13 +1177,12 @@ fn binding_sources(
                 build_source_body(project, xml.strip_prefix(&project.root).unwrap_or(xml))
             };
             let mut plan = codegen::Plan::default();
-            input.plan(&mut plan, Path::new(&dir), Path::new(&xml), |tool| {
-                Path::new(match tool {
-                    Tool::WaylandScanner => "${EASYPP_WAYLAND_SCANNER}",
-                    Tool::QtWaylandScanner => "${_easypp_qt_wayland_scanner}",
-                    _ => unreachable!("Wayland uses only the Wayland scanner tools"),
-                })
-            });
+            input.plan(
+                &mut plan,
+                Path::new(&dir),
+                Path::new(&xml),
+                program_reference,
+            );
             emit_plan(w, &plan);
             for step in &plan.steps {
                 sources.push(format!("\"{}\"", step.output.display()));
