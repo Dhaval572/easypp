@@ -19,12 +19,8 @@ impl Input {
         &self.source
     }
 
-    fn pack_path(&self, gen_dir: &Path) -> PathBuf {
-        gen_dir.join("shaders").join(&self.relative)
-    }
-
-    pub fn bake(&self, tool: &Path, source: &Path, gen_dir: &Path, flags: &[&str]) -> Step {
-        let output = self.pack_path(gen_dir);
+    fn bake(&self, tool: &Path, source: &Path, gen_dir: &Path, flags: &[&str]) -> Step {
+        let output = gen_dir.join("shaders").join(&self.relative);
         let depfile = output.with_added_extension("d");
         let extension = self.source.extension().and_then(|ext| ext.to_str());
         let glsl = if extension == Some("comp") {
@@ -86,28 +82,21 @@ pub(crate) fn plan(plan: &mut Plan, inputs: &Inputs, ctx: &Context) {
         inputs,
         ctx.gen_dir,
         &super::component_identifier(ctx.gen_dir),
-        ctx.tools.path(Tool::Rcc),
-        |input| {
-            input
-                .bake(
-                    ctx.tools.path(Tool::Qsb),
-                    input.source(),
-                    ctx.gen_dir,
-                    flags,
-                )
-                .dependencies(shader_dependencies(input.source()))
-        },
+        flags,
+        |tool| ctx.tools.path(tool),
+        |path| (path.to_owned(), shader_dependencies(path)),
     );
 }
 
 /// Plan the shader packs and the resource that embeds them as a single unit.
-pub fn bundle(
+pub fn bundle<P: AsRef<Path>>(
     plan: &mut Plan,
     component: &Inputs,
     gen_dir: &Path,
     id: &str,
-    rcc: &Path,
-    bake: impl Fn(&Input) -> Step,
+    flags: &[&str],
+    tool: impl Fn(Tool) -> P,
+    source: impl Fn(&Path) -> (PathBuf, Vec<PathBuf>),
 ) {
     let output = gen_dir.join("qrc_easypp_shaders.cpp");
     let name = format!("easypp_shaders_{id}");
@@ -117,12 +106,16 @@ pub fn bundle(
         |module| format!("/qt/qml/{}/shaders", module.uri.replace('.', "/")),
     );
     let mut manifest = Manifest::new(gen_dir.join("easypp_shaders.qrc"), &prefix);
+    let qsb = tool(Tool::Qsb);
+    let rcc = tool(Tool::Rcc);
     for input in &component.shaders {
-        let pack = &plan.push(bake(input)).output;
+        let (source, dependencies) = source(input.source());
+        let step = input.bake(qsb.as_ref(), &source, gen_dir, flags);
+        let pack = &plan.push(step.dependencies(dependencies)).output;
         let relative = input.relative.to_string_lossy();
         manifest.add(&relative, &format!("shaders/{relative}"), pack.clone());
     }
-    manifest.compile(plan, rcc, "rcc (shaders)", name, &output);
+    manifest.compile(plan, rcc.as_ref(), "rcc (shaders)", name, &output);
 }
 
 fn shader_dependencies(source: &Path) -> Vec<PathBuf> {

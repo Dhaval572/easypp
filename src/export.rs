@@ -915,14 +915,12 @@ fn qt_resource_sources<'a>(
                 inputs,
                 &dir,
                 &format!("{id}_{index}"),
-                Path::new(&program_reference(Tool::Rcc)),
-                |input| {
-                    input.bake(
-                        Path::new(&program_reference(Tool::Qsb)),
-                        Path::new(&build_source_body(project, input.source())),
-                        &dir,
-                        &flags,
-                    )
+                &flags,
+                program_reference,
+                |path| {
+                    // CMake tracks transitive includes through the generated depfile.
+                    let source = PathBuf::from(build_source_body(project, path));
+                    (source.clone(), vec![source])
                 },
             );
         }
