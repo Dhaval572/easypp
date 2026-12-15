@@ -424,32 +424,14 @@ fn installed_target(
             );
         }
     }
-    let dirs: Vec<_> = lib
-        .system
-        .iter()
-        .filter_map(package::link_dir)
-        .map(|p| export::quoted(&p.to_string_lossy()))
-        .collect();
-    if !dirs.is_empty() {
-        let _ = writeln!(
-            out,
-            "target_link_directories({target} INTERFACE {})",
-            dirs.join(" ")
-        );
-    }
-    let deps: Vec<_> = lib
-        .deps
-        .iter()
-        .map(|dep| format!("{namespace}::{dep}"))
-        .chain(lib.system.iter().map(package::cmake_dep))
-        .collect();
-    if !deps.is_empty() {
-        let _ = writeln!(
-            out,
-            "target_link_libraries({target} INTERFACE {})",
-            deps.join(" ")
-        );
-    }
+    let deps = package::link_dependencies(
+        &mut out,
+        &target,
+        "INTERFACE",
+        lib.deps.iter().map(|dep| format!("{namespace}::{dep}")),
+        &lib.system,
+        |p| export::quoted(&p.to_string_lossy()),
+    );
     if artifact.is_some() && opts.sanitizers() {
         let _ = writeln!(
             out,

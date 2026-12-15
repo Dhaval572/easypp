@@ -1,7 +1,7 @@
 //! `easypp export-cmake`: writes a CMake build for the discovered targets,
 //! with each target defined in its source directory.
 
-use crate::package::{self, cmake_dep, pkg_var};
+use crate::package::{self, pkg_var};
 use easypp_build::{
     builder, cuda,
     project::{GENERATOR_SCRIPT, Kind, Library, Project, Target, shared_export_symbol},
@@ -1487,27 +1487,14 @@ fn link_dependencies<'a>(
     libraries: impl IntoIterator<Item = &'a String>,
     deps: impl IntoIterator<Item = &'a SysDep> + Copy,
 ) {
-    let dirs: BTreeSet<_> = deps
-        .into_iter()
-        .filter_map(package::link_dir)
-        .map(|dir| format!("\"{}\"", project_path_body(dir)))
-        .collect();
-    if !dirs.is_empty() {
-        let _ = writeln!(
-            w,
-            "target_link_directories({target} {scope} {})",
-            list(dirs)
-        );
-    }
-    let links = list(
-        libraries
-            .into_iter()
-            .map(|lib| names.link(lib).to_owned())
-            .chain(deps.into_iter().map(cmake_dep)),
+    package::link_dependencies(
+        w,
+        target,
+        scope,
+        libraries.into_iter().map(|lib| names.link(lib).to_owned()),
+        deps,
+        |dir| format!("\"{}\"", project_path_body(dir)),
     );
-    if !links.is_empty() {
-        let _ = writeln!(w, "target_link_libraries({target} {scope} {links})");
-    }
 }
 
 fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTargets<'_>) -> bool {

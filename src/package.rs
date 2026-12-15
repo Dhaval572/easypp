@@ -180,7 +180,7 @@ fn qt_component(name: &str) -> Option<&str> {
         .or_else(|| name.strip_prefix("Qt6"))
 }
 
-pub(crate) fn cmake_dep(dep: &SysDep) -> String {
+fn cmake_dep(dep: &SysDep) -> String {
     match dep {
         SysDep::Pkg(name) if kde::is_native(name) => name.clone(),
         SysDep::Pkg(name) => qt_component(name).map_or_else(
@@ -279,11 +279,35 @@ pub(crate) fn cmake_dependencies<'a>(
     }
 }
 
-pub(crate) fn link_dir(dep: &SysDep) -> Option<&Path> {
-    match dep {
-        SysDep::Lib { dir, .. } => dir.as_deref(),
-        _ => None,
+/// Emit the CMake link interface and return it for imported module metadata.
+pub(crate) fn link_dependencies<'a>(
+    w: &mut String,
+    target: &str,
+    scope: &str,
+    libraries: impl Iterator<Item = String>,
+    deps: impl IntoIterator<Item = &'a SysDep> + Copy,
+    directory: impl Fn(&Path) -> String,
+) -> Vec<String> {
+    let dirs: BTreeSet<_> = deps
+        .into_iter()
+        .filter_map(|dep| match dep {
+            SysDep::Lib { dir: Some(dir), .. } => Some(directory(dir)),
+            _ => None,
+        })
+        .collect();
+    if !dirs.is_empty() {
+        let dirs = dirs.into_iter().collect::<Vec<_>>().join(" ");
+        let _ = writeln!(w, "target_link_directories({target} {scope} {dirs})");
     }
+    let links: Vec<_> = libraries.chain(deps.into_iter().map(cmake_dep)).collect();
+    if !links.is_empty() {
+        let _ = writeln!(
+            w,
+            "target_link_libraries({target} {scope} {})",
+            links.join(" ")
+        );
+    }
+    links
 }
 
 pub(crate) fn pkg_config(
