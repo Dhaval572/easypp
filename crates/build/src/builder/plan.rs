@@ -9,7 +9,7 @@ use super::{mtime, object_path, path_str};
 use crate::project::{BuildInputs, Kind, Project, Target};
 use easypp_core::{
     generated,
-    layout::{BIN_DIR, BUILD_DIR, ExecutableSelection, TESTS_DIR},
+    layout::{BUILD_DIR, ExecutableSelection},
     options::Options,
 };
 use easypp_deps::{
@@ -298,9 +298,7 @@ impl<'a> BuildPlan<'a> {
         } else {
             self.hash_editor_templates(&directory, &mut key);
         }
-        project.executables.binaries.hash(&mut key);
-        project.executables.tests.hash(&mut key);
-        project.executables.name.hash(&mut key);
+        project.executables.hash(&mut key);
         let key = key.finish();
         // Older versions wrote it under build/, where a stale copy can confuse editors.
         let _ = generated::remove_file(&Path::new(BUILD_DIR).join(COMPILE_DB));
@@ -330,22 +328,8 @@ impl<'a> BuildPlan<'a> {
                 let Some(file) = entry["file"].as_str().map(Path::new) else {
                     return false;
                 };
-                let unselected = (!project.executables.binaries && file.starts_with(BIN_DIR))
-                    || (!project.executables.tests && file.starts_with(TESTS_DIR));
-                let other_name = project.executables.name.as_ref().is_some_and(|name| {
-                    [BIN_DIR, TESTS_DIR].into_iter().any(|dir| {
-                        file.strip_prefix(dir)
-                            .ok()
-                            .and_then(|path| path.iter().next())
-                            .and_then(|entry| {
-                                easypp_core::source::executable_name(
-                                    &project.root.join(dir).join(entry),
-                                )
-                            })
-                            .is_some_and(|entry| entry != *name)
-                    })
-                });
-                let keep = (unselected || other_name) && project.root.join(file).is_file();
+                let keep = !project.executables.includes(&project.root, file)
+                    && project.root.join(file).is_file();
                 if keep {
                     preserved.push(file.to_path_buf());
                 }

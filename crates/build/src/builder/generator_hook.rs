@@ -312,16 +312,7 @@ pub(crate) fn generate(
         }
         return Ok(Generated::default());
     };
-    plans.retain(|_, plan| {
-        let component = &plan.task.component;
-        component.starts_with(LIBS_DIR)
-            || (selection
-                .directories()
-                .any(|dir| component.starts_with(dir))
-                && selection.name.as_ref().is_none_or(|selected| {
-                    executable_name(&root.join(component)).as_ref() == Some(selected)
-                }))
-    });
+    plans.retain(|_, plan| selection.includes(root, &plan.task.component));
 
     let mut generated = Generated::from_plans(&plans);
     if let Generation::Watch(paths) = mode {

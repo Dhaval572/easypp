@@ -13,7 +13,7 @@ pub const BIN_DIR: &str = "src/bin";
 pub const TESTS_DIR: &str = "src/tests";
 pub const THIRDPARTY_DIR: &str = "src/thirdparty";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ExecutableSelection {
     pub binaries: bool,
     pub tests: bool,
@@ -27,8 +27,32 @@ impl ExecutableSelection {
         name: None,
     };
 
-    pub fn directories(&self) -> impl Iterator<Item = &'static str> {
+    fn choices(&self) -> [(bool, &'static str); 2] {
         [(self.binaries, BIN_DIR), (self.tests, TESTS_DIR)]
+    }
+
+    /// Libraries are always in scope. For executables, match the top-level
+    /// source file or directory even when given a source deep inside it.
+    pub fn includes(&self, root: &Path, source: &Path) -> bool {
+        for (enabled, dir) in self.choices() {
+            let Ok(path) = source.strip_prefix(dir) else {
+                continue;
+            };
+            if !enabled {
+                return false;
+            }
+            if let Some(name) = &self.name
+                && let Some(entry) = path.iter().next()
+            {
+                return crate::source::executable_name(&root.join(dir).join(entry))
+                    .is_none_or(|found| found == *name);
+            }
+        }
+        true
+    }
+
+    pub fn directories(&self) -> impl Iterator<Item = &'static str> {
+        self.choices()
             .into_iter()
             .filter_map(|(selected, dir)| selected.then_some(dir))
     }
