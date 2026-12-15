@@ -1,18 +1,22 @@
 //! Flex and Bison sources discovered inside a library or executable folder.
 
-use crate::codegen::{Plan, Role, Step, Tool};
+use crate::codegen::{Plan, Role, Step, Tool, arg};
 use easypp_core::source::Lang;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const C_FLAGS: &[&str] = &[
-    "-std=gnu17",
-    "-Wno-unused-function",
-    "-Wno-unused-but-set-variable",
-    "-Wno-error",
-];
-pub const CPP_FLAGS: &[&str] = &["-Wno-error"];
+pub fn flags(lang: Lang) -> &'static [&'static str] {
+    match lang {
+        Lang::Cpp => &["-Wno-error"],
+        _ => &[
+            "-std=gnu17",
+            "-Wno-unused-function",
+            "-Wno-unused-but-set-variable",
+            "-Wno-error",
+        ],
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Generator {
@@ -51,50 +55,56 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn source_name(&self) -> String {
-        let kind = match self.generator {
-            Generator::Flex => "lex",
-            Generator::Bison => "tab",
-        };
-        let extension = if self.lang == Lang::Cpp { "cpp" } else { "c" };
-        format!("{}.{kind}.{extension}", self.stem)
-    }
-
-    pub fn header_name(&self) -> Option<String> {
-        let extension = if self.lang == Lang::Cpp { "hpp" } else { "h" };
-        let kind = match self.generator {
-            Generator::Bison => "tab",
-            Generator::Flex if !self.cpp_skeleton => "lex",
-            Generator::Flex => return None,
-        };
-        Some(format!("{}.{kind}.{extension}", self.stem))
-    }
-
-    pub fn private_output_dir(&self, directory: &Path) -> Option<PathBuf> {
+    fn private_output_dir(&self, directory: &Path, stem: &str) -> Option<PathBuf> {
         self.tracks_auxiliary()
-            .then(|| directory.join(format!("{}.bison", self.stem)))
+            .then(|| directory.join(format!("{stem}.bison")))
     }
 
     pub fn tracks_auxiliary(&self) -> bool {
         self.generator == Generator::Bison && self.cpp_skeleton
     }
 
-    pub fn arguments(&self, source: &str, header: Option<&str>, input: &str) -> Vec<String> {
-        let mut args = vec!["-o".into(), source.into()];
+    /// Only the stem is literal text. The directory and input may contain CMake variables.
+    pub fn step(
+        &self,
+        directory: &Path,
+        program: &str,
+        input: &Path,
+        literal: impl Fn(&str) -> String,
+    ) -> Step {
+        let stem = literal(&self.stem);
+        let private = self.private_output_dir(directory, &stem);
+        let dir = private.as_deref().unwrap_or(directory);
+        let kind = match self.generator {
+            Generator::Flex => "lex",
+            Generator::Bison => "tab",
+        };
+        let base = dir.join(format!("{stem}.{kind}"));
+        let cpp = self.lang == Lang::Cpp;
+        let output = base.with_added_extension(if cpp { "cpp" } else { "c" });
+        let mut step = Step::new(self.generator.tool(), program, input, &output)
+            .role(Role::Source)
+            .track_auxiliary(private.is_some())
+            .arg("-o")
+            .arg(output);
         if self.cpp_skeleton {
-            args.push(match self.generator {
-                Generator::Flex => "--c++".into(),
-                Generator::Bison => "--language=c++".into(),
+            step = step.arg(match self.generator {
+                Generator::Flex => "--c++",
+                Generator::Bison => "--language=c++",
             });
         }
-        if let Some(header) = header {
-            args.push(match self.generator {
-                Generator::Bison => format!("--defines={header}"),
-                Generator::Flex => format!("--header-file={header}"),
-            });
+        let header = base.with_added_extension(if cpp { "hpp" } else { "h" });
+        let option = match self.generator {
+            Generator::Bison => Some("--defines"),
+            Generator::Flex if !self.cpp_skeleton => Some("--header-file"),
+            Generator::Flex => None,
+        };
+        if let Some(option) = option {
+            step = step
+                .arg(format!("{option}={}", arg(&header)))
+                .also_writes(header);
         }
-        args.extend(["--".into(), input.into()]);
-        args
+        step.arg("--").arg(input)
     }
 }
 
@@ -161,33 +171,18 @@ pub fn include_dirs(inputs: &[Input], directory: &Path) -> Vec<PathBuf> {
         .chain(
             inputs
                 .iter()
-                .filter_map(|input| input.private_output_dir(directory)),
+                .filter_map(|input| input.private_output_dir(directory, &input.stem)),
         )
         .collect()
 }
 
 pub fn plan(plan: &mut Plan, inputs: &[Input], directory: &Path) {
     for input in inputs {
-        let private = input.private_output_dir(directory);
-        let outputs = private.as_deref().unwrap_or(directory);
-        let output = outputs.join(input.source_name());
-        let header = input.header_name().map(|name| outputs.join(name));
-        let tool = input.generator.tool();
-        let arguments = input.arguments(
-            &output.to_string_lossy(),
-            header
-                .as_ref()
-                .map(|path| path.to_string_lossy())
-                .as_deref(),
-            &input.path.to_string_lossy(),
-        );
-        let mut step = Step::new(tool, tool, &input.path, output)
-            .role(Role::Source)
-            .args(arguments)
-            .track_auxiliary(private.is_some());
-        if let Some(header) = header {
-            step = step.also_writes(header);
-        }
-        plan.push(step);
+        plan.push(input.step(
+            directory,
+            input.generator.tool(),
+            &input.path,
+            str::to_owned,
+        ));
     }
 }

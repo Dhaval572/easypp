@@ -1209,7 +1209,7 @@ fn binding_sources(
                 |path| build_source_body(project, path),
             );
             emit_command(w, &step);
-            let outputs = std::iter::once(&step.output).chain(&step.additional_outputs);
+            let outputs = step.outputs();
             sources.extend(outputs.map(|p| format!("\"{}\"", p.display())));
         }
         dirs.push(dir);
@@ -1309,31 +1309,25 @@ fn grammar_sources(
     if inputs.is_empty() {
         return Vec::new();
     }
-    let dir = format!("${{CMAKE_CURRENT_BINARY_DIR}}/easypp-grammar/{target}");
+    let dir = binding_directory("grammar", target);
     let mut include_dirs = vec![dir.clone()];
     for (index, input) in inputs.iter().enumerate() {
-        let variable = program_variable(input.generator.code_generator());
-        let private = input.private_output_dir(Path::new(""));
-        let output_dir = private.as_ref().map_or_else(
-            || dir.clone(),
-            |private| format!("{dir}/{}", quoted_body(&private.to_string_lossy())),
-        );
-        let source = format!("{output_dir}/{}", quoted_body(&input.source_name()));
-        let header = input
-            .header_name()
-            .map(|name| format!("{output_dir}/{}", quoted_body(&name)));
-        let outputs = std::iter::once(&source)
-            .chain(header.as_ref())
-            .map(|path| format!("\"{path}\""))
-            .collect::<Vec<_>>();
+        let program = program_reference(input.generator.code_generator());
         let input_path = build_source_body(project, &input.path);
-        let args = input.arguments(&source, header.as_deref(), &input_path);
-        if private.is_some() {
+        let step = input.step(
+            Path::new(&dir),
+            &program,
+            Path::new(&input_path),
+            quoted_body,
+        );
+        let outputs = || step.outputs().map(|path| format!("\"{}\"", path.display()));
+        if step.track_auxiliary {
+            let output_dir = step.output.parent().unwrap().display().to_string();
             let _ = writeln!(
                 w,
-                "add_custom_target({bison_prefix}{target}.{index}\n  COMMAND \"${{CMAKE_COMMAND}}\" \"-Dparser_dir={output_dir}\" \"-Dgrammar={input_path}\" \"-Dbison=${{{variable}}}\" \"-Darguments={}\" -P \"${{PROJECT_SOURCE_DIR}}/{BISON_OUTPUTS}\"\n  BYPRODUCTS {}\n  COMMENT \"Checking Bison outputs for {input_path}\"\n  VERBATIM)",
-                args.join(";"),
-                list(outputs.iter().cloned()),
+                "add_custom_target({bison_prefix}{target}.{index}\n  COMMAND \"${{CMAKE_COMMAND}}\" \"-Dparser_dir={output_dir}\" \"-Dgrammar={input_path}\" \"-Dbison={program}\" \"-Darguments={}\" -P \"${{PROJECT_SOURCE_DIR}}/{BISON_OUTPUTS}\"\n  BYPRODUCTS {}\n  COMMENT \"Checking Bison outputs for {input_path}\"\n  VERBATIM)",
+                step.cmd[1..].join(";"),
+                list(outputs()),
             );
             let _ = writeln!(
                 w,
@@ -1341,24 +1335,15 @@ fn grammar_sources(
             );
             include_dirs.push(output_dir);
         } else {
-            let _ = writeln!(
-                w,
-                "add_custom_command(OUTPUT {} COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"{output_dir}\" COMMAND \"${{{variable}}}\" {} DEPENDS \"{input_path}\" \"${{{variable}}}\" VERBATIM)",
-                list(outputs.iter().cloned()),
-                cmake_arguments(args),
-            );
+            emit_command(w, &step);
         }
-        let flags = if input.lang == Lang::Cpp {
-            grammar::CPP_FLAGS
-        } else {
-            grammar::C_FLAGS
-        };
-        let flags = flags.join(";");
+        let source = step.output.display();
+        let flags = grammar::flags(input.lang).join(";");
         let _ = writeln!(
             w,
             "set_source_files_properties(\"{source}\" PROPERTIES COMPILE_OPTIONS \"{flags}\")"
         );
-        sources.extend(outputs);
+        sources.extend(outputs());
     }
     include_dirs
 }

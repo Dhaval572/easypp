@@ -111,6 +111,10 @@ impl Step {
         }
     }
 
+    pub fn outputs(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.output).chain(&self.additional_outputs)
+    }
+
     pub fn stage(mut self, stage: Stage) -> Self {
         self.stage = stage;
         self
@@ -246,7 +250,7 @@ impl Plan {
     pub fn written_files(&self) -> impl Iterator<Item = &Path> {
         self.steps
             .iter()
-            .flat_map(|step| std::iter::once(&step.output).chain(&step.additional_outputs))
+            .flat_map(Step::outputs)
             .chain(self.files.iter().map(|file| &file.path))
             .map(PathBuf::as_path)
     }

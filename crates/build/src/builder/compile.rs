@@ -397,11 +397,7 @@ fn source_class_flags(
         cmd.extend(WARNINGS.map(String::from));
     }
     if class.grammar {
-        let flags = if lang == Lang::Cpp {
-            grammar::CPP_FLAGS
-        } else {
-            grammar::C_FLAGS
-        };
+        let flags = grammar::flags(lang);
         cmd.extend(flags.iter().map(|flag| (*flag).to_owned()));
     }
     if opts.release {
