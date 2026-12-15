@@ -532,8 +532,8 @@ fn discover(
             (lib, scan)
         })
         .collect();
-    resolver.expand_macros(
-        &includes,
+    includes.expand_macros(
+        &resolver,
         scans.iter_mut().map(|(lib, scan)| {
             let flags = (!scan.macro_sources.is_empty())
                 .then(|| includes.codegen_include(&crate::builder::lib_key(&lib.name)))
@@ -569,8 +569,8 @@ fn discover(
             (target, scan)
         })
         .collect();
-    resolver.expand_macros(
-        &includes,
+    includes.expand_macros(
+        &resolver,
         scans.iter_mut().map(|(target, scan)| {
             let mut flags = Vec::new();
             if !scan.macro_sources.is_empty() {

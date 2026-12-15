@@ -1,6 +1,6 @@
 //! Lightweight include discovery with compiler expansion for macro includes.
 
-use super::{HeaderCheck, Library, include_probe::IncludeProbe};
+use super::{HeaderCheck, Library};
 use crate::{cache::IncludeIndex, modules::Modules};
 use easypp_core::{
     layout::LIBS_DIR,
@@ -145,7 +145,7 @@ impl Resolver {
             .to_string()
     }
 
-    fn owner(&self, canonical: &Path) -> Option<&str> {
+    pub(super) fn owner(&self, canonical: &Path) -> Option<&str> {
         let generated_library = self
             .canonical_generated_root
             .as_ref()
@@ -296,29 +296,6 @@ impl Resolver {
             defines_main,
             macro_sources,
             generated: generated.map(Path::to_path_buf),
-        }
-    }
-
-    /// Probe all components in this discovery phase with one worker queue.
-    pub(super) fn expand_macros<'a>(
-        &self,
-        probe: &IncludeProbe<'_>,
-        components: impl Iterator<Item = (Option<&'a str>, &'a mut Scan, Vec<String>)>,
-    ) {
-        let components: Vec<_> = components.collect();
-        let headers = probe.headers(
-            components
-                .iter()
-                .map(|(library, scan, flags)| (*library, &**scan, flags.as_slice())),
-        );
-        for ((own_lib, scan, _), paths) in components.into_iter().zip(headers) {
-            for path in paths {
-                if let Some(lib) = self.owner(&path)
-                    && Some(lib) != own_lib
-                {
-                    scan.libs.insert(lib.to_owned());
-                }
-            }
         }
     }
 }

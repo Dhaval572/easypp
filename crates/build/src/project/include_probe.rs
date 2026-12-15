@@ -1,6 +1,9 @@
 //! Compiler dependency probes for macro-expanded includes and their cached results.
 
-use super::{component_compile_flags, includes::Scan};
+use super::{
+    component_compile_flags,
+    includes::{Resolver, Scan},
+};
 use crate::builder;
 use easypp_core::project_config::{self, CompileRule};
 use easypp_core::{depfile, generated, options::Options, parallel, process, source::Lang, ui};
@@ -41,18 +44,19 @@ impl<'a> IncludeProbe<'a> {
         }
     }
 
-    pub(super) fn headers<'s>(
+    /// One worker queue for all components that need compiler expansion.
+    pub(super) fn expand_macros<'s>(
         &self,
-        scans: impl Iterator<Item = (Option<&'s str>, &'s Scan, &'s [String])>,
-    ) -> Vec<HashSet<PathBuf>> {
-        let scans: Vec<_> = scans.collect();
-        let mut headers = vec![HashSet::new(); scans.len()];
-        if scans
-            .iter()
-            .all(|(_, scan, _)| scan.macro_sources.is_empty())
-        {
-            return headers;
+        resolver: &Resolver,
+        scans: impl Iterator<Item = (Option<&'s str>, &'s mut Scan, Vec<String>)>,
+    ) {
+        let scans: Vec<_> = scans
+            .filter(|(_, scan, _)| !scan.macro_sources.is_empty())
+            .collect();
+        if scans.is_empty() {
+            return;
         }
+        let mut headers = vec![HashSet::new(); scans.len()];
         let mut cache = self.cache.as_ref().map(|cache| {
             cache
                 .get_or_init(|| RefCell::new(ProbeCache::load(self.opts, self.system)))
@@ -60,10 +64,7 @@ impl<'a> IncludeProbe<'a> {
         });
         let mut inputs = HashMap::new();
         let mut jobs = Vec::new();
-        for (index, (library, scan, extra_flags)) in scans.into_iter().enumerate() {
-            if scan.macro_sources.is_empty() {
-                continue;
-            }
+        for (index, (library, scan, extra_flags)) in scans.iter().enumerate() {
             let dependencies = scan
                 .external
                 .iter()
@@ -80,7 +81,7 @@ impl<'a> IncludeProbe<'a> {
                 self.system,
                 self.opts,
                 &dependencies,
-                library,
+                *library,
             ));
             flags.extend_from_slice(extra_flags);
             for src in scan
@@ -152,7 +153,15 @@ impl<'a> IncludeProbe<'a> {
                 }
             }
         }
-        headers
+        for ((own, scan, _), paths) in scans.into_iter().zip(headers) {
+            scan.libs.extend(
+                paths
+                    .iter()
+                    .filter_map(|path| resolver.owner(path))
+                    .filter(|&name| Some(name) != own)
+                    .map(str::to_owned),
+            );
+        }
     }
 
     pub(super) fn codegen_include(&self, key: &str) -> String {
