@@ -940,48 +940,40 @@ fn link_order(
 
 /// Orders libraries so that dependencies come first; fails on cycles.
 fn topo_order(libs: &BTreeMap<String, Library>) -> Result<Vec<String>, String> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum State {
-        Visiting,
-        Done,
-    }
-
-    fn visit(
-        name: &str,
-        libs: &BTreeMap<String, Library>,
-        state: &mut HashMap<String, State>,
-        path: &mut Vec<String>,
+    fn visit<'a>(
+        name: &'a str,
+        libs: &'a BTreeMap<String, Library>,
+        state: &mut HashMap<&'a str, Option<usize>>,
+        path: &mut Vec<&'a str>,
         out: &mut Vec<String>,
     ) -> Result<(), String> {
-        match state.get(name) {
-            Some(State::Done) => return Ok(()),
-            Some(State::Visiting) => {
-                let start = path.iter().position(|p| p == name).unwrap();
-                let mut cycle = path[start..].to_vec();
-                cycle.push(name.to_string());
-                return Err(format!(
-                    "circular dependency between libraries: {}\n       \
-                     Move the shared code into its own library that both can use.",
-                    cycle.join(" -> ")
-                ));
-            }
-            None => {}
+        // Active libraries record their position in the path. Completed ones have no position.
+        if let Some(position) = state.get(name) {
+            let Some(start) = *position else {
+                return Ok(());
+            };
+            return Err(format!(
+                "circular dependency between libraries: {} -> {name}\n       \
+                 Move the shared code into its own library that both can use.",
+                path[start..].join(" -> ")
+            ));
         }
-        state.insert(name.to_string(), State::Visiting);
-        path.push(name.to_string());
+        state.insert(name, Some(path.len()));
+        path.push(name);
         for dep in &libs[name].deps {
             visit(dep, libs, state, path, out)?;
         }
         path.pop();
-        state.insert(name.to_string(), State::Done);
-        out.push(name.to_string());
+        state.insert(name, None);
+        out.push(name.to_owned());
         Ok(())
     }
 
     let mut state = HashMap::new();
+    let mut path = Vec::new();
     let mut out = Vec::new();
     for name in libs.keys() {
-        visit(name, libs, &mut state, &mut Vec::new(), &mut out)?;
+        visit(name, libs, &mut state, &mut path, &mut out)?;
     }
     Ok(out)
 }
