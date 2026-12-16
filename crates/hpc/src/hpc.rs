@@ -57,18 +57,8 @@ impl Config {
                 if !quiet {
                     ui::status("Loading", name);
                 }
-                env = env.apply(lmod, ["load", name], quiet)?;
+                env = env.load(lmod, name, quiet)?;
             }
-        }
-        if let Some(name) = self
-            .lmod
-            .modules
-            .iter()
-            .find(|name| !env.loaded().any(|item| item == *name))
-        {
-            return Err(format!(
-                "{name} is not active after loading the HPC module stack"
-            ));
         }
         Ok(env)
     }

@@ -101,7 +101,22 @@ impl Environment {
                 OsStr::from_bytes(&entry[index + 1..]).to_owned(),
             );
         }
-        Ok(Self(values))
+        let next = Self(values);
+        if let Some(old) = self
+            .loaded()
+            .find(|old| !next.loaded().any(|name| name == *old))
+        {
+            return Err(format!("Lmod {operation} would unload active module {old}"));
+        }
+        Ok(next)
+    }
+
+    pub fn load(&self, lmod: &OsStr, name: &str, quiet: bool) -> Result<Self, String> {
+        let next = self.apply(lmod, ["load", name], quiet)?;
+        if !next.loaded().any(|item| item == name) {
+            return Err(format!("{name} is not active after Lmod load"));
+        }
+        Ok(next)
     }
 
     pub fn reexec(&self) -> Result<(), String> {

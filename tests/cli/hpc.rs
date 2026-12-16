@@ -82,7 +82,14 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
             .env("LMOD_CMD", p.dir.join("tools/lmod"))
             .env("PATH", &path)
             .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
-            .env_remove("LOADEDMODULES")
+            .env(
+                "LOADEDMODULES",
+                if p.exists("active-compiler") {
+                    "compiler/1"
+                } else {
+                    ""
+                },
+            )
             .env_remove("MODULEPATH")
             .env_remove("PKG_CONFIG_PATH")
             .env("PKG_CONFIG_LIBDIR", p.dir.join("missing"))
@@ -96,6 +103,14 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
     assert!(generated.contains("modules = ["), "{generated}");
     let replayed = run(1, &["--no-provision"]);
     assert!(replayed.status.success(), "{}", text(&replayed));
+
+    p.write("active-compiler", "");
+    let displaced = run(1, &["--no-provision"]);
+    assert!(!displaced.status.success(), "{}", text(&displaced));
+    for name in ["compiler/1", "mpi/OpenMPI/1"] {
+        assert!(text(&displaced).contains(name), "{}", text(&displaced));
+    }
+    p.remove("active-compiler");
 
     let edited = "# use a different installation\n[lmod]\nmodules = [\"mpi/OpenMPI/2\"]\n";
     p.write("hpc.conf", edited);
@@ -273,7 +288,7 @@ esac
     let diagnostics = text(&output);
     for line in [
         "math/Transform/1 supplies <transform3.h>: compile and link probe passed",
-        "rejecting math/Transform/2 for <transform3.h>: it would unload part of the active stack",
+        "rejecting math/Transform/2 for <transform3.h>: Lmod load math/Transform/2 would unload active module compiler/Base/1",
         "rejecting math/Transform/3 for <transform3.h>: compile and link probe failed",
         "missing-transform-fixture",
     ] {

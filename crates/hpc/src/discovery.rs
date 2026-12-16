@@ -184,14 +184,13 @@ pub(super) fn resolve(
             for module in visible {
                 let reject =
                     |why: &str| trace(format_args!("rejecting {module} for {label}: {why}"));
-                let Ok(proposed) = active.apply(lmod, ["load", module], true) else {
-                    reject("Lmod load failed");
-                    continue;
+                let proposed = match active.load(lmod, module, true) {
+                    Ok(env) => env,
+                    Err(reason) => {
+                        reject(&reason);
+                        continue;
+                    }
                 };
-                if let Err(reason) = check_stack(&active, &proposed, module) {
-                    reject(reason);
-                    continue;
-                }
                 let (found, details) = probe(&proposed, &missing, Some((index, module)))?;
                 let probe_kind = match requirement.probe {
                     Probe::Header(_) => "compile and link probe",
@@ -260,13 +259,7 @@ pub(super) fn resolve(
                             [OsStr::new("use"), easybuild.module_path().as_os_str()],
                             false,
                         )?
-                        .apply(lmod, ["load", &recipe.module], false)?;
-                    if check_stack(&active, &proposed, &recipe.module).is_err() {
-                        return Err(format!(
-                            "{} cannot be loaded without changing the active stack",
-                            recipe.module
-                        ));
-                    }
+                        .load(lmod, &recipe.module, false)?;
                     let (found, details) =
                         probe(&proposed, &missing, Some((index, &recipe.module)))?;
                     if !found.contains(&index) {
@@ -308,21 +301,6 @@ pub(super) fn resolve(
         }
     }
     Ok((if adopted { active } else { environment }, recipes))
-}
-
-fn check_stack(
-    active: &Environment,
-    proposed: &Environment,
-    module: &str,
-) -> Result<(), &'static str> {
-    let loaded: BTreeSet<_> = proposed.loaded().collect();
-    if !loaded.contains(module) {
-        return Err("Lmod did not load the requested module");
-    }
-    if !active.loaded().all(|old| loaded.contains(old)) {
-        return Err("it would unload part of the active stack");
-    }
-    Ok(())
 }
 
 fn trace_details(details: &str) {
