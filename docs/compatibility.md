@@ -76,6 +76,35 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Two-node MPI and frozen replay on December 16, 2026
+
+The static Linux binary from `cd219b6` had SHA-256
+`38900c60d6dc97d0343938f787746ea65063d1960de602dcfafe93b3c967324a`.
+Both clusters ran the same [MPI integration example](https://github.com/tcanabrava/easypp-examples/tree/2c3b92ab9e715a695cbdf93c5406b71ecc69b38a/hpc/mpi/hpc-pi)
+with `toolchain/gompi/2023b`, GCC, two CPUs per task and one rank per node.
+Slurm accounting confirmed a one-node build step and a two-node execution
+step for each job.
+
+| Cluster | Job | Nodes | CPU | Modulefiles hashed | Installed recipes hashed |
+| --- | --- | --- | --- | ---: | ---: |
+| Iris | `6543653` | `iris-188`, `iris-189` | Xeon Platinum 8180M | 102 | 99 |
+| Aion | `16841302` | `aion-0293`, `aion-0303` | EPYC 7H12 | 103 | 100 |
+
+Both runs printed `3.14159265358994` on two MPI ranks. Aion also loaded the
+previously installed xxHash module. Each job ran `easypp run --release
+--no-provision`, recorded a build report, then replayed it with `--frozen`
+in the same allocation. Both accepted the unchanged environment and rejected
+a comment added to a private test modulefile without changing its name.
+This exercise covered installed recipes and skipped new EasyBuild installations.
+
+A separate local CUDA run started with `CUDA_VISIBLE_DEVICES=-1`. With
+the RTX A500 visible, the same checkout automatically changed from the
+nvcc default to `sm_86`, rebuilt its CUDA objects and ran the test kernel
+successfully. Switching between two GPU generations was tested with
+simulated devices.
+
+#### Single-node CUDA and EasyBuild on December 11, 2026
+
 The `e5d9e90` build passed on both ULHPC clusters on December 11, 2026.
 
 | Cluster | Workflow | Result |
