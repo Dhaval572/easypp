@@ -39,16 +39,7 @@ cmake --install sdk-build
         board,
         &config.replace("/usr/", &format!("{}/", sdk.display())),
     );
-    let build = || {
-        let out = Command::new(easypp())
-            .current_dir(&project.dir)
-            .env("PATH", &path)
-            .args(["build", "--board", "gba"])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", text(&out));
-        text(&out)
-    };
+    let build = || build_board(&project, "gba", &path);
     build();
     assert!(project.exists("build/debug/gen/project/src/firmware/gba/spritesheet_wave.inc"));
     let rom = project.dir.join("build/firmware/gba/debug/firmware.gba");
@@ -88,15 +79,29 @@ fn nes_example_builds_with_pinned_llvm_mos() {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
+    let build = || build_board(&project, "nes", &path);
+    build();
+    let rom = project.dir.join("build/firmware/nes/debug/firmware.nes");
+    let linked = fs::read(rom.with_extension("elf")).unwrap();
+    assert!(linked.starts_with(b"NES\x1a"), "output is not an iNES ROM");
+    assert_eq!(fs::read(&rom).unwrap(), linked);
+    assert!(!build().contains("Copying"));
+    fs::remove_file(&rom).unwrap();
+    let restored = build();
+    assert!(!restored.contains("Linking"), "{restored}");
+    assert_eq!(fs::read(&rom).unwrap(), linked);
+}
+
+fn build_board(project: &Project, board: &str, path: &std::ffi::OsStr) -> String {
     let out = Command::new(easypp())
         .current_dir(&project.dir)
-        .env("PATH", &path)
-        .args(["build", "--board", "nes"])
+        .env("PATH", path)
+        .args(["build", "--board", board])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    let rom = fs::read(project.dir.join("build/firmware/nes/debug/firmware.nes")).unwrap();
-    assert_eq!(&rom[..4], b"NES\x1a", "output is not an iNES ROM");
+    let log = text(&out);
+    assert!(out.status.success(), "{log}");
+    log
 }
 
 #[test]

@@ -91,7 +91,9 @@ run = { command = ["my-emulator", "{rom}"] }
 ```
 
 This produces `firmware.hex` and `firmware.rom` alongside `firmware.elf`.
-The extension `elf` is reserved for the linker output.
+The extension `elf` is reserved for the linker output. Use `format = "copy"`
+when the linker already produces the desired bytes. Easypp only requires
+`objcopy` if at least one output needs conversion.
 
 `easypp doctor --board NAME` prints the resolved definition, including
 inherited keys and which linker script and startup code apply, and checks
@@ -168,10 +170,13 @@ cargo test --locked --test cli nes_example_builds_with_pinned_llvm_mos -- --igno
 ```
 
 The test downloads the pinned llvm-mos v23.0.1 release and verifies its
-sha256. Set `MOS_TOOLCHAIN` to an installed toolchain root to skip the
-download. The linker already writes a complete iNES ROM, so the board uses
+sha256. Set `MOS_TOOLCHAIN` to the full LLVM-MOS SDK root to skip the
+download. The example needs the SDK's `mos-nes-nrom.cfg`, `nes.h`, and
+startup libraries in addition to the compiler.
+
+The linker already writes a complete iNES ROM, so the board uses
 `outputs = [{ format = "copy", extension = "nes" }]` to name it
-`firmware.nes`; Mesen runs it with `easypp run --board nes`.
+`firmware.nes`. Run it in Mesen with `easypp run --board nes`.
 
 ## Linux kernel modules
 

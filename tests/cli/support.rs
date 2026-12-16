@@ -47,7 +47,10 @@ impl Project {
         fs::create_dir(&project.dir).unwrap();
         let mut copy = Command::new("cp");
         copy.arg("-a");
-        for entry in fs::read_dir(example).unwrap() {
+        let entries = fs::read_dir(example).unwrap_or_else(|error| {
+            panic!("cannot read example {}: {error}. Check the example catalog checkout or EASYPP_EXAMPLES_DIR", example.display())
+        });
+        for entry in entries {
             let entry = entry.unwrap();
             if !matches!(
                 entry.file_name().to_str(),
