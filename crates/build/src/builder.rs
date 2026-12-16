@@ -304,6 +304,17 @@ enum LinkKind {
     Shared,
 }
 
+impl BuildPlan<'_> {
+    /// The project libraries actually passed to the linker, excluding header-only inputs.
+    pub fn linked_libraries(&self, build: &BuildInputs) -> impl Iterator<Item = PathBuf> {
+        build
+            .libs
+            .iter()
+            .filter(|name| self.libs[name.as_str()].produces_library(self.opts))
+            .map(|name| library_path(self.opts, name))
+    }
+}
+
 /// Append inputs in linker order and track the same files for incremental builds.
 fn link(
     plan: &BuildPlan<'_>,
@@ -316,12 +327,7 @@ fn link(
     let opts = plan.opts;
     let project = plan.project;
     cmd.extend(inputs.iter().map(|path| path_str(path)));
-    let mut paths = build
-        .libs
-        .iter()
-        .filter(|name| plan.libs[name.as_str()].produces_library(opts))
-        .map(|name| library_path(opts, name))
-        .peekable();
+    let mut paths = plan.linked_libraries(build).peekable();
     let shared = opts.shared && paths.peek().is_some();
     if shared {
         if matches!(kind, LinkKind::Program(..)) {

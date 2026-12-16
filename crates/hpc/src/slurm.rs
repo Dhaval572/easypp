@@ -4,6 +4,8 @@ use crate::hpc::replay_stack;
 use crate::progress;
 use easypp_core::{generated, ui};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -66,6 +68,7 @@ pub struct Prepared {
     pub executable: PathBuf,
     pub qml: bool,
     mpi: bool,
+    sha256: BTreeMap<PathBuf, String>,
     modules: Vec<String>,
     module_path: Option<String>,
 }
@@ -77,12 +80,67 @@ impl Prepared {
     }
 }
 
-pub fn save(root: &Path, executable: &Path, mpi: bool, qml: bool) -> Result<bool, String> {
+// Copy under the build lock. A hard link would still change if a later
+// linker rewrote the inode. Keep bin/ and lib/ together for $ORIGIN.
+fn snapshot(
+    base: &Path,
+    staging: &Path,
+    source: &Path,
+    hashes: &mut BTreeMap<PathBuf, String>,
+) -> io::Result<()> {
+    let relative = source.strip_prefix(base).map_err(io::Error::other)?;
+    let dest = staging.join(relative);
+    let meta = fs::symlink_metadata(source)?;
+    if meta.is_dir() {
+        for entry in fs::read_dir(source)? {
+            snapshot(base, staging, &entry?.path(), hashes)?;
+        }
+    } else if meta.is_file() {
+        fs::create_dir_all(dest.parent().unwrap())?;
+        fs::copy(source, &dest)?;
+        fs::set_permissions(
+            &dest,
+            fs::Permissions::from_mode(meta.permissions().mode() & 0o500),
+        )?;
+        let mut digest = Sha256::new();
+        io::copy(&mut fs::File::open(dest)?, &mut digest)?;
+        hashes.insert(relative.to_owned(), format!("{:x}", digest.finalize()));
+    } else {
+        return Err(io::Error::other(format!(
+            "unexpected file type: {}",
+            source.display()
+        )));
+    }
+    Ok(())
+}
+
+pub fn save(
+    root: &Path,
+    executable: &Path,
+    libraries: impl Iterator<Item = PathBuf>,
+    mpi: bool,
+    qml: bool,
+) -> Result<bool, String> {
     let Some(path) = plan_path(root, "prepare")? else {
         return Ok(false);
     };
+    let staging = path.parent().unwrap();
+    let base = executable
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("invalid Slurm executable path")?;
+    let share = base.join("gen/share");
+    let mut sha256 = BTreeMap::new();
+    for file in std::iter::once(executable.to_owned())
+        .chain(libraries)
+        .chain(share.is_dir().then_some(share))
+    {
+        snapshot(base, staging, &file, &mut sha256)
+            .map_err(|e| format!("cannot stage {} for Slurm: {e}", file.display()))?;
+    }
     let plan = Prepared {
-        executable: executable.to_owned(),
+        executable: staging.join(executable.strip_prefix(base).unwrap()),
+        sha256,
         qml,
         mpi,
         modules: env::var("LOADEDMODULES")
@@ -110,10 +168,23 @@ pub fn prepared(root: &Path) -> Result<Option<Prepared>, String> {
     Ok(Some(plan))
 }
 
-pub fn clear_launch_environment(command: &mut Command) {
+pub fn prepare_command(root: &Path, command: &mut Command) -> Result<(), String> {
+    // An inherited LD_LIBRARY_PATH can override the binary's RUNPATH.
+    if let Some(path) = plan_path(root, "launch")? {
+        let lib = path.with_file_name("lib");
+        if lib.is_dir() {
+            let inherited = env::var_os("LD_LIBRARY_PATH");
+            let paths = std::iter::once(lib).chain(inherited.iter().flat_map(env::split_paths));
+            command.env(
+                "LD_LIBRARY_PATH",
+                env::join_paths(paths).map_err(|e| e.to_string())?,
+            );
+        }
+    }
     for name in [PLAN, PHASE, JOB, ALLOCATING, MPI_TYPE, EASYBUILD_PREFIX] {
         command.env_remove(name);
     }
+    Ok(())
 }
 
 pub(super) fn easybuild_prefix(root: &Path) -> Result<Option<std::ffi::OsString>, String> {

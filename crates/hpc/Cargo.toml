@@ -10,6 +10,7 @@ easypp-core.workspace = true
 easypp-deps.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+sha2 = "0.10"
 tempfile = "3"
 toml = "1"
 toml_edit = "0.25"

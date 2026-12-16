@@ -706,10 +706,10 @@ fn run_bin(
     debug: bool,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), debug)?;
-    build_project(project, opts, &[target], builder::Libraries::Required)?;
-    opts.release_project();
+    let _plan = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let exe = builder::exe_path(opts, target);
     if debug {
+        opts.release_project();
         return debug_bin(&project.root, &exe, args, invoked_from);
     }
     let qml = target.build.system.iter().any(|dep| {
@@ -721,12 +721,16 @@ fn run_bin(
         && slurm::save(
             &project.root,
             &exe,
+            _plan
+                .linked_libraries(&target.build)
+                .filter(|_| opts.shared),
             target.build.system.iter().any(SysDep::is_mpi),
             qml,
         )?
     {
         return Ok(ExitCode::SUCCESS);
     }
+    opts.release_project();
     launch_program(
         &project.root,
         &exe,
@@ -749,7 +753,7 @@ fn launch_program(
     let exe = root.join(exe);
     let mut command = cross::command(target, &exe)?;
     #[cfg(target_os = "linux")]
-    slurm::clear_launch_environment(&mut command);
+    slurm::prepare_command(root, &mut command)?;
     runtime_data(&mut command, root, &exe);
     command.args(&args.args).current_dir(invoked_from);
     let status = if qml {

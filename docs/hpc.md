@@ -71,6 +71,18 @@ the number of CPUs per task. easypp generates `run.slurm` on the first
 successful build for a Slurm run and reuses it on later runs. Edit that file to
 customize the application step.
 
+Run from a project directory shared by all allocated nodes. Before releasing
+the build lock, easypp copies the executable, linked project shared libraries
+and generated `gen/share` files into a private `.easypp-slurm-*` directory.
+Each rank uses the same read-only copies even if another job rebuilds or
+cleans the project. Project `data/`, external libraries and input files
+remain live. Keep them available and unchanged throughout the run.
+
+The temporary JSON plan at `$EASYPP_SLURM_PLAN` records SHA-256 hashes of
+the copies under `sha256`. A custom `run.slurm` can save this plan for an
+experiment. Keep the launcher in the foreground until all ranks finish.
+Easypp removes the directory when the launcher returns.
+
 To run from a Slurm login node, add a `[slurm]` section to `hpc.conf`. For
 example, this requests one node and two tasks.
 

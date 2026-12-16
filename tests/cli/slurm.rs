@@ -229,6 +229,36 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
         fs::read_to_string(p.dir.join("launch-options")).unwrap(),
         launch_steps
     );
+
+    // Another writer may replace the build between the two Slurm steps.
+    // Overwrite in place so hard links cannot pass as isolated copies.
+    p.write(
+        "run.slurm",
+        &format!(r#"
+set -eu
+cp "$EASYPP_SLURM_PLAN" saved-plan.json
+sha256sum build/shared/release/bin/parallel build/shared/release/lib/libparallel.so > expected-hashes
+cp /bin/false build/shared/release/bin/parallel
+: > build/shared/release/lib/libparallel.so
+export LD_LIBRARY_PATH="$PWD/build/shared/release/lib:${{LD_LIBRARY_PATH-}}"
+{launcher}"#),
+    );
+    let isolated = run(
+        true,
+        &["run", "--release", "--linkage", "shared", "parallel"],
+    );
+    assert!(isolated.status.success(), "{}", text(&isolated));
+    assert_eq!(String::from_utf8_lossy(&isolated.stdout), "0\n1\n2\n3\n");
+    let saved = fs::read_to_string(p.dir.join("saved-plan.json")).unwrap();
+    for line in fs::read_to_string(p.dir.join("expected-hashes"))
+        .unwrap()
+        .lines()
+    {
+        assert!(
+            saved.contains(line.split_whitespace().next().unwrap()),
+            "{saved}"
+        );
+    }
     assert!(fs::read_dir(&p.dir).unwrap().all(|entry| {
         !entry
             .unwrap()
