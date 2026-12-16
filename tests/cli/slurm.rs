@@ -1,6 +1,28 @@
 use super::support::*;
 
 #[test]
+fn slurm_limits_explicit_job_counts_even_without_a_cpu_request() {
+    let p = Project::temporary("slurm-cpu");
+    p.write("src/bin/check.c", "int main(void) { return 0; }\n");
+    for cpus in [None, Some("1")] {
+        let mut cmd = Command::new(easypp());
+        cmd.current_dir(&p.dir)
+            .args(["build", "--release", "-j8"])
+            .env("SLURM_JOB_ID", "456")
+            .env_remove("SLURM_CPUS_PER_TASK");
+        if let Some(value) = cpus {
+            cmd.env("SLURM_CPUS_PER_TASK", value);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success() && text(&out).contains("limiting --jobs to 1"),
+            "{}",
+            text(&out)
+        );
+    }
+}
+
+#[test]
 fn slurm_runs_create_and_reuse_a_launcher() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -88,6 +110,7 @@ if [ "$EASYPP_SLURM_PHASE" = prepare ]; then
     SLURM_STEP_ID=0 SLURM_NTASKS=1 EASYBUILD_PREFIX="$PWD/site-prefix" exec "$@"
 fi
 printf '%s\n' "$OMP_NUM_THREADS" >> openmp-threads
+printf '%s\n' "${OMP_THREAD_LIMIT-}" >> thread-limit
 rank=0
 while [ "$rank" -lt "$tasks" ]; do
     SLURM_STEP_ID=1 SLURM_PROCID=$rank CC=/missing-compiler "$@"
@@ -143,6 +166,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
             .env_remove("PMIX_RANK")
             .env_remove("PMI_RANK")
             .env_remove("OMP_NUM_THREADS")
+            .env("OMP_THREAD_LIMIT", "64")
             .env_remove("EASYPP_SLURM_LAUNCHED");
         if active_allocation {
             command
@@ -219,6 +243,10 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     );
     assert_eq!(
         fs::read_to_string(p.dir.join("openmp-threads")).unwrap(),
+        "2\n3\n"
+    );
+    assert_eq!(
+        fs::read_to_string(p.dir.join("thread-limit")).unwrap(),
         "2\n3\n"
     );
     p.write("src/bin/probe.c", "#error failed build\n");

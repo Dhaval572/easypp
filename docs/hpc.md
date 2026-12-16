@@ -89,6 +89,14 @@ the number of CPUs per task. easypp generates `run.slurm` on the first
 successful build for a Slurm run and reuses it on later runs. Edit that file to
 customize the application step.
 
+Inside Slurm, easypp limits parallel build and test jobs to the smaller of
+the CPUs available to the process and `SLURM_CPUS_PER_TASK` (one if unset).
+This also caps an explicit `--jobs` request. EasyBuild receives the same
+CPU ceiling through `--max-parallel`, with a maximum of 16 unless you set
+`EASYBUILD_MAX_PARALLEL`. The application step sets `OMP_THREAD_LIMIT` to
+the CPUs per task or a smaller inherited limit. Other thread pools, such
+as those provided by math libraries, may need separate settings.
+
 Run from a project directory shared by all allocated nodes. Before releasing
 the build lock, easypp copies the executable, linked project shared libraries
 and generated `gen/share` files into a private `.easypp-slurm-*` directory.

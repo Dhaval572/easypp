@@ -191,6 +191,31 @@ pub(super) fn easybuild_prefix(root: &Path) -> Result<Option<std::ffi::OsString>
     Ok(plan_path(root, "prepare")?.and_then(|_| env::var_os(EASYBUILD_PREFIX)))
 }
 
+fn cpus_per_task() -> usize {
+    env::var("SLURM_CPUS_PER_TASK")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(1)
+}
+
+pub(crate) fn cpu_limit() -> Option<usize> {
+    job_id()?;
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    Some(available.min(cpus_per_task()))
+}
+
+pub fn limit_jobs(jobs: &mut usize, explicit: bool) {
+    if let Some(limit) = cpu_limit()
+        && *jobs > limit
+    {
+        if explicit && env::var_os(PHASE).is_none() {
+            ui::warn(&format!("limiting --jobs to {limit} for this Slurm task"));
+        }
+        *jobs = limit;
+    }
+}
+
 fn job_id() -> Option<std::ffi::OsString> {
     env::var_os("SLURM_JOB_ID").filter(|job| !job.is_empty())
 }
@@ -259,7 +284,7 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
         .tempdir_in(root)
         .map_err(|e| format!("cannot create the Slurm launch plan directory: {e}"))?;
     let plan_path = staging.path().join(PLAN_FILE);
-    let cpus = env::var("SLURM_CPUS_PER_TASK").unwrap_or_else(|_| "1".into());
+    let cpus = cpus_per_task();
     let mpi_type = env::var("SLURM_MPI_TYPE").unwrap_or_else(|_| "pmix".into());
     ui::status("Preparing", &format!("Slurm job {}", job.to_string_lossy()));
     let mut prepare = Command::new("srun");
@@ -307,7 +332,14 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
     let path = launcher(root)?;
     let mode = if plan.mpi { "mpi" } else { "single" };
     ui::status("Launching", &format!("Slurm job {}", job.to_string_lossy()));
+    let thread_limit = env::var("OMP_THREAD_LIMIT")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(cpus)
+        .min(cpus);
     Command::new("bash")
+        .env("OMP_THREAD_LIMIT", thread_limit.to_string())
         .env_remove("BASH_ENV")
         .env_remove("PMI_RANK")
         .env_remove("PMIX_RANK")

@@ -44,6 +44,14 @@ impl<'a> EasyBuild<'a> {
             command.arg(option);
         }
         command.arg("--suffix-modules-path=all");
+        if let Some(cpus) = crate::slurm::cpu_limit() {
+            let maximum = self
+                .environment
+                .text("EASYBUILD_MAX_PARALLEL")
+                .parse::<usize>()
+                .unwrap_or(16);
+            command.arg(format!("--max-parallel={}", cpus.min(maximum)));
+        }
         if dry_run {
             command.arg("--dry-run");
         }

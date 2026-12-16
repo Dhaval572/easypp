@@ -87,6 +87,8 @@ impl TryFrom<BuildArgs> for Options {
         if let Some(jobs) = args.jobs {
             options.jobs = jobs.get();
         }
+        #[cfg(target_os = "linux")]
+        easypp_hpc::slurm::limit_jobs(&mut options.jobs, args.jobs.is_some());
         options.verbose = args.verbose;
         options.cache &= !args.no_cache;
         options.provision = !args.no_provision;

@@ -58,6 +58,7 @@ if [[ $1 == --detect-loaded-modules=ignore && $2 == --terse && $3 == --search ]]
     exit 0
 fi
 dry=false
+[[ " $* " == *" --max-parallel=1 "* ]] || exit 17
 for arg; do
     case "$arg" in
         --prefix=*) test "${arg#*=}" = "$EASYBUILD_PREFIX" ;;
@@ -104,7 +105,8 @@ fi
             .env_remove("MODULEPATH")
             .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-packages"))
             .env_remove("PKG_CONFIG_PATH")
-            .env_remove("SLURM_JOB_ID")
+            .env("SLURM_JOB_ID", "45")
+            .env("SLURM_CPUS_PER_TASK", "1")
             .output()
             .unwrap()
     };
