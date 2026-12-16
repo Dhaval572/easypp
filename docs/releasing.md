@@ -6,11 +6,13 @@
 
 Use the packaged easypp on x86-64 Linux. The release workflow checks the same
 archive on Arch Linux and Ubuntu 24.04 with Clang. Its smoke test creates a
-project, compiles and runs it, and runs its tests. Both jobs stage static and
+project, compiles and runs it, and runs its tests. It also checks the
+score assignment's missing header hint, linker error and successful rebuild.
+Both jobs stage static and
 shared libraries and compile a separate client against each staged package.
 Both jobs also run the classroom grading workflow from separate checkouts and
-check the feedback for a passing submission, a failing submission, and
-changed instructor tests. They also verify that a missing Conan dependency
+check the feedback for a passing submission, a failing test, a compilation
+error and changed instructor tests. They also verify that a missing Conan dependency
 produces an installation hint when provisioning is disabled.
 The Arch job also starts with an empty Conan cache and exercises the zlib,
 nlohmann/json, and GoogleTest example. The separate Linux CI suite covers the

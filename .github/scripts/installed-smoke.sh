@@ -19,6 +19,27 @@ case "${1-}" in
         results=$(easypp test 2>&1) || { printf '%s\n' "$results" >&2; exit 1; }
         printf '%s\n' "$results"
         grep -Fq '1 passed; 0 failed' <<<"$results"
+
+        # Follow the first assignment through both errors and recovery.
+        cd "$workspace"
+        mkdir -p score/src/{bin,libs/score}
+        cd score
+        printf 'int score(int points);\n' >src/libs/score/score.hpp
+        printf '#include "score.hpp"\n#include <iostream>\nint main() { std::cout << score(21); }\n' >src/bin/main.cpp
+        if easypp run >include.log 2>&1; then
+            echo 'Expected a missing project header' >&2
+            exit 1
+        fi
+        grep -F 'score/score.hpp' include.log
+        sed -i 's|score.hpp|score/score.hpp|' src/bin/main.cpp
+        if easypp run >link.log 2>&1; then
+            echo 'Expected an undefined score function' >&2
+            exit 1
+        fi
+        grep -Ei 'undefined (reference|symbol).*score' link.log
+        printf '#include "score.hpp"\nint score(int points) { return points * 2; }\n' >src/libs/score/score.cpp
+        output=$(easypp run)
+        test "$output" = 42
         ;;
     grading)
         cd "$workspace"
@@ -48,13 +69,21 @@ case "${1-}" in
         grep -Fq '**Failed**' failed.md
         grep -Fq '1 failed' failed.md
 
+        printf '#error broken submission\n' >src/libs/score/score.cpp
+        if "${grade[@]}" --results broken.md; then
+            printf 'Expected the invalid submission to fail compilation\n' >&2
+            exit 1
+        fi
+        grep -Fq '**Error during build**' broken.md
+
+        # Keep the broken source to prove the frozen check runs first.
         printf 'int main() { return 0; }\n' >src/tests/score_test.cpp
         if "${grade[@]}" --results changed-test.md; then
             printf 'Expected frozen grading to reject the changed test\n' >&2
             exit 1
         fi
         grep -Fq 'test_files.src/tests/score_test.cpp differs' changed-test.md
-        printf 'Verified passing, failing, and changed-test grading feedback\n'
+        printf 'Verified passing, failing, build-error and changed-test grading feedback\n'
 
         cd "$workspace"
         easypp new dependency-check

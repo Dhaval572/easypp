@@ -33,15 +33,25 @@ Let them work through the tasks independently and note when they need help.
 Use separate reference and submission checkouts and follow
 [the grading instructions](getting-started.md#grading-an-assignment). Record
 the reference build, grade the passing submission, and repeat with the
-incorrect implementation from step 3. Then change the instructor test in
-the submission checkout and try again. Confirm that the last run reports an
-environment mismatch before it compiles and that the earlier incorrect
-implementation produces an ordinary test failure.
+incorrect implementation from step 3. Replace the contents of the submission's
+`src/libs/score/score.cpp` with `#error broken submission` and grade it again.
+Finally, leave that error in place, change the instructor test in the
+submission checkout and try again. Use a fresh feedback filename each time.
+Check whether you can tell the ordinary test failure, compilation error and
+frozen test mismatch apart. The last run should reject the changed test
+before compiling the broken source.
 
 ## Pilot record
 
-Record the Easypp version, Linux distribution, compiler, and whether each
-task succeeded independently. Capture the first command where help was
-needed and the output the participant saw. Ask the instructor whether they
-could distinguish a passing test, a failing test, and a setup or build error
-from the feedback alone.
+Record the archive SHA-256, Easypp version, Linux distribution and compiler.
+For each task, mark **independent**, **needed help** or **blocked**. Capture
+the first command where help was needed and the output the participant saw.
+
+| Task | Result | First difficulty |
+| --- | --- | --- |
+| Install and run `doctor` | | |
+| Fix the include and linker errors and print 42 | | |
+| Explain the passing and failing reports | | |
+| Identify the missing dependency command | | |
+| Grade a separate submission checkout | | |
+| Identify all four outcomes from feedback alone | | |
