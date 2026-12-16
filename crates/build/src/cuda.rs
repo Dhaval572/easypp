@@ -53,11 +53,21 @@ impl Toolkit {
     }
 
     pub(crate) fn restore(&self, cache: &crate::cache::Cache) -> Result<(), String> {
-        if let Some(value) = cache.cuda_architecture()?
-            && (value == "default"
-                || value.strip_prefix("sm_").is_some_and(|code| {
-                    code.parse::<u16>().is_ok() && code.bytes().all(|byte| byte.is_ascii_digit())
-                }))
+        let Some(saved) = cache.cuda_architecture()? else {
+            return Ok(());
+        };
+        // Older databases did not distinguish user choices. Preserve them as pins.
+        let value = match saved.strip_prefix("auto:") {
+            Some(last) => match visible_gpu() {
+                Some((_, capability)) => recommended(&self.supported_architectures()?, capability),
+                None => last.to_owned(),
+            },
+            None => saved,
+        };
+        if value == "default"
+            || value.strip_prefix("sm_").is_some_and(|code| {
+                code.parse::<u16>().is_ok() && code.bytes().all(|byte| byte.is_ascii_digit())
+            })
         {
             let _ = self.architecture.set(value);
         }
@@ -96,24 +106,24 @@ impl Toolkit {
             return Ok(());
         }
 
-        let chosen = self.select_architecture(None)?;
-        save_architecture(&cache, &chosen)?;
+        let (chosen, automatic) = self.select_architecture(None)?;
+        save_architecture(&cache, &chosen, automatic)?;
         let _ = self.architecture.set(chosen);
         Ok(())
     }
 
     pub fn reconfigure(&self, requested: Option<&str>) -> Result<(), String> {
         let cache = architecture_cache()?;
-        let chosen = self.select_architecture(requested)?;
-        save_architecture(&cache, &chosen)
+        let (chosen, _) = self.select_architecture(requested)?;
+        save_architecture(&cache, &chosen, false)
     }
 
-    fn select_architecture(&self, requested: Option<&str>) -> Result<String, String> {
+    fn select_architecture(&self, requested: Option<&str>) -> Result<(String, bool), String> {
         let supported = self.supported_architectures()?;
         let choices: Vec<_> = supported.iter().map(|code| format!("sm_{code}")).collect();
         if let Some(arch) = requested {
             if arch == "default" || choices.iter().any(|choice| choice == arch) {
-                return Ok(arch.into());
+                return Ok((arch.into(), false));
             }
             return Err(format!(
                 "unsupported CUDA architecture '{arch}'. Choose one of {}, or default.",
@@ -121,14 +131,14 @@ impl Toolkit {
             ));
         }
         let gpu = visible_gpu();
-        let recommended = gpu
-            .as_ref()
-            .and_then(|(_, capability)| closest_architecture(&supported, *capability));
-        let default = recommended.map_or_else(|| "default".into(), |code| format!("sm_{code}"));
+        let default = gpu.as_ref().map_or_else(
+            || "default".into(),
+            |(_, cap)| recommended(&supported, *cap),
+        );
         if io::stdin().is_terminal() && io::stderr().is_terminal() {
             prompt_architecture(&choices, gpu.as_ref(), &default)
         } else {
-            Ok(default)
+            Ok((default, true))
         }
     }
 
@@ -161,8 +171,17 @@ fn architecture_cache() -> Result<crate::cache::Cache, String> {
         .map_err(|e| format!("cannot open the project database for CUDA configuration: {e}"))
 }
 
-fn save_architecture(cache: &crate::cache::Cache, architecture: &str) -> Result<(), String> {
-    cache.save_cuda_architecture(architecture)?;
+fn save_architecture(
+    cache: &crate::cache::Cache,
+    architecture: &str,
+    automatic: bool,
+) -> Result<(), String> {
+    let saved = if automatic {
+        format!("auto:{architecture}")
+    } else {
+        architecture.to_owned()
+    };
+    cache.save_cuda_architecture(&saved)?;
     ui::status("Configured", &format!("CUDA architecture {architecture}"));
     Ok(())
 }
@@ -214,19 +233,20 @@ fn visible_gpu() -> Option<(String, u16)> {
     Some((name.trim().to_owned(), code))
 }
 
-fn closest_architecture(supported: &[u16], capability: u16) -> Option<u16> {
+fn recommended(supported: &[u16], capability: u16) -> String {
     supported
         .iter()
         .copied()
         .take_while(|&code| code <= capability)
         .last()
+        .map_or_else(|| "default".into(), |code| format!("sm_{code}"))
 }
 
 fn prompt_architecture(
     choices: &[String],
     gpu: Option<&(String, u16)>,
     default: &str,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     match gpu {
         Some((name, capability)) => eprintln!(
             "CUDA GPU: {name} (compute capability {}.{})",
@@ -248,10 +268,10 @@ fn prompt_architecture(
             .map_err(|e| e.to_string())?;
         let answer = answer.trim();
         if answer.is_empty() {
-            return Ok(default.into());
+            return Ok((default.into(), true));
         }
         if answer == "default" || choices.iter().any(|choice| choice == answer) {
-            return Ok(answer.into());
+            return Ok((answer.into(), false));
         }
         eprintln!(
             "Enter a supported architecture such as {} or default.",

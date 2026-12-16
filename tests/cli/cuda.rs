@@ -27,7 +27,7 @@ fn cuda_setup_errors_explain_how_to_fix_the_toolchain() {
         "toolkit/bin/nvcc",
         r#"#!/bin/sh
 if [ "$1" = --list-gpu-code ]; then
-  printf 'sm_75\n'
+  printf 'sm_75\nsm_90\n'
   exit 0
 fi
 printf 'crt/host_config.h:42: error: #error -- unsupported GNU version!\n' >&2
@@ -59,6 +59,44 @@ exit 1
         "{unsupported}"
     );
     assert!(unsupported.contains("set NVCC_CCBIN"), "{unsupported}");
+
+    // The failed compile selected nvcc's default with no GPU present.
+    p.write(
+        "toolkit/bin/nvidia-smi",
+        "#!/bin/sh\necho \"Fixture, $GPU\"\n",
+    );
+    fs::set_permissions(
+        p.dir.join("toolkit/bin/nvidia-smi"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let invoke = |gpu: &str, args: &[&str]| {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PATH", p.dir.join("toolkit/bin"))
+            .env_remove("CUDA_VISIBLE_DEVICES")
+            .env("GPU", gpu)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    for (gpu, code) in [("7.5", "sm_75"), ("9.0", "sm_90")] {
+        let info = invoke(gpu, &["info"]);
+        assert!(
+            info.contains(&format!("CUDA architecture: {code}")),
+            "{info}"
+        );
+    }
+    for code in ["sm_75", "default"] {
+        invoke("7.5", &["cuda-arch", code]);
+        let info = invoke("9.0", &["info", "--no-cache"]);
+        assert!(
+            info.contains(&format!("CUDA architecture: {code}")),
+            "{info}"
+        );
+    }
 }
 
 #[test]

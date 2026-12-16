@@ -287,9 +287,9 @@ pub fn load_selected(
     };
     let project = discover(root, opts, cache.as_mut(), None, selection, generated)?;
     if let Some(cuda) = &project.cuda {
-        if let Some(cache) = &cache {
+        if let Some(cache) = cache.as_ref().filter(|_| !opts.shared) {
             cuda.restore(cache)?;
-        } else if !opts.cache && Path::new(BUILD_DIR).join("easypp.db").is_file() {
+        } else if (!opts.cache || opts.shared) && Path::new(BUILD_DIR).join("easypp.db").is_file() {
             let database = Cache::open(Path::new(BUILD_DIR))?;
             cuda.restore(&database)?;
         }
