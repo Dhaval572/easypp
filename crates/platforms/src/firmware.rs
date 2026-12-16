@@ -1,7 +1,7 @@
 //! Board-specific builds for bare-metal firmware.
 mod board;
 
-pub use board::{Board, Origin, Output, Run, Toolchain};
+pub use board::{Board, Origin, Output, Run, Startup, Toolchain};
 use easypp_build::{builder, project::Project};
 use easypp_core::{
     depfile, generated,
@@ -119,12 +119,11 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     };
     let mut sources: Vec<_> = sources_for(&source).collect();
     let startup = source.join("startup");
-    if !board.external_startup
-        && startup.exists()
-        && !sources.iter().any(|path| path.starts_with(&startup))
-    {
+    let driver = board.startup == Startup::Driver;
+    let has_startup = sources.iter().any(|path| path.starts_with(&startup));
+    if driver && has_startup {
         return Err(format!(
-            "{} needs a C, C++ or assembly startup source",
+            "{} contains startup sources but the compiler driver supplies startup",
             startup.display()
         ));
     }
@@ -133,37 +132,47 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     }
     generated::ensure_directory(&output)
         .map_err(|e| format!("cannot create {}: {e}", output.display()))?;
-    if !board.external_startup && !startup.exists() {
-        let contents = board.startup.ok_or_else(|| {
+    if let Startup::Local(default) = board.startup
+        && !has_startup
+    {
+        if startup.exists() {
+            return Err(format!(
+                "{} needs a C, C++ or assembly startup source",
+                startup.display()
+            ));
+        }
+        let contents = default.ok_or_else(|| {
             format!(
                 "board '{}' has no default startup code; add a reset handler and vector table in {}",
-                board.name,
-                startup.display()
+                board.name, startup.display()
             )
         })?;
         let default = output.join("startup.c");
         write_if_changed(&default, contents)?;
         sources.push(default);
     }
-    let linker = board.linker_path.clone();
-    let linker = if linker.is_file() {
-        linker
+
+    let linker = if driver {
+        None
+    } else if board.linker_path.is_file() {
+        Some(board.linker_path.clone())
     } else {
         let contents = board.linker_script.ok_or_else(|| {
             format!(
                 "board '{}' needs a linker script at {}",
                 board.name,
-                linker.display()
+                board.linker_path.display()
             )
         })?;
         let generated = output.join("link.ld");
         write_if_changed(&generated, contents)?;
-        generated
+        Some(generated)
     };
 
     let libs = Path::new(LIBS_DIR);
     let mut seen = BTreeSet::new();
     let mut objects = Vec::new();
+    let mut has_cpp = false;
     let mut commands = builder::FirmwareCommands::default();
     let mut pending = VecDeque::from([(source.clone(), sources)]);
     while let Some((component, sources)) = pending.pop_front() {
@@ -176,6 +185,7 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
             }
         }
         for src in sources {
+            has_cpp |= Lang::of(&src) == Some(Lang::Cpp);
             let relative = src.strip_prefix(&output).unwrap_or(&src);
             let mut name = relative.as_os_str().to_owned();
             name.push(".o");
@@ -201,12 +211,14 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     }
 
     commands.write(&project.root, output.parent().unwrap())?;
-    let mut cmd = board.driver(false);
-    cmd.extend(["-nostdlib".into(), "-Wl,--gc-sections".into()]);
-    if board.toolchain == Toolchain::Clang {
-        cmd.push("-fuse-ld=lld".into());
+    let mut cmd = board.driver(driver && has_cpp);
+    if let Some(script) = &linker {
+        cmd.extend(["-nostdlib".into(), "-Wl,--gc-sections".into()]);
+        if board.toolchain == Toolchain::Clang {
+            cmd.push("-fuse-ld=lld".into());
+        }
+        cmd.extend(["-T".into(), path_string(script)]);
     }
-    cmd.extend(["-T".into(), path_string(&linker)]);
     cmd.extend(objects.iter().map(|path| path_string(path)));
     for flag in &board.ldflags {
         if board.toolchain == Toolchain::Clang
@@ -222,11 +234,11 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
             }
         }
     }
-    if board.toolchain == Toolchain::Gcc {
+    if !driver && board.toolchain == Toolchain::Gcc {
         cmd.push("-lgcc".into());
     }
     cmd.extend(["-o".into(), path_string(&image)]);
-    objects.push(linker);
+    objects.extend(linker);
     if !builder::up_to_date(&image, &cmd, &objects) {
         ui::status("Linking", &image.display().to_string());
         builder::run_step(&image, &[], &cmd, opts, builder::Step::Link(None))?;
@@ -285,7 +297,7 @@ fn compile(
         }
         cmd.extend(["-fno-exceptions", "-fno-rtti"].map(str::to_owned));
     }
-    if !flags().any(|flag| flag == "-fhosted") {
+    if board.startup != Startup::Driver && !flags().any(|flag| flag == "-fhosted") {
         cmd.push("-ffreestanding".into());
     }
     cmd.extend(

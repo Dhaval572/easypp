@@ -9,8 +9,8 @@ the board: either a built-in board, or one the project defines in
 `src/firmware/<board>/board.toml` (see [Custom boards](#custom-boards)).
 The built-in board is QEMU's Cortex-M3 `mps2-an385`, which uses the Arm
 bare-metal GCC toolchain (`arm-none-eabi-gcc` and `arm-none-eabi-g++`).
-Firmware targets are freestanding and use the compiler runtime with C++
-exceptions and RTTI disabled.
+Firmware defaults to freestanding compilation. C++ exceptions and RTTI
+are disabled.
 
 ```sh
 easypp build --board mps2-an385
@@ -65,9 +65,16 @@ By default, a custom board supplies its reset handler and vector table in
 to select a different script by absolute path or a path relative to
 `board.toml`. Use `startup = "external"` when a linked runtime supplies the
 entry point. With both settings, no `startup/` directory is required.
-To start from a
-built-in board instead, set `extends`. Keys in the file replace the base
-board's keys; lists replace the whole list rather than adding to it:
+
+Use `startup = "driver"` when the compiler driver supplies the startup
+objects, linker script and runtime libraries. Easypp leaves the linker and
+hosted or freestanding defaults to the driver. It still passes the board's
+`cflags` and `ldflags` and uses the C++ driver if the board or a linked
+library has C++ sources. Omit `linker_script` and local startup sources
+in this mode.
+
+To start from a built-in board, set `extends`. Each project key replaces
+the corresponding value from the base board, including entire lists.
 
 ```toml
 # src/firmware/lab3/board.toml: mps2-an385 with a firmware.bin for grading
@@ -106,8 +113,9 @@ direct UART register access and a timer interrupt.
 
 By default, easypp prefixes GCC and binutils commands with `triple`.
 Set `toolchain = "clang"` to pass the triple to Clang and Clang++ using
-`--target`. This selects LLD and `llvm-objcopy`. Put the desired LLVM
-`bin` directory first on `PATH` for both `doctor` and `build`.
+`--target`. By default this selects LLD and uses `llvm-objcopy` for
+conversions. Put the desired LLVM `bin` directory first on `PATH` for both
+`doctor` and `build`.
 
 The [GBA tiles example](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/arm/gba-tiles)
 uses a custom board and a Python generator to convert an image into tile
@@ -158,25 +166,34 @@ omit `-fhosted` and declare `main` as `extern "C"` instead.
 This is a raw binary. The runtime or a separate packaging tool must supply
 any cartridge header data required by the device.
 
-The [NES color cycle example](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/6502/nes-color-cycle)
-builds for the `mos-nes-nrom` target with the LLVM-MOS clang driver on
-`PATH`. The board restores the startup and libc archives that `-nostdlib`
-drops with `ldflags = ["-l:crt0.o", "-lcrt", "-lc"]`; the colon form is
-required because nes-nrom ships a bare `crt0.o` instead of an archive. To
-test it from the easypp checkout, run:
+### LLVM-MOS
 
-```sh
-cargo test --locked --test cli nes_example_builds_with_pinned_llvm_mos -- --ignored
+Use the full [LLVM-MOS SDK](https://github.com/llvm-mos/llvm-mos-sdk/releases)
+and put its `bin` directory first on `PATH`. Its target configurations provide
+platform headers, runtime libraries and linker scripts. The compiler alone
+lacks these files.
+
+```toml
+# src/firmware/nes/board.toml
+toolchain = "clang"
+triple = "mos-nes-nrom"
+startup = "driver"
+outputs = [{ format = "copy", extension = "nes" }]
+run = { command = ["Mesen", "{nes}"] }
 ```
 
-The test downloads the pinned llvm-mos v23.0.1 release and verifies its
-sha256. Set `MOS_TOOLCHAIN` to the full LLVM-MOS SDK root to skip the
-download. The example needs the SDK's `mos-nes-nrom.cfg`, `nes.h`, and
-startup libraries in addition to the compiler.
+The [6502 examples](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/6502)
+use the same linking mode for NES cartridges, Commodore 64 and Commander
+X16 PRG files, and Atari 8-bit XEX files. Each linker produces the final
+image directly. Easypp copies it to the declared extension.
 
-The linker already writes a complete iNES ROM, so the board uses
-`outputs = [{ format = "copy", extension = "nes" }]` to name it
-`firmware.nes`. Run it in Mesen with `easypp run --board nes`.
+Run the integration test from the easypp checkout with the example catalog
+available. It downloads LLVM-MOS SDK v23.0.1 once and checks its SHA-256.
+Set `MOS_TOOLCHAIN` to an installed SDK root to skip the download.
+
+```sh
+cargo test --locked --test cli examples_build_with_pinned_llvm_mos -- --ignored
+```
 
 ## Linux kernel modules
 

@@ -407,7 +407,7 @@ fn expected_package(header: &str) -> Option<String> {
 
 /// Show how a firmware board resolves and check the tools it needs.
 pub fn board(start: &Path, name: &str) -> Result<bool, String> {
-    use easypp_platforms::firmware::{self, Origin, Run, Toolchain};
+    use easypp_platforms::firmware::{self, Origin, Run, Startup, Toolchain};
     let root = layout::find_root(start).unwrap_or_else(|_| start.to_path_buf());
     let board = firmware::board(&root, name)?;
     let dir = firmware::board_dir(&root, &board);
@@ -436,7 +436,9 @@ pub fn board(start: &Path, name: &str) -> Result<bool, String> {
     println!("  ldflags:    {}", list(&board.ldflags));
     let mut ok = true;
     let linker = &board.linker_path;
-    let linker = if linker.is_file() {
+    let linker = if board.startup == Startup::Driver {
+        "compiler driver".into()
+    } else if linker.is_file() {
         linker.display().to_string()
     } else if board.linker_script.is_some() {
         "built-in default".into()
@@ -446,18 +448,18 @@ pub fn board(start: &Path, name: &str) -> Result<bool, String> {
     };
     println!("  linker:     {linker}");
     let startup = dir.join("startup");
-    let startup = if board.external_startup {
-        "external runtime".into()
-    } else if startup.is_dir() {
-        format!("{}/", startup.display())
-    } else if board.startup.is_some() {
-        "built-in default".into()
-    } else {
-        ok = false;
-        format!(
-            "missing; add a reset handler and vector table in {}/",
-            startup.display()
-        )
+    let startup = match board.startup {
+        Startup::Driver => "compiler driver".into(),
+        Startup::External => "external runtime".into(),
+        Startup::Local(_) if startup.is_dir() => format!("{}/", startup.display()),
+        Startup::Local(Some(_)) => "built-in default".into(),
+        Startup::Local(None) => {
+            ok = false;
+            format!(
+                "missing; add a reset handler and vector table in {}/",
+                startup.display()
+            )
+        }
     };
     println!("  startup:    {startup}");
     let outputs: Vec<_> = board.outputs.iter().map(|o| o.extension.clone()).collect();
@@ -475,7 +477,7 @@ pub fn board(start: &Path, name: &str) -> Result<bool, String> {
     };
     ok &= tool(&board.compiler(false), &hint);
     ok &= tool(&board.compiler(true), &hint);
-    if board.toolchain == Toolchain::Clang {
+    if board.startup != Startup::Driver && board.toolchain == Toolchain::Clang {
         ok &= tool("ld.lld", &hint);
     }
     if board.outputs.iter().any(|output| output.needs_objcopy()) {

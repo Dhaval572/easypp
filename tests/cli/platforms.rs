@@ -746,3 +746,53 @@ outputs = [{ format = "copy", extension = "rom" }]
     let doctor = p.ok(&["doctor", "--board", "demo"]);
     assert!(!doctor.contains("objcopy"), "{doctor}");
 }
+
+#[test]
+fn firmware_driver_links_cpp_libraries_without_board_startup_files() {
+    if !have("clang") || !have("clang++") {
+        return;
+    }
+    // A native driver makes this test independent of any cross SDK.
+    let target = Command::new("clang").arg("-dumpmachine").output().unwrap();
+    let triple = String::from_utf8(target.stdout).unwrap();
+    let p = Project::temporary("driver-startup");
+    p.write(
+        "src/firmware/demo/board.toml",
+        &format!(
+            "toolchain = 'clang'\ntriple = '{}'\nstartup = 'driver'\nldflags = ['-lm']\n",
+            triple.trim()
+        ),
+    )
+    .write(
+        "src/firmware/demo/main.c",
+        "#include <answer/answer.h>\nint main(void) { return answer() != 42; }\n",
+    )
+    .write("src/libs/answer/answer.h", "int answer(void);\n")
+    .write(
+        "src/libs/answer/answer.cpp",
+        "extern \"C\" int answer() { return 42; }\n",
+    );
+    let doctor = p.ok(&["doctor", "--board", "demo"]);
+    assert!(
+        doctor.contains("compiler driver") && !doctor.contains("ld.lld"),
+        "{doctor}"
+    );
+    let log = p.ok(&["build", "--board", "demo", "-v"]);
+    let link = log
+        .lines()
+        .find(|line| line.contains(" -o build/firmware/demo/debug/firmware.elf"))
+        .unwrap();
+    assert!(link.contains("clang++") && link.contains(" -lm "), "{link}");
+    for flag in [
+        "-nostdlib",
+        "-ffreestanding",
+        "-fuse-ld=",
+        "-Wl,--gc-sections",
+        " -T",
+        " -lgcc",
+    ] {
+        assert!(!log.contains(flag), "{log}");
+    }
+    p.write("src/firmware/demo/startup/reset.c", "void reset(void) {}\n");
+    assert!(p.fails(&["build"]).contains("contains startup sources"));
+}

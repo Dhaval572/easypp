@@ -47,13 +47,18 @@ cmake --install sdk-build
     assert!(!build().contains("Generating"));
 }
 
-const NES_EXAMPLE: &str = "embedded/6502/nes-color-cycle";
+const MOS_EXAMPLES: &[(&str, &str, &str, &[u8])] = &[
+    ("embedded/6502/nes-color-cycle", "nes", "nes", b"NES\x1a"),
+    ("embedded/6502/c64-raster", "c64", "prg", b"\x01\x08"),
+    ("embedded/6502/atari-trail", "atari8", "xex", b"\xff\xff"),
+    ("embedded/6502/cx16-strings", "cx16", "prg", b"\x01\x08"),
+];
 
 #[test]
 #[ignore = "downloads a pinned LLVM-MOS toolchain from GitHub"]
-fn nes_example_builds_with_pinned_llvm_mos() {
-    let project = Project::copy_example(&example_path(NES_EXAMPLE));
-    let work = project.dir.parent().unwrap();
+fn examples_build_with_pinned_llvm_mos() {
+    let sdk = tempfile::tempdir().unwrap();
+    let work = sdk.path();
     // Use an installed toolchain when MOS_TOOLCHAIN names one; otherwise
     // download the pinned llvm-mos release and verify its sha256.
     let bin = match std::env::var_os("MOS_TOOLCHAIN") {
@@ -79,17 +84,38 @@ fn nes_example_builds_with_pinned_llvm_mos() {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let build = || build_board(&project, "nes", &path);
-    build();
-    let rom = project.dir.join("build/firmware/nes/debug/firmware.nes");
-    let linked = fs::read(rom.with_extension("elf")).unwrap();
-    assert!(linked.starts_with(b"NES\x1a"), "output is not an iNES ROM");
-    assert_eq!(fs::read(&rom).unwrap(), linked);
-    assert!(!build().contains("Copying"));
-    fs::remove_file(&rom).unwrap();
-    let restored = build();
-    assert!(!restored.contains("Linking"), "{restored}");
-    assert_eq!(fs::read(&rom).unwrap(), linked);
+    for &(example, board, extension, signature) in MOS_EXAMPLES {
+        let project = Project::copy_example(&example_path(example));
+        let build = || build_board(&project, board, &path);
+        build();
+        let image = project
+            .dir
+            .join(format!("build/firmware/{board}/debug/firmware.elf"));
+        let rom = image.with_extension(extension);
+        // A valid image header alone does not guarantee that the startup
+        // library was linked. LLVM-MOS keeps the symbols in a companion ELF.
+        let symbols = Command::new("llvm-nm")
+            .env("PATH", &path)
+            .arg(image.with_extension("elf.elf"))
+            .output()
+            .unwrap();
+        assert!(
+            symbols.status.success() && text(&symbols).contains(" T __do_init_stack"),
+            "{example}: missing stack initialization\n{}",
+            text(&symbols)
+        );
+        let linked = fs::read(image).unwrap();
+        assert!(
+            linked.starts_with(signature),
+            "{example}: invalid {extension} header"
+        );
+        assert_eq!(fs::read(&rom).unwrap(), linked);
+        assert!(!build().contains("Copying"));
+        fs::remove_file(&rom).unwrap();
+        let restored = build();
+        assert!(!restored.contains("Linking"), "{restored}");
+        assert_eq!(fs::read(&rom).unwrap(), linked);
+    }
 }
 
 fn build_board(project: &Project, board: &str, path: &std::ffi::OsStr) -> String {
@@ -120,10 +146,9 @@ fn examples_build_and_pass_their_tests() {
     let mut examples: Vec<_> = directories(&example_path(""))
         .flat_map(|kind| directories(&kind))
         .flat_map(|library| directories(&library))
-        // The GBA and NES examples have their own tests that install the
-        // toolchain or SDK each one needs.
+        // Dedicated tests install the SDKs for these boards.
         .filter(|path| path != &example_path(GBA_EXAMPLE))
-        .filter(|path| path != &example_path(NES_EXAMPLE))
+        .filter(|path| !MOS_EXAMPLES.iter().any(|(name, ..)| path.ends_with(name)))
         .filter(|path| path.join("src").is_dir() && path != &example_path("default/cli/hello"))
         .collect();
     examples.sort();

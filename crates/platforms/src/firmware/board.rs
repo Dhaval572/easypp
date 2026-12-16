@@ -138,6 +138,15 @@ pub enum Origin {
     },
 }
 
+/// Who provides the entry point and initializes the firmware runtime.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Startup {
+    /// Project sources in startup/, with an optional embedded fallback.
+    Local(Option<&'static str>),
+    External,
+    Driver,
+}
+
 /// A fully resolved board.
 #[derive(Debug)]
 pub struct Board {
@@ -146,13 +155,12 @@ pub struct Board {
     pub description: Option<String>,
     pub triple: String,
     pub toolchain: Toolchain,
-    pub external_startup: bool,
+    pub startup: Startup,
     pub cflags: Vec<String>,
     pub ldflags: Vec<String>,
     pub linker_path: PathBuf,
     /// Embedded defaults, used when the project has no startup/ overrides.
     pub linker_script: Option<&'static str>,
-    pub startup: Option<&'static str>,
     pub outputs: Vec<Output>,
     pub run: Option<Run>,
 }
@@ -246,9 +254,15 @@ pub fn resolve(name: &str, board_dir: &Path) -> Result<Board, String> {
             let mut spec: Spec =
                 toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", file.display()))?;
             linker_path = spec.linker_script.take().map(|path| board_dir.join(path));
-            if spec.startup.as_deref().is_some_and(|s| s != "external") {
+            if spec.startup.as_deref() == Some("driver") && linker_path.is_some() {
                 return Err(format!(
-                    "{}: use startup = \"external\" or put startup code in {}/startup/",
+                    "{}: startup = \"driver\" cannot be combined with linker_script",
+                    file.display()
+                ));
+            }
+            if !matches!(spec.startup.as_deref(), None | Some("external" | "driver")) {
+                return Err(format!(
+                    "{}: use startup = \"external\", startup = \"driver\" or put startup code in {}/startup/",
                     file.display(),
                     board_dir.display()
                 ));
@@ -321,17 +335,21 @@ pub fn resolve(name: &str, board_dir: &Path) -> Result<Board, String> {
         }
         outputs.push(output);
     }
-    let external_startup = spec.startup.as_deref() == Some("external");
+    let startup = match spec.startup.as_deref() {
+        Some("driver") => Startup::Driver,
+        Some("external") => Startup::External,
+        _ => Startup::Local(embedded(spec.startup, "startup", name)?),
+    };
     Ok(Board {
         toolchain: spec.toolchain.unwrap_or_default(),
-        external_startup,
+        startup,
         linker_script: embedded(
-            spec.linker_script.filter(|_| linker_path.is_none()),
+            spec.linker_script
+                .filter(|_| linker_path.is_none() && startup != Startup::Driver),
             "linker_script",
             name,
         )?,
         linker_path: linker_path.unwrap_or_else(|| board_dir.join("startup/link.ld")),
-        startup: embedded(spec.startup.filter(|_| !external_startup), "startup", name)?,
         name: name.into(),
         origin,
         description: spec.description,
@@ -353,7 +371,7 @@ mod tests {
         for name in built_in() {
             let board = resolve(name, missing).unwrap();
             assert!(board.linker_script.is_some(), "{name}");
-            assert!(board.startup.is_some(), "{name}");
+            assert!(matches!(board.startup, Startup::Local(Some(_))), "{name}");
             assert!(board.run.is_some(), "{name}");
         }
     }
@@ -414,6 +432,10 @@ mod tests {
         for (text, expected) in [
             ("cflag = []\n", "unknown field `cflag`"),
             ("cflags = []\n", "needs triple"),
+            (
+                "triple = 'x'\nstartup = 'driver'\nlinker_script = 'app.ld'",
+                "cannot be combined",
+            ),
             ("extends = \"nope\"\n", "cannot extend unknown board 'nope'"),
             ("triple = \"x\"\nstartup = \"a.c\"\n", "startup code"),
             (
