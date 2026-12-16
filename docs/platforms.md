@@ -156,6 +156,23 @@ omit `-fhosted` and declare `main` as `extern "C"` instead.
 This is a raw binary. The runtime or a separate packaging tool must supply
 any cartridge header data required by the device.
 
+The [NES color cycle example](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/6502/nes-color-cycle)
+builds for the `mos-nes-nrom` target with the LLVM-MOS clang driver on
+`PATH`. The board restores the startup and libc archives that `-nostdlib`
+drops with `ldflags = ["-l:crt0.o", "-lcrt", "-lc"]`; the colon form is
+required because nes-nrom ships a bare `crt0.o` instead of an archive. To
+test it from the easypp checkout, run:
+
+```sh
+cargo test --locked --test cli nes_example_builds_with_pinned_llvm_mos -- --ignored
+```
+
+The test downloads the pinned llvm-mos v23.0.1 release and verifies its
+sha256. Set `MOS_TOOLCHAIN` to an installed toolchain root to skip the
+download. The linker already writes a complete iNES ROM, so the board uses
+`outputs = [{ format = "copy", extension = "nes" }]` to name it
+`firmware.nes`; Mesen runs it with `easypp run --board nes`.
+
 ## Linux kernel modules
 
 Put a standalone module in `src/kernel-module/<name>.c`. For a module with

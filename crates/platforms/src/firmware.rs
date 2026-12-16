@@ -233,6 +233,17 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     }
     for output in &board.outputs {
         let converted = image.with_extension(&output.extension);
+        if output.format == "copy" {
+            // The linker already wrote a complete image such as an iNES ROM
+            // that objcopy cannot read; copy the bytes under their own name.
+            if !builder::up_to_date(&converted, &["copy"], std::slice::from_ref(&image)) {
+                ui::status("Copying", &converted.display().to_string());
+                fs::copy(&image, &converted)
+                    .map_err(|e| format!("cannot copy {}: {e}", converted.display()))?;
+                builder::record_copy(&converted, &["copy"])?;
+            }
+            continue;
+        }
         let cmd = vec![
             board.objcopy(),
             "-O".into(),

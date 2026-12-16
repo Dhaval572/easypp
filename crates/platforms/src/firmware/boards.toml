@@ -12,7 +12,8 @@
 # ldflags        extra link flags, placed after the objects
 # linker_script  embedded default or project script path relative to board.toml or absolute
 # startup        embedded startup or "external" for a linked runtime
-# outputs        objcopy images: "bin", "hex" or { format = "binary", extension = "rom" }
+# outputs        objcopy images: "bin", "hex" or { format = "binary", extension = "rom" },
+#                  or { format = "copy", extension = "nes" } for an image the linker already writes
 # run            how `easypp run` starts the image, one of
 #                  { qemu = ["qemu-system-arm", "-machine", "NAME", ...] }
 #                    easypp adds a serial console on stdio and -kernel IMAGE

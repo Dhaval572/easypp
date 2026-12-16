@@ -666,6 +666,12 @@ pub fn run_step(
     record_outputs(output, additional_outputs, cmd)
 }
 
+/// Record an output produced without running a command, such as a copied
+/// image, so later builds see it as fresh for the same marker command.
+pub fn record_copy(output: &Path, cmd: &[impl AsRef<OsStr>]) -> Result<(), String> {
+    record_outputs(output, &[], cmd)
+}
+
 fn print_diagnostics(out: &Output, capture_stdout: bool) {
     let mut err = std::io::stderr().lock();
     if !capture_stdout || !out.status.success() {

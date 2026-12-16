@@ -56,6 +56,49 @@ cmake --install sdk-build
     assert!(!build().contains("Generating"));
 }
 
+const NES_EXAMPLE: &str = "embedded/6502/nes-color-cycle";
+
+#[test]
+#[ignore = "downloads a pinned LLVM-MOS toolchain from GitHub"]
+fn nes_example_builds_with_pinned_llvm_mos() {
+    let project = Project::copy_example(&example_path(NES_EXAMPLE));
+    let work = project.dir.parent().unwrap();
+    // Use an installed toolchain when MOS_TOOLCHAIN names one; otherwise
+    // download the pinned llvm-mos release and verify its sha256.
+    let bin = match std::env::var_os("MOS_TOOLCHAIN") {
+        Some(dir) => PathBuf::from(dir).join("bin"),
+        None => {
+            let install = Command::new("sh")
+                .current_dir(work)
+                .args(["-ec", r#"
+                    curl -sSL --fail -o llvm-mos.tar.xz \
+                        https://github.com/llvm-mos/llvm-mos-sdk/releases/download/v23.0.1/llvm-mos-linux.tar.xz
+                    echo "bd76dd5a826b83e438bf55dbdd512d65d4600ba80fda919dca633cad76f023cc  llvm-mos.tar.xz" | sha256sum -c -
+                    tar -xf llvm-mos.tar.xz
+                "#])
+                .output()
+                .unwrap();
+            assert!(install.status.success(), "llvm-mos: {}", text(&install));
+            work.join("llvm-mos/bin")
+        }
+    };
+    let path = std::env::join_paths(
+        [bin]
+            .into_iter()
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let out = Command::new(easypp())
+        .current_dir(&project.dir)
+        .env("PATH", &path)
+        .args(["build", "--board", "nes"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let rom = fs::read(project.dir.join("build/firmware/nes/debug/firmware.nes")).unwrap();
+    assert_eq!(&rom[..4], b"NES\x1a", "output is not an iNES ROM");
+}
+
 #[test]
 fn examples_build_and_pass_their_tests() {
     fn directories(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
@@ -72,8 +115,10 @@ fn examples_build_and_pass_their_tests() {
     let mut examples: Vec<_> = directories(&example_path(""))
         .flat_map(|kind| directories(&kind))
         .flat_map(|library| directories(&library))
-        // The GBA example has its own test with a locally installed SDK.
+        // The GBA and NES examples have their own tests that install the
+        // toolchain or SDK each one needs.
         .filter(|path| path != &example_path(GBA_EXAMPLE))
+        .filter(|path| path != &example_path(NES_EXAMPLE))
         .filter(|path| path.join("src").is_dir() && path != &example_path("default/cli/hello"))
         .collect();
     examples.sort();
