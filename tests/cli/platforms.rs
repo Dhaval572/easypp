@@ -643,7 +643,7 @@ triple = "armv4t-none-unknown-eabi"
 startup = "external"
 linker_script = "sdk/cart.ld"
 cflags = ["-mthumb", "-mfpu=none", "-fhosted"]
-outputs = ["bin", { format = "binary", extension = "rom" }, { format = "ihex", extension = "flash" }]
+outputs = [{ format = "copy", extension = "image" }, "bin", { format = "binary", extension = "rom" }, { format = "ihex", extension = "flash" }]
 run = { command = ["test", "-s", "{rom}"] }
 "#)
     .write("src/firmware/gba/sdk/cart.ld", "ENTRY(main)\nSECTIONS { . = 0x08000000; .text : { *(.text*) } }\n")
@@ -657,6 +657,7 @@ run = { command = ["test", "-s", "{rom}"] }
     p.ok(&["build"]);
     let rom = "build/firmware/gba/debug/firmware.rom";
     let read = |extension: &str| fs::read(p.dir.join(rom).with_extension(extension)).unwrap();
+    assert_eq!(read("image"), read("elf"));
     assert_eq!(read("rom"), read("bin"));
     assert_eq!(read("flash")[0], b':');
     p.remove("compile_commands.json");
@@ -693,4 +694,55 @@ run = { command = ["test", "-s", "{rom}"] }
         "static_assert(__cplusplus == 202002L);\nint main() { for (;;) {} }\n",
     );
     p.ok(&["build", "--board", "gba"]);
+}
+
+#[test]
+fn firmware_copy_uses_regular_outputs_and_skips_objcopy() {
+    if !["clang", "clang++", "ld.lld"].into_iter().all(have) {
+        return;
+    }
+    let p = Project::temporary("copy-board");
+    p.write(
+        "src/firmware/demo/board.toml",
+        r#"toolchain = "clang"
+triple = "arm-none-eabi"
+startup = "external"
+linker_script = "cart.ld"
+outputs = [{ format = "copy", extension = "rom" }]
+"#,
+    )
+    .write(
+        "src/firmware/demo/cart.ld",
+        "ENTRY(main)\nSECTIONS { . = 0x08000000; .text : { *(.text*) } }\n",
+    )
+    .write("src/firmware/demo/main.c", "int main(void) { return 1; }\n");
+
+    let build = || p.ok(&["build", "--board", "demo"]);
+    let rom = p.dir.join("build/firmware/demo/debug/firmware.rom");
+    let elf = rom.with_extension("elf");
+    build();
+    assert_eq!(fs::read(&rom).unwrap(), fs::read(&elf).unwrap());
+    assert!(!build().contains("Copying"));
+
+    // Even a newer symlink target must not count as a cached output.
+    fs::remove_file(&rom).unwrap();
+    p.write("unrelated", "untouched");
+    std::os::unix::fs::symlink(p.dir.join("unrelated"), &rom).unwrap();
+    build();
+    assert!(!rom.is_symlink());
+    assert_eq!(
+        fs::read_to_string(p.dir.join("unrelated")).unwrap(),
+        "untouched"
+    );
+
+    // A failed replacement must leave no stamp claiming the copy succeeded.
+    fs::remove_file(&rom).unwrap();
+    fs::create_dir(&rom).unwrap();
+    p.fails(&["build", "--board", "demo"]);
+    assert!(!rom.with_file_name(".easypp-stamps/firmware.rom").exists());
+    fs::remove_dir(&rom).unwrap();
+    build();
+    assert_eq!(fs::read(&rom).unwrap(), fs::read(&elf).unwrap());
+    let doctor = p.ok(&["doctor", "--board", "demo"]);
+    assert!(!doctor.contains("objcopy"), "{doctor}");
 }

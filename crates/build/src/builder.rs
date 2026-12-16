@@ -666,10 +666,23 @@ pub fn run_step(
     record_outputs(output, additional_outputs, cmd)
 }
 
-/// Record an output produced without running a command, such as a copied
-/// image, so later builds see it as fresh for the same marker command.
-pub fn record_copy(output: &Path, cmd: &[impl AsRef<OsStr>]) -> Result<(), String> {
-    record_outputs(output, &[], cmd)
+/// Publish a byte-for-byte copy using the same output and stamp checks as other steps.
+pub fn copy_output(source: &Path, output: &Path) -> Result<(), String> {
+    let cmd = [OsStr::new("copy"), source.as_os_str()];
+    if jobs::outputs_up_to_date(output, &[], &cmd, &[source.to_path_buf()]) {
+        return Ok(());
+    }
+    ui::status("Copying", &output.display().to_string());
+    prepare_outputs(output, &[])?;
+    let bytes = fs::read(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+    generated::publish_bytes(output, &bytes, false).map_err(|e| {
+        format!(
+            "cannot copy {} to {}: {e}",
+            source.display(),
+            output.display()
+        )
+    })?;
+    record_outputs(output, &[], &cmd)
 }
 
 fn print_diagnostics(out: &Output, capture_stdout: bool) {

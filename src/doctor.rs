@@ -478,7 +478,7 @@ pub fn board(start: &Path, name: &str) -> Result<bool, String> {
     if board.toolchain == Toolchain::Clang {
         ok &= tool("ld.lld", &hint);
     }
-    if !board.outputs.is_empty() {
+    if board.outputs.iter().any(|output| output.needs_objcopy()) {
         ok &= tool(&board.objcopy(), &hint);
     }
     match &board.run {

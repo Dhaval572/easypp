@@ -22,6 +22,12 @@ pub struct Output {
     pub extension: String,
 }
 
+impl Output {
+    pub fn needs_objcopy(&self) -> bool {
+        self.format != "copy"
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 enum OutputSpec {
@@ -56,7 +62,7 @@ impl OutputSpec {
             ));
         }
         if !valid_name(&output.format) || output.format.starts_with('-') {
-            return Err(format!("invalid objcopy format {:?}", output.format));
+            return Err(format!("invalid output format {:?}", output.format));
         }
         Ok(output)
     }
