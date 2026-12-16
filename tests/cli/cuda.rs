@@ -139,34 +139,32 @@ fn cuda_builds_a_library_and_rebuilds_when_a_header_changes() {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let first = Command::new(easypp())
-        .args(["run", "-j4", "-v"])
-        .current_dir(&p.dir)
-        .env("PATH", path)
-        .env_remove("CUDA_VISIBLE_DEVICES")
-        .output()
-        .unwrap();
-    assert!(first.status.success(), "{}", text(&first));
-    let first = text(&first);
+    // Keep the simulated GPU visible for the entire incremental build sequence.
+    let ok = |args: &[&str]| {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .env_remove("CUDA_VISIBLE_DEVICES")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let first = ok(&["run", "-j4", "-v"]);
     assert!(first.contains("CUDA runtime"), "{first}");
     assert!(first.contains(&format!("-arch={architecture}")), "{first}");
     assert!(first.contains("Device linking demo"), "{first}");
     assert!(first.contains("-fsanitize=undefined"), "{first}");
     assert!(!first.contains("-fsanitize=address"), "{first}");
-    assert!(
-        p.ok(&["info", "--no-cache"])
-            .contains(&format!("CUDA architecture: {architecture}"))
-    );
+    assert!(ok(&["info", "--no-cache"]).contains(&format!("CUDA architecture: {architecture}")));
     let invalid_architecture = p.fails(&["cuda-arch", "sm_9999"]);
     assert!(
         invalid_architecture.contains("unsupported CUDA architecture"),
         "{invalid_architecture}"
     );
-    assert!(
-        p.ok(&["info"])
-            .contains(&format!("CUDA architecture: {architecture}"))
-    );
-    let noop = p.ok(&["build", "-j4"]);
+    assert!(ok(&["info"]).contains(&format!("CUDA architecture: {architecture}")));
+    let noop = ok(&["build", "-j4"]);
     assert!(
         !noop.contains("Compiling") && !noop.contains("Device linking"),
         "{noop}"
@@ -175,20 +173,20 @@ fn cuda_builds_a_library_and_rebuilds_when_a_header_changes() {
         "src/libs/device/answer.cuh",
         "#pragma once\nconstexpr int answer = 40 + 2;\n",
     );
-    let rebuilt = p.ok(&["run", "-j4"]);
+    let rebuilt = ok(&["run", "-j4"]);
     assert!(rebuilt.contains("Compiling src/libs/device/device.cu"));
     assert!(rebuilt.contains("Device linking demo"));
     assert!(rebuilt.contains("CUDA runtime"));
     let host_source = "src/bin/demo.cpp";
     let host_text = fs::read_to_string(p.dir.join(host_source)).unwrap();
     p.write(host_source, &format!("{host_text}\n// Host-only edit.\n"));
-    let rebuilt = p.ok(&["build", "-j4"]);
+    let rebuilt = ok(&["build", "-j4"]);
     assert!(
         rebuilt.contains("Compiling src/bin/demo.cpp") && !rebuilt.contains("Device linking"),
         "{rebuilt}"
     );
     if have("cmake") && have("ninja") {
-        p.ok(&["export-cmake"]);
+        ok(&["export-cmake"]);
         let cmake = fs::read_to_string(p.dir.join("CMakeLists.txt")).unwrap();
         assert!(cmake.contains(&format!("CMAKE_CUDA_ARCHITECTURES {capability}")));
         p.write("consumer/CMakeLists.txt", r#"cmake_minimum_required(VERSION 3.25)
@@ -231,10 +229,10 @@ file(GENERATE OUTPUT "options.txt" CONTENT "$<TARGET_GENEX_EVAL:p::device,$<TARG
             text(&out)
         );
     }
-    let configured = p.ok(&["cuda-arch", "default"]);
+    let configured = ok(&["cuda-arch", "default"]);
     assert!(configured.contains("CUDA architecture default") && !configured.contains("Compiling"));
-    assert!(p.ok(&["info"]).contains("CUDA architecture: default"));
-    let rebuilt = p.ok(&["build", "-j4"]);
+    assert!(ok(&["info"]).contains("CUDA architecture: default"));
+    let rebuilt = ok(&["build", "-j4"]);
     assert!(
         rebuilt.contains("Compiling src/libs/device/device.cu"),
         "{rebuilt}"
