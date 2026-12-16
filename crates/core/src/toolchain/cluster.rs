@@ -108,3 +108,19 @@ pub fn identity() -> Option<&'static str> {
     });
     ID.as_deref()
 }
+
+pub fn cpu_directory() -> String {
+    let digest = Sha256::digest(serde_json::to_vec(&*CPU).expect("CPU fields are strings"));
+    format!("{}-{:.16}", env::consts::ARCH, format!("{digest:x}"))
+}
+
+#[test]
+fn cpu_identity_ignores_clock_speed_and_processor_index() {
+    let cpu = cpu_fields("processor: 0\nmodel: 10\ncpu MHz: 1200\nflags: a b\n");
+    assert_eq!(
+        cpu,
+        cpu_fields("processor: 2\nmodel: 10\ncpu MHz: 2200\nflags: a b\n")
+    );
+    assert_ne!(cpu, cpu_fields("model: 10\nflags: a b c\n"));
+    assert_ne!(cpu, cpu_fields("model: 11\nflags: a b\n"));
+}

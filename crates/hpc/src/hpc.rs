@@ -79,7 +79,13 @@ pub(super) fn easybuild_prefix(environment: &Environment) -> Option<PathBuf> {
             environment
                 .get("HOME")
                 .filter(|path| !path.is_empty())
-                .map(|home| Path::new(home).join(".local/easybuild"))
+                .map(|home| {
+                    let mut prefix = Path::new(home).join(".local/easybuild");
+                    if !environment.text("SLURM_JOB_ID").is_empty() {
+                        prefix.push(easypp_core::toolchain::cluster::cpu_directory());
+                    }
+                    prefix
+                })
         })
         .filter(|prefix| prefix.is_absolute())
 }
@@ -194,4 +200,29 @@ pub fn resolve(
         environment.reexec()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slurm_scopes_only_the_default_easybuild_prefix() {
+        let mut env = Environment::current();
+        env.set("SLURM_JOB_ID", "301");
+        env.set("HOME", "/home/test");
+        env.set("EASYBUILD_PREFIX", "");
+        let default = easybuild_prefix(&env).unwrap();
+        assert_eq!(
+            default.parent().unwrap(),
+            Path::new("/home/test/.local/easybuild")
+        );
+        env.set("SLURM_JOB_ID", "302");
+        assert_eq!(easybuild_prefix(&env).unwrap(), default);
+        env.set("EASYBUILD_PREFIX", "/shared/software");
+        assert_eq!(
+            easybuild_prefix(&env).unwrap(),
+            Path::new("/shared/software")
+        );
+    }
 }

@@ -173,7 +173,12 @@ During replay, easypp preserves active modules and stops if a load would
 displace one. If a load fails, easypp checks `module is-avail`. Only a
 confirmed missing module triggers a dry run of the listed recipes. The
 plan must include that exact module among the pending installations.
-Easypp then builds the recipes in `EASYBUILD_PREFIX` (default `~/.local/easybuild`).
+Easypp uses an explicit `EASYBUILD_PREFIX` unchanged. The default is
+`~/.local/easybuild` outside Slurm. Inside a Slurm job the default adds
+a subdirectory keyed by CPU architecture, model and features. This keeps
+native builds for different processors separate on shared storage.
+To reuse an older installation on a compatible CPU, set
+`EASYBUILD_PREFIX=$HOME/.local/easybuild` explicitly and export it.
 EasyBuild must be available in the invoking environment.
 
 ## Installing easypp with EasyBuild
