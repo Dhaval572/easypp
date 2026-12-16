@@ -62,6 +62,15 @@ fn catalog(path: &Path) -> Result<(String, String), String> {
 
 fn checkout(settings: &Path) -> Result<tempfile::TempDir, String> {
     let (mirror, revision) = catalog(settings)?;
+    // Git runs inside the temporary checkout. Resolve local mirrors from the caller.
+    let local;
+    let mirror = if Path::new(&mirror).is_relative() && Path::new(&mirror).exists() {
+        local =
+            std::path::absolute(&mirror).map_err(|e| format!("cannot resolve {mirror}: {e}"))?;
+        local.to_str().ok_or("catalog mirror path is not UTF-8")?
+    } else {
+        &mirror
+    };
     let dir = tempfile::tempdir().map_err(|e| format!("cannot prepare catalog checkout: {e}"))?;
     for args in [
         &["init", "--quiet"][..],
@@ -71,7 +80,7 @@ fn checkout(settings: &Path) -> Result<tempfile::TempDir, String> {
             "--depth=1",
             "--no-tags",
             "--",
-            &mirror,
+            mirror,
             &revision,
         ],
         &["checkout", "--quiet", "--detach", "FETCH_HEAD"],
@@ -330,7 +339,7 @@ mod tests {
 
     #[test]
     fn catalog_pin_survives_newer_commits_and_never_falls_back_to_head() {
-        let repo = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir_in(".").unwrap();
         let git = |args: &[&str]| {
             let out = Command::new("git")
                 .current_dir(repo.path())
@@ -366,7 +375,7 @@ mod tests {
                 &settings,
                 format!(
                     "[templates]\nmirror = '{}'\nrevision = '{revision}'",
-                    repo.path().display()
+                    repo.path().file_name().unwrap().to_string_lossy()
                 ),
             )
             .unwrap();
