@@ -76,6 +76,34 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### CPU limits and MPI plugin selection on December 16, 2026
+
+The static Linux binary from `aed3fa4` had SHA-256
+`95b507fb889d2f7c3e616010bb9575450ea4e4708054ea669944e9c4ade06eab`.
+Both jobs ran the [MPI and OpenMP fixture](../tests/fixtures/mpi-openmp)
+with `toolchain/gompi/2023b` and GCC. Each requested two nodes, one task
+per node and two CPUs per task in the interactive partition.
+
+| Cluster | Slurm job | Nodes | Configured MPI plugin | CPU affinity per rank |
+| --- | --- | --- | --- | --- |
+| Iris | `6543661` | `iris-188`, `iris-189` | `auto` | CPUs 19 and 23 on each node |
+| Aion | `16841522` | `aion-0130`, `aion-0140` | `pmix_v6` | CPUs 100–101 and 125–126 |
+
+To repeat the check, set `cpu_bind = "cores"` and the corresponding `mpi`
+value in `[slurm]`. From the allocation shell in the fixture directory, run
+
+```sh
+export CC=gcc CXX=g++
+export OMP_NUM_THREADS=8 OMP_THREAD_LIMIT=64
+export OMP_DISPLAY_AFFINITY=true OMP_DISPLAY_ENV=true
+easypp run --release --no-provision -j8
+```
+
+Both jobs reported a two-worker build limit. The OpenMP runtime reported
+`OMP_THREAD_LIMIT=2` on each rank and the fixture counted four threads
+in total. Iris accepted a separate two-task, one-GPU-per-task request in
+`srun --test-only` mode. Physical GPU placement remains unverified.
+
 #### Two-node MPI and frozen replay on December 16, 2026
 
 The static Linux binary from `cd219b6` had SHA-256
