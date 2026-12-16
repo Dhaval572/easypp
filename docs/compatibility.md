@@ -90,7 +90,18 @@ in a fresh allocation using the recorded module list, the same
 
 ### Classroom pilot
 
-Use the [classroom pilot handout](classroom-pilot.md) to check whether students
+A student and an instructor have already used Easypp together. In December
+2026, Matheus C. França contributed Zig sanitizer support (`1e0d67e`),
+driver and cross-compilation tests (`8d29432`), CI coverage (`e085766`)
+and cross-compiler selection through `CC` and `CXX` (`fbe9745`). He also
+added LLVM-MOS support (`4a1c65e`) and an
+[NES example](https://github.com/tcanabrava/easypp-examples/commit/5b344c6).
+
+These commits document hands-on toolchain work. They do not record which
+archive the participants used or individual results for the score assignment.
+
+For repeat sessions, use the [classroom pilot handout](classroom-pilot.md)
+to check whether students
 can build and run a project, diagnose a missing dependency, and share test
 feedback. The instructor exercise checks that a submission can be graded
 from a separate checkout with the recorded environment.
@@ -108,5 +119,4 @@ and a changed instructor test.
 
 The Arch host also passed the empty-cache Conan check and an upgrade from
 an earlier development binary. An upgrade from a published release remains
-untested because none was available. Independent student and instructor
-sessions are pending.
+untested because none was available.
