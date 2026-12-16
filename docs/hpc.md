@@ -149,6 +149,10 @@ or no setting, easypp honors `SLURM_MPI_TYPE`, then prefers `pmix` and
 falls back to `pmi2` if PMIx is unavailable. An unavailable explicit choice
 stops the MPI launch. Serial programs do not require an MPI plugin.
 The installed MPI library must also support the selected interface.
+For PMIx launches, automatic Lmod discovery considers MPICH when
+`mpichversion` reports `--with-pmi=pmix` in the candidate environment.
+It skips automatic installation of unverified MPICH recipes. Already
+loaded or explicitly configured MPI providers remain your choice.
 
 When requesting an allocation, easypp prints the node, task, and CPU
 counts and leaves Slurm's queue messages visible. Once a job is allocated,

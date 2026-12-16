@@ -421,3 +421,73 @@ fn hpc_reports_reject_changed_modulefiles_and_installed_recipes() {
         assert!(back.status.success(), "{}", text(&back));
     }
 }
+
+#[test]
+fn pmix_discovery_checks_mpich_configuration() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("mpich-pmix");
+    p.write(
+        "src/bin/check.c",
+        "#include <mpi.h>\nint main(void) { return 0; }\n",
+    );
+    p.write("mpi/include/mpi.h", "/* synthetic MPI */\n");
+    p.write(
+        "mpi/pkgconfig/mpich.pc",
+        "Name: MPICH\nDescription: fixture\nVersion: 4\nCflags: -I${pcfiledir}/../include\n",
+    );
+    p.write(
+        "tools/lmod",
+        r#"#!/bin/sh
+case "$2 $3" in
+    '-t avail') echo 'mpi/MPICH/4' >&2 ;;
+    'load mpi/MPICH/4')
+        echo 'export LOADEDMODULES=mpi/MPICH/4'
+        echo 'export PATH="$PWD/tools:$PATH"'
+        echo 'export PKG_CONFIG_PATH="$PWD/mpi/pkgconfig"'
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    p.write(
+        "tools/mpichversion",
+        "#!/bin/sh\necho \"MPICH configure: --with-pmi=$INTERFACE\"\n",
+    );
+    for tool in ["lmod", "mpichversion"] {
+        fs::set_permissions(
+            p.dir.join("tools").join(tool),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let run = |interface: &str| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .args(["build", "--release", "--no-provision", "--verbose"])
+            .env("SLURM_JOB_ID", "111")
+            .env("PMIX_RANK", "0")
+            .env("INTERFACE", interface)
+            .env("LMOD_CMD", p.dir.join("tools/lmod"))
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("empty"))
+            .env_remove("LOADEDMODULES")
+            .env_remove("PKG_CONFIG_PATH")
+            .output()
+            .unwrap()
+    };
+    let incompatible = run("pmi2");
+    assert!(
+        !incompatible.status.success() && text(&incompatible).contains("mpichversion"),
+        "{}",
+        text(&incompatible)
+    );
+    let compatible = run("pmix");
+    assert!(compatible.status.success(), "{}", text(&compatible));
+    assert!(
+        fs::read_to_string(p.dir.join("hpc.conf"))
+            .unwrap()
+            .contains("mpi/MPICH/4")
+    );
+}

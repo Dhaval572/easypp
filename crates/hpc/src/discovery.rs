@@ -62,7 +62,8 @@ pub(super) fn resolve(
     verbose: bool,
     provision: bool,
 ) -> Result<(Environment, Vec<String>), String> {
-    let requirements = requirements::for_project(root, crate::slurm::uses_pmix(), executables)?;
+    let requirements = requirements::for_project(root, executables)?;
+    let pmix = crate::slurm::uses_pmix();
     if requirements.is_empty() {
         return Ok((environment, Vec::new()));
     }
@@ -191,6 +192,13 @@ pub(super) fn resolve(
                         continue;
                     }
                 };
+                if pmix
+                    && module_family(module).eq_ignore_ascii_case("MPICH")
+                    && !mpich_supports_pmix(&proposed)
+                {
+                    reject("mpichversion did not confirm PMIx support");
+                    continue;
+                }
                 let (found, details) = probe(&proposed, &missing, Some((index, module)))?;
                 let probe_kind = match requirement.probe {
                     Probe::Header(_) => "compile and link probe",
@@ -246,8 +254,12 @@ pub(super) fn resolve(
                     let label = requirement.label();
                     trace(format_args!("searching EasyBuild recipes for {label}"));
                     let families = search_families(requirement);
-                    let Some(recipe) = easybuild
-                        .discover(&families, |family| matches_family(family, requirement))?
+                    let Some(recipe) = easybuild.discover(&families, |family| {
+                        // Without an installed mpichversion, the recipe name
+                        // alone cannot establish PMIx support.
+                        !(pmix && family.eq_ignore_ascii_case("MPICH"))
+                            && matches_family(family, requirement)
+                    })?
                     else {
                         trace(format_args!("no matching EasyBuild recipe for {label}"));
                         continue;
@@ -367,12 +379,23 @@ fn catalog(environment: &Environment, lmod: &OsStr) -> Result<BTreeSet<String>, 
         .collect())
 }
 
+fn mpich_supports_pmix(environment: &Environment) -> bool {
+    let mut command = environment.command("mpichversion");
+    progress::output(&mut command, "mpichversion to check PMIx support").is_ok_and(|output| {
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .split_whitespace()
+                .filter_map(|arg| arg.trim_matches(['\'', '"']).strip_prefix("--with-pmi="))
+                .any(|list| list.split(',').any(|interface| interface == "pmix"))
+    })
+}
+
+fn module_family(module: &str) -> &str {
+    module.rsplit('/').nth(1).unwrap_or_default()
+}
+
 fn matches_requirement(module: &str, requirement: &Requirement) -> bool {
-    let Some((family, _)) = module.rsplit_once('/') else {
-        return false;
-    };
-    let family = family.rsplit('/').next().unwrap_or(family);
-    matches_family(family, requirement)
+    matches_family(module_family(module), requirement)
 }
 
 fn search_families(requirement: &Requirement) -> Vec<&str> {

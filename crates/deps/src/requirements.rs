@@ -25,7 +25,6 @@ impl Requirement {
 
 pub fn for_project(
     root: &Path,
-    pmix: bool,
     executables: &ExecutableSelection,
 ) -> Result<Vec<Requirement>, String> {
     let config = project_config::read(root)?;
@@ -40,11 +39,8 @@ pub fn for_project(
         });
     }
     for header in headers {
-        // The managed PMIx launcher uses the Open MPI stack. If MPI is
-        // already usable in the invoking environment, keep that stack.
-        let families: &[_] = match (header.as_str(), pmix) {
-            ("mpi.h", true) => &["OpenMPI"],
-            ("mpi.h", false) => &["OpenMPI", "MPICH"],
+        let families: &[_] = match header.as_str() {
+            "mpi.h" => &["OpenMPI", "MPICH"],
             _ => &[],
         };
         requirements.push(Requirement {

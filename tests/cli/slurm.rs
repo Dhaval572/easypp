@@ -141,7 +141,8 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     SLURM_PTY_PORT=43239 SLURM_PROCID=0 SLURM_MPI_TYPE=pmix exec "$@"
 "#,
     );
-    for tool in ["lmod", "salloc", "srun"] {
+    p.write("tools/mpichversion", "#!/bin/sh\necho --with-pmi=pmi2\n");
+    for tool in ["lmod", "salloc", "srun", "mpichversion"] {
         fs::set_permissions(
             p.dir.join("tools").join(tool),
             fs::Permissions::from_mode(0o755),
