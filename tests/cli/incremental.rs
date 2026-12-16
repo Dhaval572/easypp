@@ -432,3 +432,111 @@ fn build_rejects_linked_object_directories() {
         "keep this file"
     );
 }
+
+#[test]
+fn incremental_builds_match_clean_builds_after_project_edits() {
+    if !have("python3") {
+        return;
+    }
+    let warm = Project::temporary("incremental");
+    let clean = Project::temporary("clean-reference");
+    let edit = |path: &str, value: &str| {
+        for p in [&warm, &clean] {
+            if value.is_empty() {
+                p.remove(path);
+            } else {
+                p.write(path, value);
+            }
+        }
+    };
+    let build = |p: &Project, profile: &str| {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .args(["build", "--no-sanitize"])
+            .args((profile == "release").then_some("--release"))
+            .env("CCACHE_DISABLE", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let bin = p.dir.join(format!("build/{profile}/bin"));
+        let mut names: Vec<_> = fs::read_dir(&bin)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| !name.as_encoded_bytes().starts_with(b"."))
+            .collect();
+        names.sort();
+        let run = Command::new(bin.join("app")).output().unwrap();
+        assert!(run.status.success(), "{}", text(&run));
+        (names, text(&run))
+    };
+    let check = |stage: &str, profile: &str, expected: i32| {
+        if clean.exists("build") {
+            clean.remove("build");
+        }
+        let reference = build(&clean, profile);
+        assert_eq!(reference.1.trim(), expected.to_string(), "{stage}");
+        assert_eq!(build(&warm, profile), reference, "{stage}");
+    };
+
+    let api = "src/libs/score/api.h";
+    let detail = "src/libs/score/detail.h";
+    let source = "src/libs/score/value.c";
+    let implementation = "#include \"detail.h\"\nint value(void) { return PRIVATE + BONUS; }\n";
+    edit(
+        "src/bin/app.c",
+        "#include <stdio.h>\n#include \"score/api.h\"\n#include \"level.h\"\nint main(void) { printf(\"%d\\n\", PUBLIC + value() + LEVEL); }\n",
+    );
+    edit(api, "int value(void);\n#define PUBLIC 1\n");
+    edit(detail, "#define PRIVATE 2\n");
+    edit(source, implementation);
+    edit(".env", "CFLAGS=-DBONUS=3\n");
+    edit("src/bin/level.txt", "4");
+    edit(
+        "easypp/generate.py",
+        r##"from easypp import generate
+@generate("src/bin/*.txt", "{stem}.h", component="src/bin/app.c")
+def level(source, output):
+    output.write_text("#define LEVEL " + source.read_text() + "\n")
+"##,
+    );
+    check("baseline", "release", 10);
+    edit(detail, "#define PRIVATE 7\n");
+    check("private header", "release", 15);
+    edit(api, "int value(void);\n#define PUBLIC 4\n");
+    check("public header", "release", 18);
+    edit("src/bin/level.txt", "9");
+    check("generated header", "release", 23);
+    edit(".env", "CFLAGS=-DBONUS=5\n");
+    check("compiler flags", "release", 25);
+    edit("src/bin/other.c", "int main(void) { return 0; }\n");
+    check("added executable", "release", 25);
+    edit(source, "");
+    edit("src/libs/score/renamed.c", implementation);
+    edit("src/bin/other.c", "");
+    check(
+        "renamed library source and removed executable",
+        "release",
+        25,
+    );
+    check("switch to debug", "debug", 25);
+    edit(detail, "#define PRIVATE 9\n");
+    check("debug edit", "debug", 27);
+    check("return to release", "release", 27);
+
+    let renamed = "src/libs/score/renamed.c";
+    edit("src/libs/extra/extra.h", "int extra(void);\n");
+    edit("src/libs/extra/extra.c", "int extra(void) { return 11; }\n");
+    edit(
+        renamed,
+        "#include \"extra/extra.h\"\nint value(void) { return extra(); }\n",
+    );
+    check("new library dependency", "release", 24);
+    edit(renamed, "#error broken build\n");
+    warm.fails(&["build", "--no-sanitize", "--release"]);
+    edit(renamed, implementation);
+    check("recover and drop dependency", "release", 27);
+    if have("gcc") && have("g++") {
+        edit(".env", "CC=gcc\nCXX=g++\nCFLAGS=-DBONUS=7\n");
+        check("switch compiler", "release", 29);
+    }
+}
