@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'catalog.rev'
       - '.github/workflows/release.yml'
       - '.github/scripts/installed-smoke.sh'
       - '.github/scripts/package-release.sh'
@@ -72,10 +73,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Read the compatible example revision
+        id: examples
+        run: echo "revision=$(cat catalog.rev)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
         with:
           repository: tcanabrava/easypp-examples
-          ref: fcfdd3c1a9d3f65f0fa63a5100e6a9c239c7ed75
+          ref: ${{ steps.examples.outputs.revision }}
           path: catalog
           persist-credentials: false
 

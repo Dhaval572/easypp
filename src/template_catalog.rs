@@ -12,6 +12,7 @@ use tera::Tera;
 
 pub const DEFAULT_PROJECT: &str = "default/cli/hello";
 const DEFAULT_MIRROR: &str = "https://github.com/tcanabrava/easypp-examples.git";
+const CATALOG_REVISION: &str = include_str!("../catalog.rev");
 const SETTINGS: &str = "/usr/etc/easypp.conf";
 
 #[derive(Default, Deserialize)]
@@ -25,49 +26,68 @@ struct Settings {
 #[serde(deny_unknown_fields)]
 struct Templates {
     mirror: Option<String>,
+    revision: Option<String>,
 }
 
-fn mirror(path: &Path) -> Result<String, String> {
-    let source = match fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(DEFAULT_MIRROR.into()),
+fn catalog(path: &Path) -> Result<(String, String), String> {
+    let settings: Settings = match fs::read_to_string(path) {
+        Ok(source) => toml::from_str(&source)
+            .map_err(|error| format!("invalid {}: {error}", path.display()))?,
+        Err(error) if error.kind() == ErrorKind::NotFound => Settings::default(),
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     };
-    let settings: Settings =
-        toml::from_str(&source).map_err(|error| format!("invalid {}: {error}", path.display()))?;
-    match settings.templates.mirror {
-        Some(mirror) if mirror.trim().is_empty() => Err(format!(
+    let mirror = settings
+        .templates
+        .mirror
+        .unwrap_or_else(|| DEFAULT_MIRROR.into());
+    if mirror.trim().is_empty() {
+        return Err(format!(
             "{}: templates.mirror must not be empty",
             path.display()
-        )),
-        Some(mirror) => Ok(mirror),
-        None => Ok(DEFAULT_MIRROR.into()),
+        ));
     }
+    let revision = match settings.templates.revision {
+        Some(id) if id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) => id,
+        Some(_) => {
+            return Err(format!(
+                "{}: templates.revision must be a full Git commit ID",
+                path.display()
+            ));
+        }
+        None if mirror == DEFAULT_MIRROR => CATALOG_REVISION.trim().into(),
+        None => "HEAD".into(),
+    };
+    Ok((mirror, revision))
 }
 
-fn checkout(mirror: &str) -> Result<tempfile::TempDir, String> {
+fn checkout(settings: &Path) -> Result<tempfile::TempDir, String> {
+    let (mirror, revision) = catalog(settings)?;
     let dir = tempfile::tempdir().map_err(|e| format!("cannot prepare catalog checkout: {e}"))?;
-    let output = Command::new("git")
-        .args([
-            "clone",
+    for args in [
+        &["init", "--quiet"][..],
+        &[
+            "fetch",
             "--quiet",
-            "--depth",
-            "1",
+            "--depth=1",
             "--no-tags",
-            "--no-local",
             "--",
-            mirror,
-        ])
-        .arg(dir.path())
-        .output()
-        .map_err(|e| format!("cannot run Git to fetch the example catalog: {e}"))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "cannot fetch the example catalog ({})\n{}",
-            output.status,
-            detail.trim()
-        ));
+            &mirror,
+            &revision,
+        ],
+        &["checkout", "--quiet", "--detach", "FETCH_HEAD"],
+    ] {
+        let output = Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot run Git to fetch the example catalog: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "cannot fetch example catalog revision {revision} ({})\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
     }
     Ok(dir)
 }
@@ -108,7 +128,7 @@ fn catalog_directories(root: &Path) -> impl Iterator<Item = PathBuf> + use<> {
 }
 
 pub fn search() -> Result<Vec<String>, String> {
-    let checkout = checkout(&mirror(Path::new(SETTINGS))?)?;
+    let checkout = checkout(Path::new(SETTINGS))?;
     Ok(projects(checkout.path()))
 }
 
@@ -134,7 +154,7 @@ pub fn create(id: &str) -> Result<String, String> {
     if destination.symlink_metadata().is_ok() {
         return Err(format!("'{name}' already exists"));
     }
-    let checkout = checkout(&mirror(Path::new(SETTINGS))?)?;
+    let checkout = checkout(Path::new(SETTINGS))?;
     create_from(checkout.path(), &parts, destination)?;
     Ok(name.into())
 }
@@ -309,6 +329,59 @@ mod tests {
     }
 
     #[test]
+    fn catalog_pin_survives_newer_commits_and_never_falls_back_to_head() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(repo.path())
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        let file = repo.path().join("example");
+        fs::write(&file, "compatible").unwrap();
+        git(&["add", "example"]);
+        git(&["commit", "-qm", "compatible"]);
+        let pin = git(&["rev-parse", "HEAD"]);
+        fs::write(&file, "newer").unwrap();
+        git(&["commit", "-qam", "newer"]);
+        let settings = repo.path().join("settings");
+        let select = |revision: &str| {
+            fs::write(
+                &settings,
+                format!(
+                    "[templates]\nmirror = '{}'\nrevision = '{revision}'",
+                    repo.path().display()
+                ),
+            )
+            .unwrap();
+            checkout(&settings)
+        };
+        let pinned = select(pin.trim()).unwrap();
+        assert_eq!(
+            fs::read_to_string(pinned.path().join("example")).unwrap(),
+            "compatible"
+        );
+        assert!(select(&"1".repeat(40)).is_err());
+        assert!(select("main").is_err());
+    }
+
+    #[test]
     fn catalog_rejects_git_metadata_before_creating_the_destination() {
         let workspace = tempfile::tempdir().unwrap();
         let catalog = workspace.path().join("catalog");
@@ -350,13 +423,19 @@ mod tests {
         fs::write(project.join("literal.md"), "{{ leave as written }}\n").unwrap();
         fs::write(project.join("asset.bin"), [0xff, 0x00, 0x80]).unwrap();
         let config = workspace.path().join("easypp.conf");
-        assert_eq!(mirror(&config).unwrap(), DEFAULT_MIRROR);
+        assert_eq!(
+            super::catalog(&config).unwrap(),
+            (DEFAULT_MIRROR.into(), CATALOG_REVISION.trim().into())
+        );
         fs::write(
             &config,
             "[templates]\nmirror = \"https://example.test/catalog.git\"\n",
         )
         .unwrap();
-        assert_eq!(mirror(&config).unwrap(), "https://example.test/catalog.git");
+        assert_eq!(
+            super::catalog(&config).unwrap(),
+            ("https://example.test/catalog.git".into(), "HEAD".into())
+        );
         assert_eq!(projects(&catalog), [DEFAULT_PROJECT]);
 
         let destination = workspace.path().join("greeting");

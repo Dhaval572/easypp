@@ -43,6 +43,13 @@ under `share/licenses/easypp/` and can also be installed with the
 
 ## Preparing a release
 
+The binary, CI and release smoke tests share the example catalog revision
+in [catalog.rev](../catalog.rev). To adopt new examples, first make their
+commit available in the official catalog, then run
+`git -C ../easypp-examples rev-parse HEAD > catalog.rev` from the easypp
+checkout. Review the change and commit it with the matching easypp code.
+Local catalog tests use the sibling checkout or `EASYPP_EXAMPLES_DIR`.
+
 Run the [Release packages workflow](../.github/workflows/release.yml) on the
 candidate commit. Download the `easypp-linux-x86_64` artifact to try the same
 archive the smoke jobs tested.

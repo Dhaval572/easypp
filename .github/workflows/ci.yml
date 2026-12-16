@@ -35,9 +35,14 @@ jobs:
       - name: Install the Conan bootstrap and package build tools
         run: pacman -S --noconfirm --needed pkgconf cmake make ninja python-pipx
 
+      - name: Read the compatible example revision
+        id: examples
+        run: echo "revision=$(cat catalog.rev)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
           repository: tcanabrava/easypp-examples
+          ref: ${{ steps.examples.outputs.revision }}
           path: catalog
           persist-credentials: false
 
@@ -68,9 +73,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Read the compatible example revision
+        id: examples
+        run: echo "revision=$(cat catalog.rev)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
           repository: tcanabrava/easypp-examples
+          ref: ${{ steps.examples.outputs.revision }}
           path: catalog
           persist-credentials: false
 

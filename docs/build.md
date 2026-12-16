@@ -324,11 +324,18 @@ identifiers have three parts, such as `desktop/qt/qt-tasks`. Run
 or run `easypp --new` to create `./hello` from `default/cli/hello`.
 `easypp new my-project` uses the embedded starter.
 
-Administrators can select a Git mirror in `/usr/etc/easypp.conf`.
+The binary includes the Git commit ID from [catalog.rev](../catalog.rev).
+Both catalog commands fetch that revision of the official catalog. If the
+revision is unavailable, the command fails without switching to a newer one.
+
+Administrators can select a Git mirror in `/usr/etc/easypp.conf`. Custom
+mirrors use their default branch unless `revision` specifies a full 40-digit
+commit ID.
 
 ```toml
 [templates]
-mirror = "https://github.com/tcanabrava/easypp-examples.git"
+mirror = "https://example.org/course/examples.git"
+# revision = "..."  # Replace with the full commit ID from this mirror.
 ```
 
 The catalog can contain regular files, including binary assets. A filename
