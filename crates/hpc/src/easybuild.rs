@@ -50,13 +50,30 @@ impl<'a> EasyBuild<'a> {
         command
     }
 
-    pub fn provision(&self, recipes: &[String]) -> Result<(), String> {
+    pub fn provision(&self, recipes: &[String], missing: &str) -> Result<(), String> {
         let names = recipes.join(", ");
         ui::status("Planning", &names);
-        self.run(
+        let plan = progress::output(
             self.command(true).args(recipes),
             &format!("EasyBuild to plan {names}"),
-        )?;
+        )
+        .map_err(|error| format!("cannot run EasyBuild: {error}"))?;
+        let output = String::from_utf8_lossy(&plan.stdout);
+        print!("{output}");
+        eprint!("{}", String::from_utf8_lossy(&plan.stderr));
+        if !plan.status.success() {
+            return Err(format!("EasyBuild dry run exited with {}", plan.status));
+        }
+        if !output
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("* [ ] "))
+            .filter_map(dry_run_entry)
+            .any(|(_, module)| module == missing)
+        {
+            return Err(format!(
+                "EasyBuild plan for {names} does not install missing module {missing}"
+            ));
+        }
         ui::status("Provisioning", &names);
         self.run(
             self.command(false).args(recipes),

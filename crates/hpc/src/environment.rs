@@ -111,6 +111,21 @@ impl Environment {
         Ok(next)
     }
 
+    // A failed load can also mean a conflict or a broken modulefile. Only
+    // Lmod's negative is-avail response justifies an EasyBuild dry run.
+    pub fn missing(&self, lmod: &OsStr, name: &str) -> bool {
+        crate::progress::output(
+            self.command(lmod).args(["bash", "is-avail", name]),
+            &format!("Lmod to check {name}"),
+        )
+        .is_ok_and(|out| {
+            out.status.code() == Some(1)
+                && out.stderr.is_empty()
+                // Lmod may print module-table exports before the shell status.
+                && out.stdout.trim_ascii().rsplit(|b| *b == b'\n').next() == Some(b"false")
+        })
+    }
+
     pub fn load(&self, lmod: &OsStr, name: &str, quiet: bool) -> Result<Self, String> {
         let next = self.apply(lmod, ["load", name], quiet)?;
         if !next.loaded().any(|item| item == name) {

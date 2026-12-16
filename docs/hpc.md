@@ -139,8 +139,11 @@ recipes = []
 For modules you want EasyBuild to provision, list the exact `.eb` recipe
 filenames in `easybuild.recipes` and their resulting module names in
 `lmod.modules`.
-If the module stack cannot be loaded, easypp runs an EasyBuild dry run and
-builds the recipes in `EASYBUILD_PREFIX` (default `~/.local/easybuild`).
+During replay, easypp preserves active modules and stops if a load would
+displace one. If a load fails, easypp checks `module is-avail`. Only a
+confirmed missing module triggers a dry run of the listed recipes. The
+plan must include that exact module among the pending installations.
+Easypp then builds the recipes in `EASYBUILD_PREFIX` (default `~/.local/easybuild`).
 EasyBuild must be available in the invoking environment.
 
 ## Installing easypp with EasyBuild

@@ -29,38 +29,44 @@ impl Config {
         {
             prepared = prepared.apply(&lmod, [OsStr::new("use"), path.as_os_str()], false)?;
         }
-        if provision && !self.easybuild.recipes.is_empty() {
-            let root = std::env::current_dir().map_err(|error| error.to_string())?;
-            if self.load(&lmod, prepared.clone(), true).is_err() {
-                let easybuild = EasyBuild::new(&prepared, &root)?;
-                easybuild.provision(&self.easybuild.recipes)?;
-                prepared = prepared.apply(
-                    &lmod,
-                    [OsStr::new("use"), easybuild.module_path().as_os_str()],
-                    false,
-                )?;
-            }
-        }
-        *environment = self.load(&lmod, prepared, false).map_err(|error| {
-            if !provision && !self.easybuild.recipes.is_empty() {
-                format!("{error}\nEasyBuild provisioning is disabled by --no-provision. Install the modules recorded in hpc.conf before retrying.")
-            } else {
-                error
-            }
-        })?;
-        Ok(())
-    }
-
-    fn load(&self, lmod: &OsStr, mut env: Environment, quiet: bool) -> Result<Environment, String> {
+        let mut installed = false;
+        let mut active = prepared.clone();
         for name in &self.lmod.modules {
-            if !env.loaded().any(|item| item == name) {
-                if !quiet {
-                    ui::status("Loading", name);
-                }
-                env = env.load(lmod, name, quiet)?;
+            if active.loaded().any(|item| item == name) {
+                continue;
             }
+            ui::status("Loading", name);
+            active = match active.load(&lmod, name, false) {
+                Ok(next) => next,
+                Err(error) => {
+                    if installed || self.easybuild.recipes.is_empty() {
+                        return Err(error);
+                    }
+                    if !provision {
+                        return Err(format!(
+                            "{error}\nEasyBuild provisioning is disabled by --no-provision. Install the modules recorded in hpc.conf before retrying."
+                        ));
+                    }
+                    if !active.missing(&lmod, name) {
+                        return Err(error);
+                    }
+                    // Run eb with the original toolchain, before any partial replay.
+                    let root = std::env::current_dir().map_err(|error| error.to_string())?;
+                    let easybuild = EasyBuild::new(&prepared, &root)?;
+                    easybuild.provision(&self.easybuild.recipes, name)?;
+                    installed = true;
+                    active
+                        .apply(
+                            &lmod,
+                            [OsStr::new("use"), easybuild.module_path().as_os_str()],
+                            false,
+                        )?
+                        .load(&lmod, name, false)?
+                }
+            };
         }
-        Ok(env)
+        *environment = active;
+        Ok(())
     }
 }
 

@@ -44,9 +44,14 @@ case "$2 $3" in
         printf 'export MODULEPATH=%q\n' "$3"
         ;;
     'load mpi/OpenMPI/3')
+        if [[ -f conflict ]]; then echo 'module conflict' >&2; exit 1; fi
         test -f "${MODULEPATH-}/provisioned"
         echo 'export LOADEDMODULES=mpi/OpenMPI/3'
         echo 'export PKG_CONFIG_PATH="$PWD/second/pkgconfig"'
+        ;;
+    'is-avail mpi/OpenMPI/3')
+        if [[ -f lookup-error ]]; then echo 'Lmod unavailable' >&2; exit 1; fi
+        if [[ ! -f conflict ]]; then printf 'export _ModuleTable_Sz_=1;\nfalse\n'; exit 1; fi
         ;;
     *) exit 1 ;;
 esac
@@ -60,6 +65,11 @@ set -eu
 for arg do
     if [ "$arg" = --dry-run ]; then
         echo dry-run >> easybuild-calls
+        if [ -f wrong-plan ]; then
+            echo ' * [ ] /recipes/Other.eb (module: lib/Other/1)'
+        else
+            echo ' * [ ] /recipes/OpenMPI-3.eb (module: mpi/OpenMPI/3)'
+        fi
         exit 0
     fi
 done
@@ -126,6 +136,27 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
     assert!(!blocked.status.success(), "{}", text(&blocked));
     assert!(text(&blocked).contains("EasyBuild provisioning is disabled by --no-provision"));
     assert!(!p.exists("easybuild-calls"));
+
+    for marker in ["conflict", "lookup-error"] {
+        p.write(marker, "");
+        let failed = run(2, &[]);
+        assert!(!failed.status.success(), "{}", text(&failed));
+        if marker == "conflict" {
+            assert!(text(&failed).contains("module conflict"));
+        }
+        assert!(!p.exists("easybuild-calls"), "{}", text(&failed));
+        p.remove(marker);
+    }
+    p.write("wrong-plan", "");
+    let unrelated = run(2, &[]);
+    assert!(!unrelated.status.success(), "{}", text(&unrelated));
+    assert!(text(&unrelated).contains("mpi/OpenMPI/3"));
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easybuild-calls")).unwrap(),
+        "dry-run\n"
+    );
+    p.remove("wrong-plan");
+    p.remove("easybuild-calls");
 
     let provisioned = run(2, &[]);
     assert!(provisioned.status.success(), "{}", text(&provisioned));
