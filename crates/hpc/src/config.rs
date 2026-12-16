@@ -34,6 +34,11 @@ pub(super) struct Profile {
     pub(super) tasks_per_node: u32,
     pub(super) cpus_per_task: u32,
     pub(super) gpus_per_node: u32,
+    pub(super) gpus_per_task: u32,
+    pub(super) account: Option<String>,
+    pub(super) memory: Option<String>,
+    pub(super) cpu_bind: Option<String>,
+    pub(super) gpu_bind: Option<String>,
     pub(super) partition: Option<String>,
     pub(super) qos: Option<String>,
     pub(super) constraint: Option<String>,
@@ -47,6 +52,11 @@ impl Default for Profile {
             tasks_per_node: 1,
             cpus_per_task: 1,
             gpus_per_node: 0,
+            gpus_per_task: 0,
+            account: None,
+            memory: None,
+            cpu_bind: None,
+            gpu_bind: None,
             partition: None,
             qos: None,
             constraint: None,
@@ -162,6 +172,10 @@ impl Profile {
             }
         }
         for (name, value) in [
+            ("account", &self.account),
+            ("memory", &self.memory),
+            ("cpu_bind", &self.cpu_bind),
+            ("gpu_bind", &self.gpu_bind),
             ("partition", &self.partition),
             ("qos", &self.qos),
             ("constraint", &self.constraint),
@@ -169,10 +183,19 @@ impl Profile {
         ] {
             if value
                 .as_ref()
-                .is_some_and(|value| value.is_empty() || value.contains('\0'))
+                .is_some_and(|value| value.trim().is_empty() || value.contains(['\0', '\n', '\r']))
             {
                 return Err(format!("{CONFIG}: invalid [slurm] {name}"));
             }
+        }
+        let required = self
+            .tasks_per_node
+            .checked_mul(self.gpus_per_task)
+            .ok_or_else(|| format!("{CONFIG}: [slurm] exceeds the per-node GPU count limit"))?;
+        if self.gpus_per_node != 0 && required > self.gpus_per_node {
+            return Err(format!(
+                "{CONFIG}: [slurm] gpus_per_node cannot supply {required} GPUs per node requested via gpus_per_task"
+            ));
         }
         self.tasks().map(|_| ())
     }
@@ -227,6 +250,14 @@ time = "00:05:00"
             (
                 "[easybuild]\nrecipes = [\"OpenMPI.eb\"]",
                 "needs the modules",
+            ),
+            (
+                "[slurm]\ntasks_per_node = 2\ngpus_per_node = 1\ngpus_per_task = 1",
+                "gpus_per_node cannot supply",
+            ),
+            (
+                "[slurm]\ntasks_per_node = 4294967295\ngpus_per_task = 2",
+                "GPU count limit",
             ),
             ("[slurm]\nnodes = 0", "nodes must be positive"),
             ("[slurm]\ntasks_per_node = -1", "invalid value"),

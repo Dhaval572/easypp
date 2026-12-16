@@ -37,8 +37,12 @@ impl Profile {
             .arg(format!("--cpus-per-task={}", self.cpus_per_task));
         if self.gpus_per_node != 0 {
             command.arg(format!("--gres=gpu:{}", self.gpus_per_node));
+        } else if self.gpus_per_task != 0 {
+            command.arg(format!("--gpus-per-task={}", self.gpus_per_task));
         }
         for (flag, value) in [
+            ("account", &self.account),
+            ("mem", &self.memory),
             ("partition", &self.partition),
             ("qos", &self.qos),
             ("constraint", &self.constraint),
@@ -277,6 +281,9 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
         return Ok(None);
     }
 
+    let profile = Config::read(root)?
+        .and_then(|config| config.slurm)
+        .unwrap_or_default();
     let program = current_program()?;
     let staging = tempfile::Builder::new()
         .prefix(PLAN_DIR)
@@ -338,7 +345,19 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
         .filter(|&value| value > 0)
         .unwrap_or(cpus)
         .min(cpus);
-    Command::new("bash")
+    // Use srun's environment interface so existing and edited launchers
+    // receive the same defaults and can override them with explicit flags.
+    let mut launch = Command::new("bash");
+    if let Some(binding) = profile.cpu_bind {
+        launch.env("SLURM_CPU_BIND", binding);
+    }
+    if let Some(binding) = profile.gpu_bind {
+        launch.env("SLURM_GPU_BIND", binding);
+    }
+    if profile.gpus_per_task != 0 {
+        launch.env("SLURM_GPUS_PER_TASK", profile.gpus_per_task.to_string());
+    }
+    launch
         .env("OMP_THREAD_LIMIT", thread_limit.to_string())
         .env_remove("BASH_ENV")
         .env_remove("PMI_RANK")

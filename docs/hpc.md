@@ -121,10 +121,27 @@ time = "00:05:00"
 ```
 
 `easypp run` requests those resources via `salloc` when no allocation is active.
-Set `partition`, `qos`, `constraint`, or `gpus_per_node` if the site or program
-needs them. An existing allocation supplies the task and CPU counts. Without
+Optional allocation settings include `account`, `memory` (per node, e.g.
+`"8G"`), `partition`, `qos`, `constraint`, and `gpus_per_node`. An existing
+allocation supplies the task and CPU counts. Without
 `[slurm]` or an active allocation, `easypp run` runs locally. Invoke easypp from
 the allocation shell to let it manage the build and launch steps.
+
+For one GPU per MPI rank, add these settings under `[slurm]` on a site
+that supports per-task GPU requests.
+
+```toml
+gpus_per_task = 1
+cpu_bind = "cores"
+```
+
+For a new allocation, `gpus_per_task` requests GPUs for each task. If you
+also specify `gpus_per_node`, that total must cover all tasks on a node.
+In an existing allocation, the application step must fit the GPUs already
+reserved. Slurm supplies the default per-task GPU binding. Use `gpu_bind`
+to override it, for example `"closest"` for locality. The binding strings
+follow `srun --cpu-bind` and `--gpu-bind` syntax. Explicit options in a
+custom `run.slurm` take precedence.
 
 When requesting an allocation, easypp prints the node, task, and CPU
 counts and leaves Slurm's queue messages visible. Once a job is allocated,

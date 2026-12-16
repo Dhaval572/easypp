@@ -109,6 +109,9 @@ if [ "$EASYPP_SLURM_PHASE" = prepare ]; then
     fi
     SLURM_STEP_ID=0 SLURM_NTASKS=1 EASYBUILD_PREFIX="$PWD/site-prefix" exec "$@"
 fi
+test "$SLURM_GPU_BIND" = closest
+test "$SLURM_CPU_BIND" = cores
+test "$SLURM_GPUS_PER_TASK" = 1
 printf '%s\n' "$OMP_NUM_THREADS" >> openmp-threads
 printf '%s\n' "${OMP_THREAD_LIMIT-}" >> thread-limit
 rank=0
@@ -185,7 +188,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     assert!(!p.exists("run.slurm"));
     p.remove("hpc.conf");
     p.remove("build");
-    let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 1\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
+    let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 2\ngpus_per_task = 1\ngpu_bind = \"closest\"\ncpu_bind = \"cores\"\naccount = \"science\"\nmemory = \"8G\"\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
     p.write("hpc.conf", profile);
     p.write("slow-prepare", "");
     let first = run(true, &serial);
@@ -229,7 +232,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     );
     assert_eq!(
         fs::read_to_string(p.dir.join("salloc-options")).unwrap(),
-        "--nodes=2\n--ntasks=4\n--ntasks-per-node=2\n--cpus-per-task=3\n--gres=gpu:1\n--partition=interactive\n--qos=debug\n--constraint=gpu\n--time=00:05:00\n"
+        "--nodes=2\n--ntasks=4\n--ntasks-per-node=2\n--cpus-per-task=3\n--gres=gpu:2\n--account=science\n--mem=8G\n--partition=interactive\n--qos=debug\n--constraint=gpu\n--time=00:05:00\n"
     );
     let build_steps = fs::read_to_string(p.dir.join("prepare-options")).unwrap();
     assert_eq!(build_steps.matches("--ntasks=1\n").count(), 2);
