@@ -1,8 +1,15 @@
 # The Easypp 1.0 compatibility contract
 
-This is the proposed contract for 1.0. The stable scope starts with packaged
+Easypp is in feature freeze for 1.0. The stable scope starts with packaged
 x86-64 Linux and the ordinary C and C++ build, test, and install workflows.
 The release guide describes the platform and toolchain coverage.
+
+During the freeze, focus changes on regressions, build correctness,
+diagnostics, documentation and release qualification. Defer new features
+and additional platform support until after 1.0. Recheck affected workflows
+after a fix and run the [release checks](releasing.md#preparing-a-release)
+on the final candidate. Record the commit and archive checksum alongside
+the results so a passing rehearsal can be traced to the binary tested.
 
 ## Project layout
 
@@ -88,9 +95,18 @@ can build and run a project, diagnose a missing dependency, and share test
 feedback. The instructor exercise checks that a submission can be graded
 from a separate checkout with the recorded environment.
 
-A local rehearsal with the packaged Linux 0.1.0 binary verified archive
-extraction, the score assignment, the include and linker diagnostics,
-passing and failing Markdown feedback, and the missing-Conan installation
-hint with provisioning disabled. The release smoke test also covers grading
-from a separate checkout and rejection of a changed instructor test.
-Independent student and instructor sessions are pending.
+### Linux rehearsal on December 16, 2026
+
+The 0.1.0 development archive built from `48e39bc` had SHA-256
+`a8266cb5cbbb9cf98868074d6415074851becd2128caf7628ebd4ce63ea904a1`.
+The release checks from `b834ce0` passed against that archive in clean
+Ubuntu 24.04 (Clang 18.1.3) and Arch Linux (Clang 23.1.7) containers.
+Both exercised the student workflow, include and linker error recovery,
+staged static and shared libraries, and grading from a separate checkout.
+Grading distinguished a passing test, a failing test, a compilation error
+and a changed instructor test.
+
+The Arch host also passed the empty-cache Conan check and an upgrade from
+an earlier development binary. An upgrade from a published release remains
+untested because none was available. Independent student and instructor
+sessions are pending.
