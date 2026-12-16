@@ -243,6 +243,59 @@ fn plan_path(root: &Path, phase: &str) -> Result<Option<PathBuf>, String> {
         .ok_or_else(|| "missing or invalid Slurm launch plan path".into())
 }
 
+// Query Slurm without creating a job step. Some versions list PMIx versions
+// on a separate line on stderr, alongside the unversioned plugin.
+fn mpi_plugin(configured: Option<&str>) -> Result<String, String> {
+    let output = Command::new("srun")
+        .arg("--mpi=list")
+        .env_remove("SLURM_MPI_TYPE")
+        .output()
+        .map_err(|e| format!("cannot list Slurm MPI plugins: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "srun --mpi=list failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let listing = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let inherited = env::var("SLURM_MPI_TYPE").ok();
+    let requested = configured.filter(|v| *v != "auto").or(inherited
+        .as_deref()
+        .filter(|v| !v.is_empty() && *v != "auto"));
+    choose_plugin(requested, &listing)
+}
+
+fn choose_plugin(requested: Option<&str>, listing: &str) -> Result<String, String> {
+    let available = |name: &str| {
+        listing.lines().any(|line| {
+            line.trim() == name
+                || (name.starts_with("pmix_v")
+                    && line.split([' ', ',', '\t']).any(|word| word == name))
+        })
+    };
+    let plugin = match requested {
+        Some(name) if !matches!(name, "none" | "list") && available(name) => name,
+        Some(name) => return Err(format!("Slurm MPI plugin {name} is unavailable for MPI launch. Check srun --mpi=list and [slurm] mpi.")),
+        None if available("pmix") => "pmix",
+        None if available("pmi2") => "pmi2",
+        None => return Err("Slurm lists neither pmix nor pmi2. Choose a plugin from srun --mpi=list in [slurm] mpi.".into()),
+    };
+    Ok(plugin.to_owned())
+}
+
+#[test]
+fn selects_available_mpi_plugin() {
+    assert_eq!(choose_plugin(None, "none\npmi2\npmix").unwrap(), "pmix");
+    assert_eq!(choose_plugin(None, "none\npmi2").unwrap(), "pmi2");
+    assert!(choose_plugin(None, "none").is_err());
+    assert!(choose_plugin(Some("none"), "none").is_err());
+    assert!(choose_plugin(Some("pmix_v1"), "pmix_v10").is_err());
+}
+
 pub(super) fn uses_pmix() -> bool {
     job_id().is_some()
         && (env::var_os("PMIX_RANK").is_some()
@@ -292,7 +345,8 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
         .map_err(|e| format!("cannot create the Slurm launch plan directory: {e}"))?;
     let plan_path = staging.path().join(PLAN_FILE);
     let cpus = cpus_per_task();
-    let mpi_type = env::var("SLURM_MPI_TYPE").unwrap_or_else(|_| "pmix".into());
+    // Serial targets need no MPI plugin. Defer errors until we know the target.
+    let mpi_type = mpi_plugin(profile.mpi.as_deref());
     ui::status("Preparing", &format!("Slurm job {}", job.to_string_lossy()));
     let mut prepare = Command::new("srun");
     prepare
@@ -307,7 +361,7 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
         .env(JOB, &job)
         .env(PLAN, &plan_path)
         .env(PHASE, "prepare")
-        .env(MPI_TYPE, mpi_type)
+        .env(MPI_TYPE, mpi_type.as_deref().unwrap_or("none"))
         .env_remove("PMI_RANK")
         .env_remove("PMIX_RANK")
         .env_remove(EASYBUILD_PREFIX)
@@ -348,6 +402,9 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
     // Use srun's environment interface so existing and edited launchers
     // receive the same defaults and can override them with explicit flags.
     let mut launch = Command::new("bash");
+    if plan.mpi {
+        launch.env("SLURM_MPI_TYPE", mpi_type?);
+    }
     if let Some(binding) = profile.cpu_bind {
         launch.env("SLURM_CPU_BIND", binding);
     }

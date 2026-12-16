@@ -37,6 +37,7 @@ pub(super) struct Profile {
     pub(super) gpus_per_task: u32,
     pub(super) account: Option<String>,
     pub(super) memory: Option<String>,
+    pub(super) mpi: Option<String>,
     pub(super) cpu_bind: Option<String>,
     pub(super) gpu_bind: Option<String>,
     pub(super) partition: Option<String>,
@@ -55,6 +56,7 @@ impl Default for Profile {
             gpus_per_task: 0,
             account: None,
             memory: None,
+            mpi: None,
             cpu_bind: None,
             gpu_bind: None,
             partition: None,
@@ -174,6 +176,7 @@ impl Profile {
         for (name, value) in [
             ("account", &self.account),
             ("memory", &self.memory),
+            ("mpi", &self.mpi),
             ("cpu_bind", &self.cpu_bind),
             ("gpu_bind", &self.gpu_bind),
             ("partition", &self.partition),

@@ -92,6 +92,10 @@ esac
         "tools/srun",
         r#"#!/bin/sh
 set -eu
+if [ "$1" = --mpi=list ]; then
+    printf 'MPI plugin types are...\n none\n pmi2\n pmix\nspecific pmix plugin versions available: pmix_v6\n' >&2
+    exit 0
+fi
 log="$EASYPP_SLURM_PHASE-options"
 test -z "${PMI_RANK+x}"
 test -z "${PMIX_RANK+x}"
@@ -188,7 +192,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     assert!(!p.exists("run.slurm"));
     p.remove("hpc.conf");
     p.remove("build");
-    let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 2\ngpus_per_task = 1\ngpu_bind = \"closest\"\ncpu_bind = \"cores\"\naccount = \"science\"\nmemory = \"8G\"\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
+    let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 2\ngpus_per_task = 1\ngpu_bind = \"closest\"\ncpu_bind = \"cores\"\nmpi = \"pmix_v6\"\naccount = \"science\"\nmemory = \"8G\"\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
     p.write("hpc.conf", profile);
     p.write("slow-prepare", "");
     let first = run(true, &serial);
@@ -241,7 +245,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
         launch_steps,
         concat!(
             "step\n--kill-on-bad-exit=1\n--cpus-per-task=2\n--nodes=1\n--ntasks=1\n",
-            "step\n--kill-on-bad-exit=1\n--cpus-per-task=3\n--ntasks=4\n--mpi=pmix\n",
+            "step\n--kill-on-bad-exit=1\n--cpus-per-task=3\n--ntasks=4\n--mpi=pmix_v6\n",
         )
     );
     assert_eq!(
@@ -252,6 +256,16 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
         fs::read_to_string(p.dir.join("thread-limit")).unwrap(),
         "2\n3\n"
     );
+    let recorded = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
+    p.write("hpc.conf", &recorded.replace("pmix_v6", "pmix_v99"));
+    let unavailable = run(true, &["run", "--release", "parallel"]);
+    assert!(
+        !unavailable.status.success() && text(&unavailable).contains("pmix_v99"),
+        "{}",
+        text(&unavailable)
+    );
+    p.write("hpc.conf", &recorded);
+
     p.write("src/bin/probe.c", "#error failed build\n");
     let failure = run(true, &serial);
     assert!(!failure.status.success(), "{}", text(&failure));

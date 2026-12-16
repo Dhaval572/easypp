@@ -143,6 +143,13 @@ to override it, for example `"closest"` for locality. The binding strings
 follow `srun --cpu-bind` and `--gpu-bind` syntax. Explicit options in a
 custom `run.slurm` take precedence.
 
+For MPI launches, easypp checks `srun --mpi=list`. Set `mpi = "pmix_v6"`
+under `[slurm]` to select that specific installed plugin. With `mpi = "auto"`
+or no setting, easypp honors `SLURM_MPI_TYPE`, then prefers `pmix` and
+falls back to `pmi2` if PMIx is unavailable. An unavailable explicit choice
+stops the MPI launch. Serial programs do not require an MPI plugin.
+The installed MPI library must also support the selected interface.
+
 When requesting an allocation, easypp prints the node, task, and CPU
 counts and leaves Slurm's queue messages visible. Once a job is allocated,
 easypp reports elapsed time if the compute-node build step takes more than
