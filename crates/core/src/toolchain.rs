@@ -1,3 +1,5 @@
+pub mod cluster;
+
 use crate::{options::Options, process, source::Lang};
 use std::fmt;
 use std::process::Command;
@@ -268,6 +270,9 @@ pub fn environment_identity() -> &'static str {
         let mut parts = Vec::new();
         for variable in ENVIRONMENT_VARIABLES {
             parts.push(format!("{variable}={:?}", std::env::var_os(variable)));
+        }
+        if let Some(cluster) = cluster::identity() {
+            parts.push(format!("HPC={cluster}"));
         }
         if let Some(identity) = std::env::var_os(ENV_FILE_ID) {
             parts.push(format!("{ENV_FILE_ID}={identity:?}"));

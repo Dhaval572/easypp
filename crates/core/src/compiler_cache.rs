@@ -73,7 +73,8 @@ impl Launcher {
     pub fn configure(&self, command: &mut Command, args: &[impl AsRef<OsStr>]) -> io::Result<()> {
         let modules = self.name == "sccache" && uses_modules(args);
         let environment = std::env::var_os(ENV_FILE_ID);
-        if !modules && environment.is_none() {
+        let cluster = crate::toolchain::cluster::identity();
+        if !modules && environment.is_none() && cluster.is_none() {
             return Ok(());
         }
         let key = if self.name == "sccache" {
@@ -92,6 +93,10 @@ impl Launcher {
         if let Some(environment) = environment {
             scope.push(":easypp-environment:");
             scope.push(environment);
+        }
+        if let Some(id) = cluster {
+            scope.push(":easypp-hpc:");
+            scope.push(id);
         }
         command.env(key, scope);
         Ok(())

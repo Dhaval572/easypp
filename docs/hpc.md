@@ -41,6 +41,21 @@ simulation with a desktop interface and a headless CPU comparison.
 
 ## HPC module environments
 
+For a reproducible build, load your stack and run `easypp build --release
+--report` on a compute node. Save `build/release/build-report.json` with
+the experiment. In another allocation, reload the same stack and run
+`easypp build --release --frozen path/to/build-report.json`. Frozen builds
+compare the environment before compilation and skip module discovery.
+
+On Linux with loaded modules or Slurm, the report includes an `hpc` section.
+It records the cluster name when available, CPU model and features,
+SHA-256 hashes of modulefiles listed in `_LMFILES_`, and installed
+`.eb` recipes found in `EBROOT*/easybuild/` directories. Changes invalidate
+discovery and build caches, including easypp's compiler cache namespace.
+Job IDs and node names are excluded so equivalent nodes can share builds.
+An unreadable file has a null digest. Files the environment does not expose
+and upstream recipes that have not been installed are outside this check.
+
 Load the compiler and libraries in the shell that runs easypp. Native builds
 honor `CC` and `CXX` as compiler executables. With neither set, easypp prefers
 Clang and falls back to GCC. It reads `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`,

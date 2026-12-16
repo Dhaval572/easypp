@@ -225,6 +225,9 @@ fn snapshot(
         "toolchain_environment": environment,
         "loaded_modules": modules.split(':').filter(|module| !module.is_empty()).collect::<Vec<_>>(),
     });
+    if let Some(cluster) = toolchain::cluster::current() {
+        report["hpc"] = json!(cluster);
+    }
     report["libraries"] = project
         .libs
         .values()

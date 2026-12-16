@@ -373,3 +373,51 @@ esac
     assert!(!output.status.success(), "{}", text(&output));
     assert!(text(&output).contains("Several Lmod modules supply <transform3.h>"));
 }
+
+#[test]
+fn hpc_reports_reject_changed_modulefiles_and_installed_recipes() {
+    let p = Project::temporary("hpc-report");
+    p.write("src/bin/check.c", "int main(void) { return 0; }\n");
+    let module = "modules/math/1.lua";
+    let recipe = "math/easybuild/math-1.eb";
+    p.write(module, "-- first\n");
+    p.write(recipe, "# first\n");
+    let run = |args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .args(["build", "--release"])
+            .args(args)
+            .env_remove("LMOD_CMD")
+            .env("LOADEDMODULES", "math/1")
+            .env("_LMFILES_", p.dir.join(module))
+            .env("EBROOTMATH", p.dir.join("math"))
+            .env("SLURM_CLUSTER_NAME", "alpha")
+            .output()
+            .unwrap()
+    };
+    let report = "build/release/build-report.json";
+    let initial = run(&["--report"]);
+    assert!(initial.status.success(), "{}", text(&initial));
+    let frozen = ["--frozen", report];
+    let replay = run(&frozen);
+    assert!(replay.status.success(), "{}", text(&replay));
+    for (file, field, original) in [
+        (module, "modulefiles", "-- first\n"),
+        (recipe, "easyconfigs", "# first\n"),
+    ] {
+        p.write(file, "# changed\n");
+        let failure = run(&frozen);
+        assert!(!failure.status.success(), "{}", text(&failure));
+        assert!(text(&failure).contains(field), "{}", text(&failure));
+        assert!(!text(&failure).contains("Compiling"));
+        let changed = run(&["--explain"]);
+        assert!(
+            changed.status.success() && text(&changed).contains("HPC environment changed"),
+            "{}",
+            text(&changed)
+        );
+        p.write(file, original);
+        let back = run(&frozen);
+        assert!(back.status.success(), "{}", text(&back));
+    }
+}

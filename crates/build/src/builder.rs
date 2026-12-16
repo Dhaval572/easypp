@@ -936,8 +936,8 @@ fn check_freshness(
     if recorded != stamp {
         if opts.explain {
             // Match stamp_with_program's fields without printing command or environment values.
-            let mut before = recorded.lines();
-            let mut after = stamp.lines();
+            let mut before = recorded.lines().peekable();
+            let mut after = stamp.lines().peekable();
             if before.next() != after.next() {
                 opts.explain_rebuild(output, "tool changed");
             } else if let Some(key) = toolchain::ENVIRONMENT_VARIABLES
@@ -945,16 +945,18 @@ fn check_freshness(
                 .find(|_| before.next() != after.next())
             {
                 opts.explain_rebuild(output, format_args!("build environment changed: {key}"));
-            } else if before
-                .next()
-                .filter(|line| line.starts_with(toolchain::ENV_FILE_ID))
-                != after
-                    .next()
-                    .filter(|line| line.starts_with(toolchain::ENV_FILE_ID))
-            {
-                opts.explain_rebuild(output, "environment file changed");
             } else {
-                opts.explain_rebuild(output, "command changed");
+                let reason = [
+                    ("HPC=", "HPC environment changed"),
+                    (toolchain::ENV_FILE_ID, "environment file changed"),
+                ]
+                .into_iter()
+                .find_map(|(prefix, message)| {
+                    let matches = |v: &&str| v.starts_with(prefix);
+                    (before.next_if(matches) != after.next_if(matches)).then_some(message)
+                })
+                .unwrap_or("command changed");
+                opts.explain_rebuild(output, reason);
             }
         }
         return false;
