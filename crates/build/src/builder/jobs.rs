@@ -21,15 +21,25 @@ pub(super) struct Job {
 }
 
 pub(super) fn outputs_up_to_date(
+    opts: &Options,
     output: &Path,
     additional_outputs: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
     inputs: &[PathBuf],
 ) -> bool {
-    up_to_date(output, cmd, inputs)
+    up_to_date(opts, output, cmd, inputs)
         && std::iter::once(output)
             .chain(additional_outputs.iter().map(PathBuf::as_path))
-            .all(|path| fs::symlink_metadata(path).is_ok_and(|info| info.is_file()))
+            .all(|path| {
+                let regular = fs::symlink_metadata(path).is_ok_and(|info| info.is_file());
+                if !regular {
+                    opts.explain_rebuild(
+                        output,
+                        format_args!("missing or irregular output {}", path.display()),
+                    );
+                }
+                regular
+            })
 }
 
 pub(super) fn run_jobs(

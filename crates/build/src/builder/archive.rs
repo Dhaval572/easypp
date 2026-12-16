@@ -26,7 +26,7 @@ pub(super) fn build(plan: &BuildPlan<'_>, libraries: &[&str]) -> Result<(), Stri
                 .collect();
             let mut command = vec![ar.to_owned(), "rcs".into(), path_str(&output)];
             command.extend(objects.iter().map(|path| path_str(path)));
-            (!up_to_date(&output, &command, &objects)).then_some((name, output, command))
+            (!up_to_date(opts, &output, &command, &objects)).then_some((name, output, command))
         })
         .collect();
     let failure = Mutex::new(None);

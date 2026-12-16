@@ -15,6 +15,7 @@ pub struct Options {
     pub release: bool,
     pub jobs: usize,
     pub verbose: bool,
+    pub explain: bool,
     /// Use `build/easypp.db` to skip re-detection and re-scanning.
     pub cache: bool,
     /// Allow easypp to install missing dependencies.
@@ -35,6 +36,7 @@ impl Default for Options {
             release: false,
             jobs: std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
             verbose: false,
+            explain: false,
             cache: cfg!(unix),
             provision: true,
             sanitize: cfg!(target_os = "linux"),
@@ -49,6 +51,12 @@ impl Default for Options {
 }
 
 impl Options {
+    pub fn explain_rebuild(&self, output: &Path, reason: impl std::fmt::Display) {
+        if self.explain {
+            crate::ui::status("Rebuilding", &format!("{} ({reason})", output.display()));
+        }
+    }
+
     pub fn lock_project(&mut self, root: &Path) -> Result<(), String> {
         self.project_lock = Some(Arc::new(layout::lock(root)?));
         Ok(())

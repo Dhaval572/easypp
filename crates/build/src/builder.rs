@@ -362,7 +362,7 @@ fn link(
         cmd.extend(native_sanitizer_flags(project.cuda.is_some()).map(String::from));
     }
     cmd.extend(["-o".into(), path_str(output)]);
-    if !up_to_date(output, &cmd, &inputs) {
+    if !up_to_date(opts, output, &cmd, &inputs) {
         ui::status("Linking", &output.display().to_string());
         run_step(output, &[], &cmd, opts, Step::Link(Some((project, build))))?;
     }
@@ -440,7 +440,7 @@ fn link_cuda_device_code(
     cmd.extend(inputs.iter().map(|path| path_str(path)));
     cmd.extend(["-o".into(), path_str(&output)]);
     inputs.push(runtime.to_path_buf());
-    if !up_to_date(&output, &cmd, &inputs) {
+    if !up_to_date(opts, &output, &cmd, &inputs) {
         ui::status("Device linking", &target.name);
         run_step(&output, &[], &cmd, opts, Step::Link(None))?;
     }
@@ -667,9 +667,9 @@ pub fn run_step(
 }
 
 /// Publish a byte-for-byte copy using the same output and stamp checks as other steps.
-pub fn copy_output(source: &Path, output: &Path) -> Result<(), String> {
+pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), String> {
     let cmd = [OsStr::new("copy"), source.as_os_str()];
-    if jobs::outputs_up_to_date(output, &[], &cmd, &[source.to_path_buf()]) {
+    if jobs::outputs_up_to_date(opts, output, &[], &cmd, &[source.to_path_buf()]) {
         return Ok(());
     }
     ui::status("Copying", &output.display().to_string());
@@ -884,8 +884,13 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
     )
 }
 
-pub fn up_to_date(output: &Path, cmd: &[impl AsRef<OsStr>], inputs: &[PathBuf]) -> bool {
-    check_freshness(output, cmd, inputs, None)
+pub fn up_to_date(
+    opts: &Options,
+    output: &Path,
+    cmd: &[impl AsRef<OsStr>],
+    inputs: &[PathBuf],
+) -> bool {
+    check_freshness(opts, output, cmd, inputs, None)
 }
 
 /// Reuse input observations while planning ordinary compilation. Code
@@ -897,15 +902,18 @@ struct Freshness {
 }
 
 fn check_freshness(
+    opts: &Options,
     output: &Path,
     cmd: &[impl AsRef<OsStr>],
     inputs: &[PathBuf],
     mut cache: Option<&mut Freshness>,
 ) -> bool {
     let Some(built) = mtime(output) else {
+        opts.explain_rebuild(output, "missing or inaccessible output");
         return false;
     };
     let Ok(recorded) = fs::read_to_string(stamp_path(output)) else {
+        opts.explain_rebuild(output, "missing or unreadable command stamp");
         return false;
     };
     let stamp = match &mut cache {
@@ -919,14 +927,48 @@ fn check_freshness(
             stamp_with_program(cmd, identity)
         }
     };
-    recorded == stamp
-        && inputs.iter().all(|path| {
-            let modified = match &mut cache {
-                None => mtime(path),
-                Some(cache) => cache.modified(path),
-            };
-            modified.is_some_and(|time| time <= built)
-        })
+    if recorded != stamp {
+        if opts.explain {
+            // Match stamp_with_program's fields without printing command or environment values.
+            let mut before = recorded.lines();
+            let mut after = stamp.lines();
+            if before.next() != after.next() {
+                opts.explain_rebuild(output, "tool changed");
+            } else if let Some(key) = toolchain::ENVIRONMENT_VARIABLES
+                .iter()
+                .find(|_| before.next() != after.next())
+            {
+                opts.explain_rebuild(output, format_args!("build environment changed: {key}"));
+            } else if before
+                .next()
+                .filter(|line| line.starts_with(toolchain::ENV_FILE_ID))
+                != after
+                    .next()
+                    .filter(|line| line.starts_with(toolchain::ENV_FILE_ID))
+            {
+                opts.explain_rebuild(output, "environment file changed");
+            } else {
+                opts.explain_rebuild(output, "command changed");
+            }
+        }
+        return false;
+    }
+    for path in inputs {
+        let modified = match &mut cache {
+            None => mtime(path),
+            Some(cache) => cache.modified(path),
+        };
+        match modified {
+            Some(time) if time <= built => continue,
+            Some(_) => opts.explain_rebuild(output, format_args!("newer input {}", path.display())),
+            None => opts.explain_rebuild(
+                output,
+                format_args!("missing or inaccessible input {}", path.display()),
+            ),
+        }
+        return false;
+    }
+    true
 }
 
 impl Freshness {

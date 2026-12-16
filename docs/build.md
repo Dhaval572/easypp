@@ -6,6 +6,16 @@ When a build command takes more than 10 seconds, easypp reports the tool,
 the file it is producing, and the elapsed time. Compiler and linker
 diagnostics stay grouped with the command that produced them.
 
+## Why did it rebuild?
+
+Run `easypp build --explain` to build normally and see the first reason
+easypp found for rebuilding each stale output. For example, a newer header
+names the input that triggered recompilation. A change to `CXXFLAGS` names
+the variable without printing its value. Use `--verbose` to see full commands.
+
+Up-to-date outputs produce no explanation. External tools that manage their
+own builds may make additional decisions that easypp cannot report.
+
 ## How it works
 
 - **Libraries**: every folder in `src/libs/` is a library made of its source

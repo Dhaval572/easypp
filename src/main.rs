@@ -162,6 +162,7 @@ fn run_action(
         return Ok(ExitCode::SUCCESS);
     }
     let mut opts = Options::try_from(build)?;
+    opts.explain = matches!(action, Actions::Build { explain: true, .. });
     toolchain::validate_flags(&opts)?;
     #[cfg(not(target_os = "linux"))]
     if opts.cross.is_some()

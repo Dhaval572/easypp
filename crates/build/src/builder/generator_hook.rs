@@ -366,7 +366,7 @@ pub(crate) fn generate(
         .map_err(|error| format!("cannot write {}: {error}", adapter.display()))?;
     let runner = JobRunner::new(opts, None);
     let completed = graph.run(opts.jobs, |plan| {
-        match generation_job(plan, root, &python, &easypp, &adapter) {
+        match generation_job(opts, plan, root, &python, &easypp, &adapter) {
             Ok(Some(job)) => runner.run(job),
             Ok(None) => true,
             Err(error) => runner.fail(error),
@@ -380,6 +380,7 @@ pub(crate) fn generate(
 }
 
 fn generation_job(
+    opts: &Options,
     plan: TaskPlan,
     root: &Path,
     python: &Path,
@@ -416,7 +417,7 @@ fn generation_job(
         root.join(&plan.directory).into_os_string(),
         easypp.as_os_str().to_owned(),
     ];
-    let stale = !outputs_up_to_date(&output, &additional_outputs, &cmd, &inputs);
+    let stale = !outputs_up_to_date(opts, &output, &additional_outputs, &cmd, &inputs);
     Ok(stale.then(|| Job {
         verb: "Generating",
         label: format!("{SCRIPT} ({name})"),

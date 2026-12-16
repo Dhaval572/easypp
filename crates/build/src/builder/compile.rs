@@ -82,6 +82,7 @@ fn module_compiler_stamp(opts: &Options) -> Result<PathBuf, String> {
 }
 
 fn compiler_job(
+    opts: &Options,
     output: PathBuf,
     cmd: Vec<String>,
     module_inputs: impl IntoIterator<Item = PathBuf>,
@@ -90,14 +91,16 @@ fn compiler_job(
     describe: impl FnOnce() -> (&'static str, String),
 ) -> Option<Job> {
     let depfile = depfile_path(&output);
-    if bmi.as_ref().is_none_or(|path| path.is_file())
-        && let Ok(text) = fs::read_to_string(&depfile)
-    {
+    if let Some(path) = bmi.as_ref().filter(|path| !path.is_file()) {
+        opts.explain_rebuild(&output, format_args!("missing module {}", path.display()));
+    } else if let Ok(text) = fs::read_to_string(&depfile) {
         let mut inputs = depfile::paths(&text);
         inputs.extend(module_inputs);
-        if check_freshness(&output, &cmd, &inputs, freshness) {
+        if check_freshness(opts, &output, &cmd, &inputs, freshness) {
             return None;
         }
+    } else {
+        opts.explain_rebuild(&output, "missing or unreadable dependency file");
     }
     let (verb, label) = describe();
     Some(Job {
@@ -125,7 +128,7 @@ fn source_job(
         imports.extend(compiler.map(Path::to_path_buf));
     }
     let bmi = project.modules.provides(src).then(|| bmi_path(opts, src));
-    compiler_job(obj, cmd, imports, bmi, freshness, || {
+    compiler_job(opts, obj, cmd, imports, bmi, freshness, || {
         ("Compiling", src.display().to_string())
     })
 }
@@ -186,7 +189,7 @@ pub(super) fn compile_units<'a>(
         for header in project.modules.headers(src) {
             let (output, cmd) = header_unit(project, opts, src, flags, header);
             let id = header_ids.entry(output.clone()).or_insert_with(|| {
-                let job = compiler_job(output, cmd, [compiler.clone()], None, None, || {
+                let job = compiler_job(opts, output, cmd, [compiler.clone()], None, None, || {
                     (
                         "Precompiling",
                         format!("header unit {} for {}", header.name, src.display()),

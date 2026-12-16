@@ -129,6 +129,9 @@ pub enum Actions {
     Build {
         #[command(flatten)]
         environment: ReportArgs,
+        /// Explain why each stale output needs rebuilding.
+        #[arg(long)]
+        explain: bool,
         /// Build project libraries.
         #[arg(long)]
         libs: bool,

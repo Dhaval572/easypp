@@ -426,22 +426,31 @@ pub(super) fn run_codegen(
         let jobs = steps
             .clone()
             .filter(|step| step.stage == stage)
-            .filter_map(generation_job)
+            .filter_map(|step| generation_job(opts, step))
             .collect();
         run_jobs(jobs, opts, None)?;
     }
     Ok(())
 }
 
-fn generation_job(s: &CodegenStep) -> Option<Job> {
-    let stale = !outputs_up_to_date(&s.output, &s.additional_outputs, &s.cmd, &s.inputs)
-        || s.depfile
+fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
+    if outputs_up_to_date(opts, &s.output, &s.additional_outputs, &s.cmd, &s.inputs) {
+        if s.depfile
             .as_ref()
             .is_some_and(|path| depfile_stale(path, &s.output, s.tool))
-        || (s.track_auxiliary
-            && auxiliary_outputs(&s.output)
-                .is_none_or(|paths| paths.iter().any(|path| !path.is_file())));
-    stale.then(|| Job {
+            || (s.track_auxiliary
+                && auxiliary_outputs(&s.output)
+                    .is_none_or(|paths| paths.iter().any(|path| !path.is_file())))
+        {
+            opts.explain_rebuild(
+                &s.output,
+                "stale generator dependencies or missing auxiliary files",
+            );
+        } else {
+            return None;
+        }
+    }
+    Some(Job {
         verb: "Generating",
         label: format!("{} {}", s.tool, s.input.display()),
         output: s.output.clone(),

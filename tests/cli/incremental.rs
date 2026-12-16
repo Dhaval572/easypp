@@ -540,3 +540,39 @@ def level(source, output):
         check("switch compiler", "release", 29);
     }
 }
+
+#[test]
+fn build_explains_real_rebuilds_without_exposing_flag_values() {
+    let p = Project::temporary("explain");
+    let header = "src/bin/detail.h";
+    p.write(
+        "src/bin/app.c",
+        "#include \"detail.h\"\nint main(void) { return VALUE; }\n",
+    )
+    .write(header, "#define VALUE 0\n");
+    let build = || p.ok(&["build", "--release", "--explain"]);
+    assert!(!p.ok(&["build", "--release"]).contains("Rebuilding"));
+    assert!(!build().contains("Rebuilding"));
+    p.write(header, "#define VALUE 1\n");
+    let edited = build();
+    assert!(edited.contains("newer input src/bin/detail.h"), "{edited}");
+    assert!(edited.contains("bin/app (newer input"), "{edited}");
+    p.remove("build/release/bin/app");
+    assert!(build().contains("missing or inaccessible output"));
+    p.write(
+        "easypp.conf",
+        "[[compile]]\npath = 'src/bin/app.c'\nflags = ['-DCONFIG=12345']\n",
+    );
+    let changed = build();
+    assert!(
+        changed.contains("command changed") && !changed.contains("12345"),
+        "{changed}"
+    );
+    p.write(".env", "CFLAGS=-DSECRET=67890\n");
+    let changed = build();
+    assert!(
+        changed.contains("build environment changed: CFLAGS") && !changed.contains("67890"),
+        "{changed}"
+    );
+    assert!(!build().contains("Rebuilding"));
+}

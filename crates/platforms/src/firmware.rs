@@ -239,14 +239,14 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     }
     cmd.extend(["-o".into(), path_string(&image)]);
     objects.extend(linker);
-    if !builder::up_to_date(&image, &cmd, &objects) {
+    if !builder::up_to_date(opts, &image, &cmd, &objects) {
         ui::status("Linking", &image.display().to_string());
         builder::run_step(&image, &[], &cmd, opts, builder::Step::Link(None))?;
     }
     for output in &board.outputs {
         let converted = image.with_extension(&output.extension);
         if !output.needs_objcopy() {
-            builder::copy_output(&image, &converted)?;
+            builder::copy_output(opts, &image, &converted)?;
             continue;
         }
         let cmd = vec![
@@ -256,7 +256,7 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
             path_string(&image),
             path_string(&converted),
         ];
-        if !builder::up_to_date(&converted, &cmd, std::slice::from_ref(&image)) {
+        if !builder::up_to_date(opts, &converted, &cmd, std::slice::from_ref(&image)) {
             ui::status("Converting", &converted.display().to_string());
             builder::run_step(&converted, &[], &cmd, opts, builder::Step::Link(None))?;
         }
@@ -340,15 +340,16 @@ fn compile(
     ]);
     commands.record(source, object, &cmd);
     if raw_clang {
+        opts.explain_rebuild(object, "raw assembly has no dependency file");
         ui::status("Compiling", &source.display().to_string());
         builder::run_step(object, &[], &cmd, opts, builder::Step::Compile)?;
         return Ok(Vec::new());
     }
     let dependencies = || fs::read_to_string(&depfile).map(|text| depfile::paths(&text));
-    if let Ok(inputs) = dependencies()
-        && builder::up_to_date(object, &cmd, &inputs)
-    {
-        return Ok(inputs);
+    match dependencies() {
+        Ok(inputs) if builder::up_to_date(opts, object, &cmd, &inputs) => return Ok(inputs),
+        Err(_) => opts.explain_rebuild(object, "missing or unreadable dependency file"),
+        _ => {}
     }
     ui::status("Compiling", &source.display().to_string());
     builder::run_step(
