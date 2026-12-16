@@ -13,7 +13,8 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("mps2-an385-startup.c", include_str!("mps2-an385-startup.c")),
 ];
 
-/// An objcopy output target and its filename suffix.
+/// An output target and its filename suffix; format "copy" copies the
+/// linked image instead of running objcopy.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Output {
