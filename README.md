@@ -42,7 +42,9 @@ nlohmann/json, and GoogleTest together.
 Easypp can find and load missing libraries through Lmod and, when there is a
 unique compatible recipe, provision a missing package through EasyBuild.
 Inside a Slurm allocation, `easypp run` builds once on a compute task and
-launches MPI programs across the allocated ranks.
+launches MPI programs across the allocated ranks. From a Linux login node,
+`easypp submit --release` queues the same build and run. Use
+[`easypp status` and `easypp logs`](docs/hpc.md#slurm-batch-jobs) to check progress.
 
 The [spectral heat diffusion example](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/mpi/hpc-spectral/) uses MPI, FFTW,
 HDF5, and xxHash. The [distributed Mandelbrot example](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/hpc-fractal/)

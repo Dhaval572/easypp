@@ -76,6 +76,25 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Slurm batch jobs on December 17, 2026
+
+The static Linux binary from `8b82dfb` had SHA-256
+`e3822b8ac7056f99cba949850ba4ba99a60da2f069a3281315096372f350c400`.
+Both projects selected `toolchain/gompi/2023b` in `hpc.conf` and GCC in
+`.env`. Each used `easypp submit --release --no-provision` with one node in
+the interactive partition, debug QoS and a three-minute limit.
+
+| Cluster | Job | Observed result |
+| --- | --- | --- |
+| Iris | `6546983` | The [hybrid fixture](../tests/fixtures/mpi-openmp) ran two MPI ranks with two CPUs per task and counted four OpenMP threads. |
+| Aion | `16856194` | Both tasks of `--array 0-1%1` read their task index and received `two words` as one argument. The second reused the build. |
+
+`easypp status` reported successful completion and `easypp logs` read
+the separate output files. On Iris, held job `6546984` was cancelled
+before allocation. With the job-name filter from `7e87d57`, cancelling held
+task `6546985_0` left `6546985_1` pending. Cancelling the parent ID then
+cleared the remaining task.
+
 #### CPU limits and MPI plugin selection on December 16, 2026
 
 The static Linux binary from `aed3fa4` had SHA-256

@@ -160,6 +160,50 @@ easypp reports elapsed time if the compute-node build step takes more than
 10 seconds. Slurm may still be starting the step, or the build may still be
 running on the node.
 
+### Slurm batch jobs
+
+On Linux, use `easypp submit` on a login node to queue a native executable
+from `src/bin`. For a project with one executable, try
+
+```sh
+job=$(easypp submit --release --no-provision)
+easypp status "$job"
+easypp logs "$job"
+```
+
+Submission prints the job ID as soon as `sbatch` accepts the request.
+The build starts on a compute node when the allocation begins. With
+multiple executables, name one and pass its arguments after `--`, as in
+`easypp submit --release simulation -- "case one"`.
+
+The request uses the same `[slurm]` resources as `easypp run`. Without that
+section it requests one node, one task and one CPU. Choose a partition,
+account and time limit in `hpc.conf` if your site requires them.
+
+The batch shell runs `easypp run` from the directory where you submitted.
+Keep the easypp binary and project available at the same paths on compute
+nodes. The job reads the source, module configuration, `.env`, any `--env`
+file and the launch script at execution time. For reproducible experiments,
+keep a dedicated checkout unchanged until all tasks finish.
+
+- `easypp status` lists your active jobs named `easypp` on the cluster.
+  With an ID, it checks `squeue` and then `sacct` if the job has left the
+  queue. Completed jobs require accounting records on that cluster.
+- `easypp logs` prints the most recently modified Slurm log in the project
+  root. `easypp logs 123` reads `slurm-123.out` once the job starts.
+- `easypp cancel 123` asks Slurm to cancel job 123 if it is named `easypp`.
+  Check the ID first. The name is shared across projects.
+
+For a parameter sweep, `easypp submit --array 0-15%4 --release simulation`
+queues 16 tasks with at most four running at once. Each task requests the
+full profile. Read `SLURM_ARRAY_TASK_ID` in the program to select inputs
+and give each task a distinct output path. For array 123, use
+`easypp logs 123_2` to read `slurm-123_2.out` and `easypp status 123_2`
+to inspect task 2. **`easypp cancel 123` cancels the entire array.**
+Use `easypp cancel 123_2` for just task 2.
+
+### Module discovery and provisioning
+
 For unresolved headers and required build tools in an Lmod environment, easypp
 looks for visible module families that can supply them. It checks headers with
 the compiler and linker, and checks tools by running their version command.
