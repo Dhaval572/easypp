@@ -127,7 +127,12 @@ fn run() -> Result<ExitCode, String> {
             println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }
-        Actions::Status { job, json } => return experiment::status(job.as_deref(), json),
+        Actions::Status {
+            storage: true,
+            json,
+            ..
+        } => return experiment::usage(json),
+        Actions::Status { job, json, .. } => return experiment::status(job.as_deref(), json),
         Actions::Logs { job } => return experiment::logs(job.as_deref()),
         Actions::Cancel { job } => return experiment::cancel(&job),
         _ => {}

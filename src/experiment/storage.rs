@@ -137,6 +137,70 @@ fn visit_files(dir: &Path, visit: &mut impl FnMut(fs::Metadata)) -> io::Result<(
     Ok(())
 }
 
+#[derive(Default, Serialize)]
+struct Usage {
+    schema_version: u32,
+    files: u64,
+    unique_files: u64,
+    logical_bytes: u64,
+    unique_bytes: u64,
+    allocated_bytes: u64,
+}
+
+fn measure(history: &Path) -> io::Result<Usage> {
+    let mut usage = Usage {
+        schema_version: 1,
+        ..Usage::default()
+    };
+    if generated::directory_exists(history)? {
+        let _lease = lease(history)?;
+        let mut linked = std::collections::HashSet::new();
+        visit_files(history, &mut |meta| {
+            usage.files += 1;
+            usage.logical_bytes += meta.len();
+            if meta.nlink() == 1 || linked.insert((meta.dev(), meta.ino())) {
+                usage.unique_files += 1;
+                usage.unique_bytes += meta.len();
+                usage.allocated_bytes += meta.blocks() * 512;
+            }
+        })?;
+    }
+    Ok(usage)
+}
+
+fn size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
+        if value < 1024.0 {
+            return format!("{value:.1} {unit}");
+        }
+        value /= 1024.0;
+    }
+    format!("{value:.1} PiB")
+}
+
+pub fn usage(json: bool) -> Result<ExitCode, String> {
+    let usage = measure(&project()?.join(HISTORY))
+        .map_err(|e| format!("cannot measure experiment storage: {e}"))?;
+    if json {
+        println!("{}", json!(usage));
+    } else {
+        println!("Experiment storage in {HISTORY}/");
+        println!("  Allocated       {}", size(usage.allocated_bytes));
+        println!(
+            "  Unique data     {} in {} files",
+            size(usage.unique_bytes),
+            usage.unique_files
+        );
+        println!(
+            "  Logical size    {} across {} paths",
+            size(usage.logical_bytes),
+            usage.files
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<()> {
     if !generated::directory_exists(history)? {
         return Ok(());

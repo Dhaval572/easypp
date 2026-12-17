@@ -6,7 +6,7 @@ mod snapshot;
 mod storage;
 
 pub use history::status;
-pub use storage::clean;
+pub use storage::{clean, usage};
 
 use self::array::Array;
 use crate::cli::Backend;

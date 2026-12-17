@@ -555,6 +555,35 @@ fn submissions_share_unchanged_files_without_linking_the_checkout() {
     assert_eq!(fs::read_to_string(first.join(data)).unwrap(), "unchanged");
 }
 
+#[test]
+fn storage_counts_unique_files_and_ignores_symlinks() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let p = Project::temporary("storage");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    let history = p.dir.join(".easypp-experiments");
+    let usage = || -> serde_json::Value {
+        serde_json::from_slice(&p.run(&["status", "--storage", "--json"]).stdout).unwrap()
+    };
+    assert_eq!(usage()["files"], 0);
+    assert!(!history.exists());
+    p.write(".easypp-experiments/sub/input", &"x".repeat(4096));
+    let file = history.join("sub/input");
+    fs::hard_link(&file, history.join("copy")).unwrap();
+    symlink(&p.dir, history.join("loop")).unwrap();
+    let data = usage();
+    assert_eq!(data["schema_version"], 1);
+    assert_eq!(data["files"], 2);
+    assert_eq!(data["unique_files"], 1);
+    assert_eq!(data["logical_bytes"], 8192);
+    assert_eq!(data["unique_bytes"], 4096);
+    assert_eq!(
+        data["allocated_bytes"],
+        file.metadata().unwrap().blocks() * 512
+    );
+    assert!(p.ok(&["status", "--storage"]).contains("4.0 KiB"));
+    p.fails(&["status", "--storage", "123"]);
+}
+
 fn cache_dirs(history: &Path) -> Vec<PathBuf> {
     fs::read_dir(history.join("builds"))
         .unwrap()
