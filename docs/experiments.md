@@ -179,13 +179,20 @@ Budget space for those files, manifests and directory entries as the number
 of jobs grows. Use `directory` and `tasks[].work` in the job's JSON record to
 locate results. Archive the whole submission with its links intact.
 
-After a local array finishes, its supervisor groups task records into files
-covering up to 256 indices each. A local array still needs room for individual
-state files while it runs. Slurm workers write independent state files because
-they can run on different nodes. Easypp groups their completed `sacct`
-records when you inspect the array. Logs and results stay separate per task.
-Use `easypp status ID_INDEX --json` to read an individual record, including
-one saved by a previous version.
+Array workers start with individual state files. A local array's supervisor
+groups them after the workers finish. For new Slurm arrays, run
+`easypp status ID --json` or `easypp status` to group completed records.
+Easypp considers ranges of 256 indices independently. It combines a range
+only when at least two tasks were submitted in it and every worker in that
+range recorded a finish time. A pending, interrupted or missing worker can
+leave that range ungrouped. Older submissions keep individual files for
+compatibility with their frozen workers.
+
+The first full read spends time writing the groups and reclaiming the
+individual files. Later reads use the groups directly. Requeued tasks
+update their own entries under a lock. Logs, work directories and results
+remain separate per task. Completed `sacct` records have their own cache.
+`easypp status ID_INDEX --json` reads one task without triggering compaction.
 
 **Treat experiment files as private.** Copies of environment files, program
 arguments, logs and compiler flags can contain secrets. Review them before
@@ -267,6 +274,7 @@ stream. The first schema version provides these fields.
 | `submission` | Backend, job ID, target, array specification, relative working directory, run arguments, easypp version, Git HEAD when available, source digest and Unix submission time |
 | `submission.cluster`, `submission.build_cluster` | Slurm clusters for the job and its separate preparation job, when known |
 | `submission.submission_logs` | True for Slurm submissions that keep logs in the submission directory |
+| `submission.grouped_tasks` | True when a Slurm array's workers support grouped task records |
 | `submission.easypp_sha256` | Digest of the frozen easypp worker, absent on older submissions |
 | `preparation` | Slurm array build job ID, log path, execution state and available accounting |
 | `preparation.build` | Build report from the Slurm preparation job, when available |

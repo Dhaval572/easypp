@@ -65,9 +65,15 @@ def benchmark(binary, count, base, trace):
         populate(directory, count)
         status = [binary, "status", "--json"]
         single = [*status, f"42_{count-1}"]
-        (row,) = json.loads(subprocess.check_output(single, cwd=project, env=env))
+        before = subprocess.check_output(single, cwd=project, env=env)
+        (row,) = json.loads(before)
         (task,) = row["tasks"]
         assert task["execution"]["usage"]["cluster"] == "bench" and task["build"]
+        # A full read can compact finished groups. Keep its one-time work
+        # separate from repeated queries, and compare the selected task.
+        ms, rss = measure(status, project, env)
+        print(f"{count},first_full,{ms:.2f},{rss:.1f},", flush=True)
+        assert before == subprocess.check_output(single, cwd=project, env=env)
         for name, command in [
             ("single", single),
             ("builds", [*status, "--builds"]),
@@ -97,12 +103,22 @@ def benchmark(binary, count, base, trace):
                     stdout=subprocess.DEVNULL,
                 )
                 calls = int(report.read_text().splitlines()[-1].split()[0])
-                assert calls >= count if name in ("full", "storage") else calls > 0
+                assert calls >= count if name == "storage" else calls > 0
             print(
                 f"{count},{name},{statistics.median(timings):.2f},{max(peaks):.1f},{calls}",
                 flush=True,
             )
         usage = json.loads(subprocess.check_output([*status, "--storage"], cwd=project, env=env))
+        if row["submission"].get("grouped_tasks"):
+            groups = loose = 0
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    stem, ext = os.path.splitext(entry.name)
+                    if ext == ".json":
+                        groups += stem.startswith("tasks-")
+                        loose += stem.isdigit()
+            assert groups == count // 256 + (count % 256 > 1)
+            assert loose == (count % 256 == 1)
         dirs = sum(1 for _ in os.walk(directory.parent))
         print(
             f"{count} tasks, {usage['unique_files'] + dirs} history inodes, "

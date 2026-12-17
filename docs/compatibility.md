@@ -99,9 +99,29 @@ calls. Network filesystem request counts and latency remain unmeasured.
 The largest child peak RSS reported by `wait4` was 24.5 MiB, including
 memory inherited from the Python driver before exec.
 
-To repeat, use a temporary filesystem with room for at least 400,407
-inodes and about 1.3 GB of file data plus directory and filesystem
-overhead. Omit `--trace` to skip syscall counting.
+We repeated the benchmark on the same machine with `8ca5b29` after
+adding [task grouping](experiments.md#measuring-and-reclaiming-space).
+The first full read includes the one-time compaction and was measured
+once. Subsequent reads use the grouped records. The benchmark checked
+that the last task's JSON matched byte for byte before and after the
+first full read.
+
+| Tasks | First full read | Later full read | Last task | Later full read file calls | History inodes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 10 ms | 12 ms | 3.2 ms | 62 | 3,024 |
+| 10,000 | 90 ms | 49 ms | 2.5 ms | 206 | 30,096 |
+| 100,000 | 800 ms | 347 ms | 4.3 ms | 1,610 | 300,798 |
+
+At 100,000 tasks, 391 group files replaced 100,000 state files. Allocated
+file data fell from 1,262,383,104 to 873,459,712 bytes. The remaining
+per-task entries are logs, work directories and results. The storage
+scan still visited those entries, taking 362 ms and 400,832 file calls.
+Peak child RSS was 23 MiB with the same measurement caveat.
+
+To repeat, use a temporary filesystem with room for the original files
+and the group being published. Allow over 400,407 inodes and about
+1.3 GB of file data plus directory and filesystem overhead. Omit
+`--trace` to skip syscall counting.
 
 ```sh
 cargo build --locked --release --bin easypp
