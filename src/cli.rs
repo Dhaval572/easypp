@@ -78,15 +78,11 @@ enum Linkage {
 impl BuildArgs {
     // Reconstruct from parsed values so flags before the subcommand and
     // arguments containing "submit" or "--" survive the batch boundary.
-    pub fn batch_args(
-        self,
-        program: ProgramArgs,
-        env: Option<PathBuf>,
-    ) -> Result<Vec<OsString>, String> {
+    pub fn batch_args(self, program: ProgramArgs) -> Result<Vec<OsString>, String> {
         if self.target.is_some() || self.board.is_some() {
             return Err("submit supports native user-space executables only".into());
         }
-        let mut args = vec![OsString::from("run")];
+        let mut args = Vec::<OsString>::new();
         for (enabled, flag) in [
             (self.release, "--release"),
             (self.verbose, "--verbose"),
@@ -103,9 +99,6 @@ impl BuildArgs {
         }
         if matches!(self.linkage, Linkage::Shared) {
             args.extend(["--linkage".into(), "shared".into()]);
-        }
-        if let Some(path) = env {
-            args.extend(["--env".into(), path.into_os_string()]);
         }
         args.extend(program.name.map(OsString::from));
         args.push("--".into());

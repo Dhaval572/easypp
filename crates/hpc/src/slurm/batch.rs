@@ -20,7 +20,7 @@ pub fn submit(
     args: &[OsString],
     array: Option<&str>,
 ) -> Result<u64, String> {
-    let profile = Config::read(root)?
+    let profile = Config::read(&cwd.join("source"))?
         .and_then(|config| config.slurm)
         .unwrap_or_default();
     let mut command = Command::new("sbatch");

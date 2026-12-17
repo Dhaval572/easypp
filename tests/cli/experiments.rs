@@ -108,3 +108,83 @@ fn slurm_errors_never_fall_back_to_local_execution() {
     assert!(!p.exists("build"));
     p.ok(&["run", "--backend", "local", "--release"]);
 }
+
+#[test]
+fn queued_tasks_use_frozen_inputs_and_detect_tampering() {
+    let p = Project::temporary("freeze");
+    p.write(
+        "src/bin/check.c",
+        r#"#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(void){
+    if (!atoi(getenv("SLURM_ARRAY_TASK_ID"))) sleep(60);
+    FILE *f = fopen("data/input", "r");
+    printf("input=%c env=%s\n", fgetc(f), getenv("FROM_FILE"));
+    fclose(f);
+}"#,
+    );
+    p.write("data/input", "A");
+    p.write("build/stale", "ignore");
+    p.write("settings", "FROM_FILE=before\n");
+    let id = submit(
+        &p,
+        &[
+            "--release",
+            "--backend",
+            "local",
+            "--array",
+            "0-1%1",
+            "--env",
+            "settings",
+        ],
+    );
+    let dir = p.dir.join(".easypp-experiments").join(&id);
+    assert!(!dir.join("source/build").exists());
+    assert!(
+        dir.join("source/data/input")
+            .metadata()
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    wait(&p, &format!("{id}_0"), "RUNNING");
+    p.write("src/bin/check.c", "#error changed after submit");
+    p.write("settings", "FROM_FILE=after\n");
+    p.write("data/input", "B");
+    p.ok(&["cancel", &format!("{id}_0")]);
+    let second = format!("{id}_1");
+    wait(&p, &second, "COMPLETED");
+    assert!(p.ok(&["logs", &second]).contains("input=A env=before"));
+
+    p.write(
+        "src/bin/check.c",
+        "#include <unistd.h>\nint main(void){ sleep(60); }",
+    );
+    let id = submit(&p, &["--release", "--backend", "local", "--array", "0-1%1"]);
+    let first = format!("{id}_0");
+    wait(&p, &first, "RUNNING");
+    fs::write(
+        p.dir
+            .join(".easypp-experiments")
+            .join(&id)
+            .join("source/extra"),
+        "tampering",
+    )
+    .unwrap();
+    let second = format!("{id}_1");
+    p.ok(&["cancel", &first]);
+    wait(&p, &second, "FAILED");
+    assert!(p.ok(&["logs", &second]).contains("SHA-256 verification"));
+}
+
+#[test]
+fn broken_source_links_fail_before_queueing() {
+    let p = Project::temporary("linked-input");
+    p.write("src/bin/test.c", "int main(void){}");
+    std::os::unix::fs::symlink("/missing", p.dir.join("src/external")).unwrap();
+    assert!(
+        p.fails(&["submit", "--backend", "local"])
+            .contains("symlink")
+    );
+}

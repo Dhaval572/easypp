@@ -1,6 +1,8 @@
 //! Project-local batch jobs. Only the supervisor that spawned a process may signal it.
 mod array;
 mod local;
+mod snapshot;
+use std::os::unix::fs::PermissionsExt;
 
 use self::array::Array;
 use crate::cli::Backend;
@@ -20,6 +22,8 @@ const LOCAL: &str = "local-";
 #[derive(Serialize, Deserialize)]
 struct Job {
     id: String,
+    sha256: String,
+    environment: bool,
     submitted: u64,
     cwd: PathBuf,
     array: Option<String>,
@@ -55,7 +59,8 @@ fn project() -> Result<PathBuf, String> {
 pub fn submit(
     backend: Option<Backend>,
     array: Option<String>,
-    args: Vec<OsString>,
+    mut args: Vec<OsString>,
+    env_file: Option<PathBuf>,
 ) -> Result<String, String> {
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
     let root = layout::find_root(&cwd)?;
@@ -71,15 +76,98 @@ pub fn submit(
                 || env::var_os("SLURM_CONF").is_some()
         }
     };
-    if cluster {
-        return slurm::submit(&root, &cwd, &args, array.as_deref()).map(|id| id.to_string());
+    if !cluster {
+        Array::parse(array.as_deref()).map_err(|e| e.to_string())?;
+        args.splice(0..0, ["--backend".into(), "local".into()]);
     }
-    local::submit(&root, cwd, array, args).map_err(|e| format!("cannot submit local job: {e}"))
+    let history = root.join(HISTORY);
+    let cwd = cwd.strip_prefix(&root).unwrap().to_path_buf();
+    let (dir, mut job) = (|| -> io::Result<_> {
+        generated::ensure_directory(&history)?;
+        let ignore = history.join(".gitignore");
+        if !ignore.try_exists()? {
+            generated::publish(&ignore, "*\n", false)?;
+        }
+        let dir = tempfile::Builder::new()
+            .prefix(if cluster { "slurm-" } else { LOCAL })
+            .rand_bytes(12)
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&history)?;
+        let sha256 = snapshot::freeze(&root, dir.path(), env_file.as_deref())?;
+        let job = Job {
+            id: dir
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            submitted: now(),
+            cwd,
+            array,
+            sha256,
+            environment: env_file.is_some(),
+        };
+        write(&dir.path().join("job.json"), &job)?;
+        Ok((dir, job))
+    })()
+    .map_err(|e| format!("cannot snapshot project: {e}"))?;
+    args.insert(0, WORKER.into());
+    if cluster {
+        let id = slurm::submit(&root, dir.path(), &args, job.array.as_deref())?;
+        job.id = id.to_string();
+        let dir = dir.keep();
+        if let Err(e) = write(&dir.join("job.json"), &job) {
+            eprintln!("Slurm accepted job {id}, but saving the job ID failed: {e}");
+        }
+    } else {
+        local::submit(dir.path(), args).map_err(|e| format!("cannot submit local job: {e}"))?;
+        let _ = dir.keep();
+    }
+    Ok(job.id)
 }
 
 pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
-    local::worker(&env::current_dir()?, &args)?;
-    Ok(ExitCode::SUCCESS)
+    let dir = env::current_dir()?;
+    let job: Job = read(&dir.join("job.json"))?;
+    if job.id.starts_with(LOCAL) {
+        local::worker(&dir, &job, &args)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let index = job
+        .array
+        .as_ref()
+        .map(|_| {
+            env::var("SLURM_ARRAY_TASK_ID")
+                .map_err(io::Error::other)?
+                .parse::<u32>()
+                .map_err(io::Error::other)
+        })
+        .transpose()?;
+    let base = task_path(&dir, index);
+    let mut task = Task {
+        started: Some(now()),
+        state: "RUNNING".into(),
+        ..Task::default()
+    };
+    let path = base.with_extension("json");
+    write(&path, &task)?;
+    let result = snapshot::prepare(&job, &base, &args).and_then(|mut cmd| cmd.status());
+    task.finish(result.as_ref().ok());
+    write(&path, &task)?;
+    result.map(crate::exit_code)
+}
+
+impl Task {
+    fn finish(&mut self, status: Option<&std::process::ExitStatus>) {
+        self.finished = Some(now());
+        self.exit = status.and_then(|s| s.code());
+        self.state = if status.is_some_and(|s| s.success()) {
+            "COMPLETED"
+        } else {
+            "FAILED"
+        }
+        .into();
+    }
 }
 
 fn task_path(dir: &Path, index: Option<u32>) -> PathBuf {

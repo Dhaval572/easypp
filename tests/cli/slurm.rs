@@ -318,6 +318,7 @@ export LD_LIBRARY_PATH="$PWD/build/shared/release/lib:${{LD_LIBRARY_PATH-}}"
 fn submit_passes_resources_and_literal_program_arguments_to_sbatch() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch");
+    p.write("src/submit", "");
     p.write(
         "src/bin/submit.c",
         "#error must not compile on login node\n",
@@ -393,7 +394,7 @@ echo '123;test-cluster'
     }
     assert_eq!(
         fs::read_to_string(p.dir.join("src/arguments")).unwrap(),
-        "run\n--release\n--no-provision\n--jobs\n3\n--linkage\nshared\n--env\nsubmit\nsubmit\n--\ntwo words\n$(touch injected)\n--release\n\n"
+        "--easypp-worker\n--release\n--no-provision\n--jobs\n3\n--linkage\nshared\nsubmit\n--\ntwo words\n$(touch injected)\n--release\n\n"
     );
     assert!(!p.exists("src/injected") && !p.exists("build"));
     let array = Command::new(easypp())

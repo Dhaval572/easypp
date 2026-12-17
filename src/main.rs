@@ -117,8 +117,8 @@ fn run() -> Result<ExitCode, String> {
             array,
             program,
         } => {
-            let args = build.batch_args(program, env)?;
-            let id = experiment::submit(backend, array, args)?;
+            let args = build.batch_args(program)?;
+            let id = experiment::submit(backend, array, args, env)?;
             println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }

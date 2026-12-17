@@ -5,50 +5,20 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-pub(super) fn submit(
-    root: &Path,
-    cwd: PathBuf,
-    array: Option<String>,
-    mut args: Vec<OsString>,
-) -> io::Result<String> {
-    Array::parse(array.as_deref())?;
-    let history = root.join(HISTORY);
-    generated::ensure_directory(&history)?;
-    generated::publish(&history.join(".gitignore"), "*\n", true)?;
-    let dir = tempfile::Builder::new()
-        .prefix(LOCAL)
-        .rand_bytes(12)
-        .tempdir_in(history)?;
-    let id = dir
-        .path()
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let job = Job {
-        id: id.clone(),
-        submitted: now(),
-        cwd,
-        array,
-    };
-    write(&dir.path().join("job.json"), &job)?;
-    args.splice(1..1, ["--backend".into(), "local".into()]);
-    let log = fs::File::create(dir.path().join("worker.log"))?;
+pub(super) fn submit(dir: &Path, args: Vec<OsString>) -> io::Result<()> {
+    let log = fs::File::create(dir.join("worker.log"))?;
     Command::new(env::current_exe()?)
-        .arg(WORKER)
         .args(args)
-        .current_dir(&dir)
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
         .spawn()?;
-    let _ = dir.keep();
-    Ok(id)
+    Ok(())
 }
 
-pub(super) fn worker(dir: &Path, args: &[OsString]) -> io::Result<()> {
+pub(super) fn worker(dir: &Path, job: &Job, args: &[OsString]) -> io::Result<()> {
     rustix::process::setsid()?;
-    let job: Job = read(&dir.join("job.json"))?;
     let array = Array::parse(job.array.as_deref())?;
     let queue = Mutex::new(array.tasks.into_iter());
     std::thread::scope(|scope| {
@@ -59,7 +29,15 @@ pub(super) fn worker(dir: &Path, args: &[OsString]) -> io::Result<()> {
                         break;
                     };
                     let base = task_path(dir, index);
-                    if let Err(e) = run(&job, &base, index, args) {
+                    if let Err(e) = run(job, &base, index, args) {
+                        use std::io::Write;
+                        if let Ok(mut log) = fs::OpenOptions::new()
+                            .append(true)
+                            .create(true)
+                            .open(base.with_extension("out"))
+                        {
+                            let _ = writeln!(log, "error: {e}");
+                        }
                         eprintln!("{}: {e}", base.display());
                         let _ = write(
                             &base.with_extension("json"),
@@ -89,10 +67,8 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
         task.state = "RUNNING".into();
         write(&path, &task)?;
         let log = fs::File::create(base.with_extension("out"))?;
-        let mut cmd = Command::new(env::current_exe()?);
-        cmd.args(args)
-            .current_dir(&job.cwd)
-            .process_group(0)
+        let mut cmd = snapshot::prepare(job, base, args)?;
+        cmd.process_group(0)
             .stdout(log.try_clone()?)
             .stderr(log)
             .env("EASYPP_JOB_ID", &job.id)
@@ -104,13 +80,7 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
         let mut child = cmd.spawn()?;
         loop {
             if let Some(status) = child.try_wait()? {
-                task.exit = status.code();
-                task.state = if status.success() {
-                    "COMPLETED"
-                } else {
-                    "FAILED"
-                }
-                .into();
+                task.finish(Some(&status));
                 break;
             }
             if cancelled() {
