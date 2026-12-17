@@ -76,6 +76,18 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Slurm log isolation on December 17, 2026
+
+On Aion, the static Linux binary from `eadce03` ran the array sum fixture.
+Preparation job `16864372` and both tasks in array `16864373` completed
+successfully. Both tasks reported the expected sum of 267386880.
+All three logs were in the same private submission directory. The project
+root had no Slurm output files. For each job, `easypp logs` with and without
+`--submission` matched the file reported by `status --json` byte for byte.
+The three logs remained available offline after `clean --unused`. The new
+reader also matched the original project-root log for task `16863985_1`.
+Local tests simulated repeated job IDs on the same and different clusters.
+
 #### Build reuse reports on December 17, 2026
 
 The static Linux binary from `fec7139` had SHA-256

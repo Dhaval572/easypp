@@ -152,9 +152,10 @@ easypp clean --unused
 The storage report scans regular files under `.easypp-experiments/` without
 following symlinks. **Allocated** counts filesystem blocks once per file.
 **Unique data** counts the length of each file once. **Logical size** adds
-the lengths of all paths, including repeated hard links. Directories,
-Slurm logs in the project root and external EasyBuild installations are
-outside these totals. A large history can take time to scan. Treat the
+the lengths of all paths, including repeated hard links. The totals include
+Slurm logs stored with each submission. They exclude directories, older
+logs in the project root and external EasyBuild installations.
+A large history can take time to scan. Treat the
 totals as estimates while workers are creating or consolidating files.
 
 `clean --unused` removes idle, marked experiment build caches and frozen
@@ -184,6 +185,29 @@ one saved by a previous version.
 arguments, logs and compiler flags can contain secrets. Review them before
 sharing a record or archiving a project.
 
+## Reading logs
+
+`easypp logs` prints the most recently modified log in the project.
+Use `easypp logs 123` for a single job or a preparation job, and
+`easypp logs 123_2` for task 2 of an array. A log may be unavailable
+until the job starts.
+
+Slurm writes each new submission's logs under
+`.easypp-experiments/slurm-<name>/`. Even if two clusters assign the
+same job ID, the submissions have separate logs. When an ID matches
+more than one submission, easypp lists the choices with their cluster
+and submission time. Copy the command for the run you want, for example
+
+```sh
+easypp logs 16864373_1 --submission slurm-d7wfJvnYYpHd
+```
+
+The selector is the directory name from the `directory` field in
+`easypp status ID --json`. The `preparation.log` and `tasks[].log` fields
+give the full paths. Log lookup works offline. Jobs queued by older
+versions still use `slurm-*.out` in the project root. If older jobs
+overwrote a shared file, easypp cannot recover the earlier contents.
+
 ## Inspecting provenance
 
 ```sh
@@ -208,10 +232,6 @@ shared report once per task.
 `easypp status ID` queries the active scheduler's queue and falls back to
 accounting. Use `easypp status ID --json` to see all matching submissions
 in a shared project, including ones from other clusters.
-`easypp logs` prints the most recently modified matching log in the project.
-The log may be unavailable until the task starts.
-Slurm output filenames use numeric IDs. Jobs with the same ID in a
-shared checkout can write to the same log.
 
 `easypp status ID --json` streams a JSON array with one record per matching
 submission. Omit the ID to include project history. For a large array,
@@ -225,6 +245,7 @@ stream. The first schema version provides these fields.
 | `directory` | Experiment directory containing `source/`, `files.json` and `job.json` |
 | `submission` | Backend, job ID, target, array specification, relative working directory, run arguments, easypp version, Git HEAD when available, source digest and Unix submission time |
 | `submission.cluster`, `submission.build_cluster` | Slurm clusters for the job and its separate preparation job, when known |
+| `submission.submission_logs` | True for Slurm submissions that keep logs in the submission directory |
 | `preparation` | Slurm array build job ID, log path, execution state and available accounting |
 | `preparation.build` | Build report from the Slurm preparation job, when available |
 | `tasks[].execution` | State, Unix start and finish times, exit code, build key, execution allocation and available resource usage |

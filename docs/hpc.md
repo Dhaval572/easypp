@@ -195,8 +195,10 @@ requirements and the limits of reproducibility.
   `squeue` and falls back to `sacct` after the job leaves the queue.
   Use `--json` to see build provenance and available per-step accounting
   for all matching submissions, including IDs shared by different clusters.
-- `easypp logs 123` reads `slurm-123.out` in the project root once the
-  job starts. Without an ID, easypp shows the most recently modified log.
+- `easypp logs 123` reads `slurm-123.out` in the submission directory.
+  Older submissions still use the project root. If a number was reused,
+  [select a submission](experiments.md#reading-logs) with `--submission`.
+  Without an ID, easypp shows the most recently modified log.
 - `easypp cancel 123` asks Slurm to cancel job 123 if it is named `easypp`.
   In a project, easypp checks for duplicate IDs and verifies the recorded
   cluster when known. [Check the ID first](experiments.md#arrays-and-cancellation).
