@@ -1119,13 +1119,24 @@ exec "$@"
         restored.write(&path, "#!/bin/sh\necho called > contacted\nexit 1\n");
         fs::set_permissions(restored.dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let report = Command::new(easypp())
-        .current_dir(&restored.dir)
-        .env("PATH", restored.dir.join("tools"))
-        .args(["status", "102_1", "--json"])
-        .output()
-        .unwrap();
-    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let offline = |args: &[&str]| {
+        let out = Command::new(easypp())
+            .current_dir(&restored.dir)
+            .env("PATH", restored.dir.join("tools"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    assert!(offline(&["status", "101"]).contains("101 slurm build COMPLETED for 102"));
+    let build: serde_json::Value =
+        serde_json::from_str(&offline(&["status", "101", "--json"])).unwrap();
+    assert_eq!(build[0]["preparation"]["id"], 101);
+    assert_eq!(build[0]["tasks"], serde_json::json!([]));
+    restored.fails(&["archive", "101", "--remove"]);
+    let report: serde_json::Value =
+        serde_json::from_str(&offline(&["status", "102_1", "--json"])).unwrap();
     assert!(!restored.exists("contacted"));
     let previous = &report[0]["tasks"][0]["execution"]["previous_attempts"][0];
     for key in ["work", "log"] {

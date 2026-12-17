@@ -3,9 +3,32 @@ use super::records::Records;
 use super::*;
 use std::io::Write;
 
+const UNKNOWN: &str = "unknown job or array task in this project";
+
+impl Job {
+    fn is_preparation(&self, id: &str) -> bool {
+        self.build_job_id
+            .is_some_and(|build| build.to_string() == id)
+    }
+}
+
 pub(super) fn records(
     root: &Path,
     filter: Option<&str>,
+) -> io::Result<Vec<(PathBuf, Job, Option<u32>)>> {
+    let rows = matching(root, filter, false)?;
+    if rows.is_empty() && filter.is_some() {
+        return Err(io::Error::other(UNKNOWN));
+    }
+    Ok(rows)
+}
+
+// A preparation ID can select a historical status report, but must never
+// select its entire parent submission for archive --remove.
+fn matching(
+    root: &Path,
+    filter: Option<&str>,
+    include_restored_preparations: bool,
 ) -> io::Result<Vec<(PathBuf, Job, Option<u32>)>> {
     let history = root.join(HISTORY);
     let mut jobs = Vec::new();
@@ -22,6 +45,11 @@ pub(super) fn records(
                 other => other?,
             };
             let index = match filter {
+                Some(id)
+                    if include_restored_preparations && job.restored && job.is_preparation(id) =>
+                {
+                    None
+                }
                 Some(id) if id != job.id => {
                     let Some(task) = id
                         .strip_prefix(&job.id)
@@ -48,11 +76,6 @@ pub(super) fn records(
             jobs.push((dir, job, index));
         }
     }
-    if jobs.is_empty() && filter.is_some() {
-        return Err(io::Error::other(
-            "unknown job or array task in this project",
-        ));
-    }
     jobs.sort_by_key(|(_, job, _)| job.submitted);
     Ok(jobs)
 }
@@ -72,7 +95,7 @@ fn slurm_jobs(root: &Path, id: &str) -> io::Result<Vec<(PathBuf, Job, bool)>> {
     Ok(records(root, None)?
         .into_iter()
         .filter_map(|(dir, job, _)| {
-            let preparation = job.build_job_id.is_some_and(|n| n.to_string() == parent);
+            let preparation = job.is_preparation(parent);
             (job.backend == "slurm" && (preparation || job.id == parent)).then_some((
                 dir,
                 job,
@@ -185,25 +208,22 @@ pub fn status(id: Option<&str>, json: bool, builds: bool) -> Result<ExitCode, St
         return Ok(ExitCode::SUCCESS);
     }
     let local = id.is_some_and(|s| s.starts_with(LOCAL));
-    let root = project();
-    if !json
-        && !local
-        && id.is_some()
-        && process::in_path("squeue")
-        && !root.as_ref().is_ok_and(|root| {
-            records(root, id).is_ok_and(|jobs| jobs.iter().all(|(_, job, _)| job.restored))
-        })
-    {
-        slurm::status(id)?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if let Ok(root) = root {
-        let listed = list(&root, id, json).map_err(|e| e.to_string())?;
-        if listed || json || !process::in_path("squeue") {
-            return Ok(ExitCode::SUCCESS);
+    match project() {
+        Ok(root) => {
+            let jobs = matching(&root, id, true).map_err(|e| e.to_string())?;
+            let scheduler = !json && !local && process::in_path("squeue");
+            let use_history =
+                !jobs.is_empty() && (id.is_none() || jobs.iter().all(|(_, job, _)| job.restored));
+            if !scheduler || use_history {
+                if jobs.is_empty() && id.is_some() {
+                    return Err(UNKNOWN.into());
+                }
+                list(&root, id, json, &jobs).map_err(|e| e.to_string())?;
+                return Ok(ExitCode::SUCCESS);
+            }
         }
-    } else if json || local {
-        return Err(root.unwrap_err());
+        Err(e) if json || local => return Err(e),
+        Err(_) => {}
     }
     slurm::status(id)?;
     Ok(ExitCode::SUCCESS)
@@ -340,9 +360,13 @@ fn relocate_attempts(dir: &Path, task: &mut Task) {
     }
 }
 
-fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
-    let jobs = records(root, id)?;
-    let live = accounting::query(&jobs);
+fn list(
+    root: &Path,
+    id: Option<&str>,
+    json: bool,
+    jobs: &[(PathBuf, Job, Option<u32>)],
+) -> io::Result<()> {
+    let live = accounting::query(jobs);
     let offline = Default::default();
     let mut out = io::BufWriter::new(io::stdout());
     if json {
@@ -401,7 +425,11 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
             )?;
         }
         let mut packed = Records::default();
-        let indices = tasks(job, *index)?;
+        let indices = if id.is_some_and(|id| id != job.id && job.is_preparation(id)) {
+            vec![]
+        } else {
+            tasks(job, *index)?
+        };
         for (row, &i) in indices.iter().enumerate() {
             let base = task_path(dir, i);
             let mut task = packed.next(dir, &indices[row..], job.grouped_tasks)?;
@@ -471,5 +499,5 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
         writeln!(out, "]")?;
         out.flush()?;
     }
-    Ok(!jobs.is_empty())
+    Ok(())
 }

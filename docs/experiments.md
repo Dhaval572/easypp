@@ -247,7 +247,9 @@ easypp logs 123_2
 Neither command overwrites an existing destination. Restore repeats the
 hash checks on the extracted files before publishing the directory. It leaves the
 archive intact and marks the record with `submission.restored = true`.
-Restored records use saved accounting and cannot be cancelled. Restore
+Restored records use saved accounting and cannot be cancelled. Querying
+a restored preparation job by its own ID shows only its build status.
+Use the array ID for the full record or to archive it again. Restore
 does not run the archived code. Checksums detect corruption but do not
 authenticate the sender or encrypt the contents.
 
