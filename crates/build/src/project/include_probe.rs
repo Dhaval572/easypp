@@ -196,7 +196,7 @@ impl Input {
         Some(Self {
             path: path.to_path_buf(),
             resolved,
-            modified: metadata.modified().ok()?,
+            modified: process::input_time(&metadata).ok()?,
             size: metadata.len(),
         })
     }

@@ -1,7 +1,7 @@
 //! Cached source declarations and compiler-scanned module dependencies.
 
 use super::{Unit, parse};
-use easypp_core::{generated, options::Options};
+use easypp_core::{generated, options::Options, process};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -23,7 +23,7 @@ impl Stamp {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         Some(Self {
-            modified: metadata.modified().ok()?,
+            modified: process::input_time(&metadata).ok()?,
             size: metadata.len(),
             #[cfg(unix)]
             identity: (metadata.dev(), metadata.ino()),

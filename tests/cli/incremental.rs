@@ -207,6 +207,49 @@ fn tracks_external_headers_in_depfiles() {
 }
 
 #[test]
+fn restored_timestamps_invalidate_objects_and_library_discovery() {
+    let p = Project::temporary("restore-mtime");
+    let main = |lib: &str| {
+        format!(
+            "#include \"{lib}/api.h\"\n#include <stdio.h>\nint main(void) {{ printf(\"%d\\n\", {lib}()); }}\n"
+        )
+    };
+    for lib in ["one", "two"] {
+        p.write(
+            &format!("src/libs/{lib}/api.h"),
+            &format!("int {lib}(void);\n"),
+        );
+        p.write(
+            &format!("src/libs/{lib}/value.c"),
+            &format!("#include \"value.h\"\nint {lib}(void) {{ return VALUE; }}\n"),
+        );
+    }
+    let header = "src/libs/one/value.h";
+    let src = "src/bin/app.c";
+    p.write(header, "#define VALUE 11\n")
+        .write("src/libs/two/value.h", "#define VALUE 73\n")
+        .write(src, &main("one"));
+    let replace = |path: &str, contents: &str| {
+        let file = fs::File::options()
+            .write(true)
+            .open(p.dir.join(path))
+            .unwrap();
+        let original = file.metadata().unwrap().modified().unwrap();
+        p.write(path, contents);
+        file.set_modified(original).unwrap();
+    };
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("11\n"));
+    replace(header, "#define VALUE 42\n");
+    let changed = run();
+    assert!(changed.contains("42\n"), "{changed}");
+    replace(src, &main("two"));
+    let switched = run();
+    assert!(switched.contains("73\n"), "{switched}");
+    assert!(!run().contains("Compiling"));
+}
+
+#[test]
 fn touching_a_header_recompiles_only_its_users() {
     let p = Project::temporary("incremental-header");
     p.write(

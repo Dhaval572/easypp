@@ -912,7 +912,13 @@ fn output_state(output: &Path, additional: &[PathBuf]) -> Result<(SystemTime, u6
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
-    fs::metadata(p).and_then(|m| m.modified()).ok()
+    let meta = fs::metadata(p).ok()?;
+    // The test runner hard-links build products into its private run directory.
+    if p.starts_with(easypp_core::layout::BUILD_DIR) {
+        meta.modified().ok()
+    } else {
+        process::input_time(&meta).ok()
+    }
 }
 
 fn command_stamp(cmd: &[impl AsRef<OsStr>]) -> String {

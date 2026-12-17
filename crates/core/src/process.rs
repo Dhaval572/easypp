@@ -3,7 +3,7 @@
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{ffi::OsStr, fs};
 
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
@@ -133,15 +133,33 @@ pub fn program_identity(program: impl AsRef<OsStr>) -> String {
     )
 }
 
-/// "mtime size" of a file or folder, or "missing".
+/// Copying or restoring a file can preserve its mtime. Unix ctime still
+/// records the edit, except that adding a link also changes ctime on the
+/// read-only objects shared between experiment snapshots.
+pub fn input_time(meta: &fs::Metadata) -> io::Result<SystemTime> {
+    let modified = meta.modified()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !(meta.is_file() && meta.nlink() > 1 && meta.permissions().readonly())
+            && let Ok(seconds) = u64::try_from(meta.ctime())
+            && let Some(changed) =
+                UNIX_EPOCH.checked_add(Duration::new(seconds, meta.ctime_nsec() as u32))
+        {
+            return Ok(modified.max(changed));
+        }
+    }
+    Ok(modified)
+}
+
+/// Input time and size of a file or folder, or "missing".
 pub fn file_stamp(path: Option<&Path>) -> String {
     let Some(meta) = path.and_then(|p| fs::metadata(p).ok()) else {
         return "missing".into();
     };
-    let mtime = meta
-        .modified()
+    let mtime = input_time(&meta)
         .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
     format!("{mtime} {}", meta.len())
 }

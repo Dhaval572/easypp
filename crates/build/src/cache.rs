@@ -9,7 +9,7 @@
 //! - which system library each header maps to, and each package's flags:
 //!   dropped together with the snapshot;
 //! - the `#include` list of every project file: reused while the file's
-//!   modification time and size are unchanged.
+//!   input time and size are unchanged.
 //!
 //! The first build of a project pays for detection and for writing the
 //! database; later builds read it back in one pass. The cache is an
@@ -116,8 +116,7 @@ impl IncludeIndex {
         let Ok(meta) = fs::metadata(path) else {
             return Vec::new();
         };
-        let mtime = meta
-            .modified()
+        let mtime = easypp_core::process::input_time(&meta)
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_nanos() as i64);

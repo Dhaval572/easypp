@@ -180,7 +180,7 @@ fn plan_fingerprint(
         path.hash(&mut key);
         match root.join(path).metadata() {
             Ok(metadata) => {
-                let modified = metadata.modified().ok()?;
+                let modified = process::input_time(&metadata).ok()?;
                 if started.is_some_and(|start| modified > start) {
                     return None;
                 }
