@@ -76,6 +76,22 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Local replay of Slurm restarts on December 17, 2026
+
+The static Linux binary from `48a2b99` had SHA-256
+`13cfedb1ca4d1e7e1a44eae370f627ea2337bc19269b936ec216b96754942ae4`.
+We captured the batch script and arguments with a local stand-in for
+`sbatch`, removed the submitting installation, then ran the script three
+times with the same job ID and restart counts 0, 1 and 2. The program
+exited with code 3 on the first attempt and succeeded on both retries.
+Each attempt created a new result file and log. The final JSON record
+retained all three sets of results and matched the offline export after
+removing the simulated accounting service.
+
+The CLI tests also replayed a preparation job and an interrupted array
+task, and checked that a substituted worker failed before execution.
+Live scheduler preemption and requeue remain unverified.
+
 #### Slurm log isolation on December 17, 2026
 
 On Aion, the static Linux binary from `eadce03` ran the array sum fixture.
