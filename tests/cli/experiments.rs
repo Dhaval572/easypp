@@ -1463,6 +1463,27 @@ int main(void) {
     let posted = p.ok(&["status", &id, "--json"]);
     let log = p.ok(&["logs", &last]);
     p.fails(&["archive", &last, "--remove"]);
+    // A readable tar can still contain the wrong binary. An unsuccessful
+    // export must not remove the only copy of a submission's results.
+    let bundle = fs::read_dir(dir.join("launches"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let executable = bundle.join("bin/check");
+    fs::rename(&executable, dir.join("original")).unwrap();
+    fs::write(&executable, "changed").unwrap();
+    assert!(
+        p.fails(&["archive", &id, "--remove"])
+            .contains("launch file failed SHA-256")
+    );
+    assert!(dir.join("1.work/result").exists());
+    fs::rename(dir.join("original"), &executable).unwrap();
+    let plan = bundle.join("plan.json");
+    fs::rename(&plan, dir.join("saved-plan")).unwrap();
+    p.fails(&["archive", &id, "--remove"]);
+    fs::rename(dir.join("saved-plan"), &plan).unwrap();
     let link = dir.join("1.work/outside");
     symlink(&p.dir, &link).unwrap();
     assert!(
@@ -1499,6 +1520,9 @@ int main(void) {
     assert!(!other.dir.join(".easypp-experiments").join(&id).exists());
     let restored = other.ok(&["restore", archive]);
     let base = Path::new(restored.trim());
+    // Re-archival must verify the imported files even though the absolute
+    // path recorded by the compute node no longer exists.
+    other.ok(&["archive", &id]);
     assert_eq!(
         fs::read_to_string(base.join("1.work/result")).unwrap(),
         "task 1"

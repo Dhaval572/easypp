@@ -226,8 +226,11 @@ Slurm jobs that wrote logs in the checkout cannot be archived this way.
 Easypp rejects special files and links outside the submission.
 
 `--remove` requires an idle project history and locks it for the operation.
-Easypp checks the frozen inputs and worker, writes the archive, then reads
-it back through the zstd checksum before removing the submission. Run
+Easypp checks the frozen inputs and worker. For each distinct launch plan
+it compares the executable hash with the build report and checks the
+executable, project libraries and generated data against the plan. It
+writes the archive and reads it back through the zstd checksum before
+removing the submission. Run
 `easypp clean --unused` to reclaim unused cache files after reviewing the
 preview. Keeping archives in the default directory counts toward
 `status --storage`. A custom path inside the source tree can become part
@@ -241,8 +244,8 @@ easypp status 123 --json
 easypp logs 123_2
 ```
 
-Neither command overwrites an existing destination. Restore checks the
-input and worker hashes before publishing the directory. It leaves the
+Neither command overwrites an existing destination. Restore repeats the
+hash checks on the extracted files before publishing the directory. It leaves the
 archive intact and marks the record with `submission.restored = true`.
 Restored records use saved accounting and cannot be cancelled. Restore
 does not run the archived code. Checksums detect corruption but do not

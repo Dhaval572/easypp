@@ -194,7 +194,8 @@ pub(super) fn verify_archive(job: &Job, dir: &Path) -> io::Result<()> {
     generated::open_directory(&source, false)?;
     let files = checked_inputs(job, &source, &mut Verified::default())?;
     if files != read::<Manifest>(&dir.join("files.json"))?
-        || generated::digest(&dir.join("easypp"))? != job.easypp_sha256
+        || generated::digest_file(generated::open_generated(&dir.join("easypp"))?)?
+            != job.easypp_sha256
     {
         return Err(io::Error::other(
             "experiment manifest or worker digest mismatch",

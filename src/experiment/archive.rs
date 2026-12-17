@@ -28,20 +28,49 @@ fn validate(dir: &Path, job: &Job) -> io::Result<()> {
     }
     let indices = history::tasks(job, None)?;
     let mut records = records::Records::default();
-    if job.build_job_id.is_some() && Task::load(&dir.join("prepare"))?.finished.is_none() {
-        return Err(io::Error::other("preparation job has no finish record"));
+    let mut builds = std::collections::BTreeMap::<String, bool>::new();
+    let mut check = |task: Task, id: &str| -> io::Result<()> {
+        if task.finished.is_none() {
+            return Err(io::Error::other(format!("{id} has no finish record")));
+        }
+        let previous = task.previous_attempts.iter().map(|attempt| {
+            let execution = &attempt["execution"];
+            (
+                execution["state"] == "COMPLETED",
+                execution["build_key"].as_str(),
+            )
+        });
+        let current = (task.state == "COMPLETED", task.build_key.as_deref());
+        for (completed, key) in previous.chain([current]) {
+            if let Some(key) = key.filter(|s| storage::hex_key(s)) {
+                *builds.entry(key.to_owned()).or_default() |= completed;
+            } else if completed {
+                return Err(io::Error::other(format!("{id} has no valid build key")));
+            }
+        }
+        Ok(())
+    };
+    if job.build_job_id.is_some() {
+        check(Task::load(&dir.join("prepare"))?, "preparation job")?;
     }
     for (row, &index) in indices.iter().enumerate() {
-        if records
-            .next(dir, &indices[row..], false)?
-            .finished
-            .is_none()
-        {
-            return Err(io::Error::other(format!(
-                "{} has no finish record",
-                job.task_id(index)
-            )));
+        check(
+            records.next(dir, &indices[row..], false)?,
+            &job.task_id(index),
+        )?;
+    }
+    // A failed build can finish before publishing a plan. Check each
+    // published launch once even if thousands of tasks shared it.
+    for (key, required) in builds {
+        let bundle = dir.join("launches").join(key);
+        if !required && !bundle.join("plan.json").try_exists()? {
+            continue;
         }
+        let report: Value = read(&bundle.join("build.json"))?;
+        let hash = report["executable_sha256"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("missing executable digest in build report"))?;
+        slurm::verify_archived_launch(&bundle, hash)?;
     }
     snapshot::verify_archive(job, dir)
 }

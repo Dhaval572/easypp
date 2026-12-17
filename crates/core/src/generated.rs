@@ -33,7 +33,10 @@ pub fn publish(path: &Path, content: &str, replace: bool) -> io::Result<()> {
 
 /// SHA-256 of a regular file, streamed without loading it into memory.
 pub fn digest(path: &Path) -> io::Result<String> {
-    let mut file = open_regular(path)?;
+    digest_file(open_regular(path)?)
+}
+
+pub fn digest_file(mut file: std::fs::File) -> io::Result<String> {
     let mut hasher = Sha256::new();
     io::copy(&mut file, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))
