@@ -313,3 +313,31 @@ fn automatic_local_selection_and_interrupted_worker_history() {
     wait(&p, &id, "INTERRUPTED");
     p.fails(&["cancel", &id]);
 }
+
+#[test]
+fn ambiguous_sbatch_success_retains_the_queued_snapshot() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("batch-wrapper");
+    p.write("src/bin/check.c", "int main(void){}");
+    p.write("tools/sbatch", "#!/bin/sh\necho 'site banner'\necho 123\n");
+    fs::set_permissions(
+        p.dir.join("tools/sbatch"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let out = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("PATH", p.dir.join("tools"))
+        .arg("submit")
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && text(&out).contains("Check squeue"));
+    let history = p.dir.join(".easypp-experiments");
+    assert!(
+        fs::read_dir(history).unwrap().any(|e| e
+            .unwrap()
+            .path()
+            .join("source/src/bin/check.c")
+            .is_file())
+    );
+}

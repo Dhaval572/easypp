@@ -19,7 +19,7 @@ pub fn submit(
     cwd: &Path,
     args: &[OsString],
     array: Option<&str>,
-) -> Result<u64, String> {
+) -> Result<Option<u64>, String> {
     let profile = Config::read(&cwd.join("source"))?
         .and_then(|config| config.slurm)
         .unwrap_or_default();
@@ -52,13 +52,21 @@ pub fn submit(
         .args(args)
         .stderr(std::process::Stdio::inherit())
         .output()
-        .map_err(|e| format!("cannot run sbatch: {e}"))?;
+        .map_err(|e| if e.kind()==std::io::ErrorKind::NotFound {
+            "Slurm submission requires sbatch on PATH. Use --backend local to explicitly run here.".to_string()
+        } else { format!("cannot run sbatch: {e}") })?;
     if !output.status.success() {
         return Err(format!("sbatch exited with {}", output.status));
     }
+    // A site wrapper may print unexpected output after accepting a job.
+    // The caller must retain the snapshot even in that case.
     let response = String::from_utf8_lossy(&output.stdout);
-    response.trim().split(';').next().unwrap_or_default().parse()
-        .map_err(|_| format!("sbatch succeeded but returned an unexpected job ID {response:?}. Check squeue before resubmitting."))
+    Ok(response
+        .trim()
+        .split(';')
+        .next()
+        .and_then(|id| id.parse().ok())
+        .filter(|id| *id != 0))
 }
 
 fn valid_job(id: &str) -> bool {

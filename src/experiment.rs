@@ -153,8 +153,14 @@ pub fn submit(
     args.insert(0, WORKER.into());
     if cluster {
         let id = slurm::submit(&root, dir.path(), &args, job.array.as_deref())?;
-        job.id = id.to_string();
         let dir = dir.keep();
+        let Some(id) = id else {
+            return Err(format!(
+                "sbatch succeeded but returned an unexpected job ID. Snapshot retained at {}. Check squeue before resubmitting.",
+                dir.display()
+            ));
+        };
+        job.id = id.to_string();
         if let Err(e) = write(&dir.join("job.json"), &job) {
             eprintln!("Slurm accepted job {id}, but saving the job ID failed: {e}");
         }
