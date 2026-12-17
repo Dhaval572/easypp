@@ -263,6 +263,8 @@ authenticate the sender or encrypt the contents.
 ## Reading logs
 
 `easypp logs` prints the most recently modified log in the project.
+Restoring an archive preserves log modification times, including fractions
+of a second for new archives. Older archives record only whole seconds.
 Use `easypp logs 123` for a single job or a preparation job, and
 `easypp logs 123_2` for task 2 of an array. A log may be unavailable
 until the job starts.

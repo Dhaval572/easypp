@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Component;
+use std::time::Duration;
 
 fn validate(dir: &Path, job: &Job) -> io::Result<()> {
     let name = dir.file_name().unwrap().to_string_lossy();
@@ -118,7 +119,16 @@ fn pack(tar: &mut tar::Builder<impl Write>, dir: &Path, path: &Path) -> io::Resu
         if kind.is_dir() {
             pack(tar, dir, &file)?;
         } else if kind.is_file() {
-            tar.append_file(name, &mut generated::open_generated(&file)?)?;
+            let mut input = generated::open_generated(&file)?;
+            // `easypp logs` uses subsecond mtimes to order tasks in a batch.
+            if path == dir && file.extension().is_some_and(|s| s == "out") {
+                let meta = input.metadata()?;
+                if meta.mtime() >= 0 && meta.mtime_nsec() != 0 {
+                    let time = format!("{}.{:09}", meta.mtime(), meta.mtime_nsec());
+                    tar.append_pax_extensions([("mtime", time.as_bytes())])?;
+                }
+            }
+            tar.append_file(name, &mut input)?;
         } else if kind.is_symlink() {
             let mut target = fs::read_link(&file)?;
             if let Ok(local) = target.strip_prefix(dir) {
@@ -300,6 +310,34 @@ pub fn archive(
     Ok(output)
 }
 
+// Older archives have only the whole seconds in the tar header.
+fn log_time(entry: &mut tar::Entry<'_, impl io::Read>) -> io::Result<SystemTime> {
+    let seconds = entry.header().mtime()? as i64;
+    let mut time = if seconds < 0 {
+        UNIX_EPOCH.checked_sub(Duration::from_secs(seconds.unsigned_abs()))
+    } else {
+        UNIX_EPOCH.checked_add(Duration::from_secs(seconds as u64))
+    };
+    for extension in entry.pax_extensions()?.into_iter().flatten() {
+        let field = extension?;
+        if field.key_bytes() == b"mtime"
+            && let Some(fraction) = field
+                .value()
+                .ok()
+                .and_then(|v| v.strip_prefix(&format!("{seconds}.")))
+            && fraction.len() <= 9
+            && fraction.bytes().all(|b| b.is_ascii_digit())
+        {
+            let ns = format!("{fraction:0<9}")
+                .parse()
+                .map_err(io::Error::other)?;
+            time = time.and_then(|t| t.checked_add(Duration::from_nanos(ns)));
+            break;
+        }
+    }
+    time.ok_or_else(|| io::Error::other("invalid experiment log timestamp"))
+}
+
 // Reuse the same streaming parser for read-back verification and import.
 // Never extract through a link, create a device, or accept a second root.
 fn unpack(file: &fs::File, destination: Option<&Path>) -> io::Result<PathBuf> {
@@ -329,9 +367,16 @@ fn unpack(file: &fs::File, destination: Option<&Path>) -> io::Result<PathBuf> {
         }
         if kind.is_file() {
             let size = entry.size();
+            let modified = (path.parent() == Some(&root)
+                && path.extension().is_some_and(|s| s == "out"))
+            .then(|| log_time(&mut entry))
+            .transpose()?;
             let written = if let Some(out) = out {
                 let mut file = fs::File::create_new(out)?;
                 let written = io::copy(&mut entry, &mut file)?;
+                if let Some(modified) = modified {
+                    file.set_modified(modified)?;
+                }
                 file.set_permissions(fs::Permissions::from_mode(entry.header().mode()? & 0o700))?;
                 written
             } else {

@@ -1543,6 +1543,16 @@ int main(void) {
     let dir = p.dir.join(".easypp-experiments").join(&id);
     let posted = p.ok(&["status", &id, "--json"]);
     let log = p.ok(&["logs", &last]);
+    // Both tasks finish in the same second. The first index wrote last.
+    let second = std::time::UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+    for (name, millis) in [("0.out", 700), ("1.out", 100)] {
+        fs::File::open(dir.join(name))
+            .unwrap()
+            .set_modified(second + Duration::from_millis(millis))
+            .unwrap();
+    }
+    let newest = p.ok(&["logs", &id]);
+    assert_eq!(newest, p.ok(&["logs", &format!("{id}_0")]));
     p.fails(&["archive", &last, "--remove"]);
     // A readable tar can still contain the wrong binary. An unsuccessful
     // export must not remove the only copy of a submission's results.
@@ -1613,6 +1623,11 @@ int main(void) {
         "frozen"
     );
     assert_eq!(other.ok(&["logs", &last]), log);
+    assert_eq!(other.ok(&["logs"]), newest);
+    assert_eq!(
+        base.join("0.out").metadata().unwrap().modified().unwrap(),
+        second + Duration::from_millis(700)
+    );
     let original: serde_json::Value = serde_json::from_str(&posted).unwrap();
     let data: serde_json::Value =
         serde_json::from_str(&other.ok(&["status", &id, "--json"])).unwrap();
