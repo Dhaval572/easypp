@@ -117,10 +117,10 @@ fn export_cmake_builds() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
+    let output = text(&out);
     assert!(
-        text(&out).contains("tests passed out of 2"),
-        "{}",
-        text(&out)
+        output.contains("100% tests passed") && output.contains("out of 2"),
+        "{output}"
     );
 }
 

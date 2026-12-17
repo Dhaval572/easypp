@@ -38,12 +38,7 @@ fn a_compiler_keeps_the_lock_when_easypp_is_killed() {
     let p = Project::new("interrupted-writer");
     p.remove("src");
     p.write("src/bin/hello.c", "int main(void) { return 0; }\n");
-    let compiler = Command::new("sh")
-        .args(["-c", "command -v clang"])
-        .output()
-        .unwrap();
-    assert!(compiler.status.success());
-    let compiler = std::str::from_utf8(&compiler.stdout).unwrap().trim();
+    let compiler = real_tool("clang");
     p.write(
         "tools/clang",
         r#"#!/bin/sh

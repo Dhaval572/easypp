@@ -273,13 +273,7 @@ fn uses_compiler_caches_automatically_from_path() {
     let path = p.dir.join("tools");
     fs::create_dir(&path).unwrap();
     for name in ["clang", "clang++", "ld"] {
-        let which = Command::new("sh")
-            .args(["-c", "command -v \"$1\"", "sh", name])
-            .output()
-            .unwrap();
-        assert!(which.status.success(), "{name} is required");
-        let tool = std::str::from_utf8(&which.stdout).unwrap().trim();
-        symlink(tool, path.join(name)).unwrap();
+        symlink(real_tool(name), path.join(name)).unwrap();
     }
 
     let run = |args: &[&str], broken: bool| {
