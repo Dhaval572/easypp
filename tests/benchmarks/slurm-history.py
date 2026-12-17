@@ -1,6 +1,7 @@
 """Time offline Slurm history on Linux. No jobs are sent to a scheduler."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,13 +23,26 @@ def measure(command, cwd, env):
     return (time.monotonic() - start) * 1000, usage.ru_maxrss / 1024
 
 
-def populate(directory, count):
+def populate(directory, count, archive):
     # One shared build, a work directory, a result, a log and a state per
     # task. Include the grouped terminal accounting read by offline status.
     key = "a" * 64
     bundle = directory / "launches" / key
     bundle.mkdir(parents=True)
     report = {"schema_version": 1, "work": {"compiler_jobs": 1}, "flags": "x" * 1024}
+    if archive:
+        # A synthetic launch plan with a real digest exercises the same
+        # consistency checks as a completed build. No program is executed.
+        exe = bundle / "bin/check"
+        exe.parent.mkdir()
+        exe.write_bytes(b"#!/bin/sh\nexit 0\n")
+        exe.chmod(0o500)
+        digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+        report["executable_sha256"] = digest
+        plan = dict(
+            executable=str(exe), qml=False, mpi=False, modules=[], sha256={"bin/check": digest}
+        )
+        (bundle / "plan.json").write_text(json.dumps(plan))
     (bundle / "build.json").write_text(json.dumps(report))
     state = json.dumps(dict(state="COMPLETED", started=1, finished=2, exit=0, build_key=key))
     (directory / "prepare.json").write_text(state)
@@ -39,12 +53,12 @@ def populate(directory, count):
             (directory / f"slurm-42_{i}.out").write_text("done\n")
             work = directory / f"{i}.work"
             work.mkdir()
-            (work / "result").write_text("42\n")
+            (work / "result").write_text(f"{i}\n" if archive else "42\n")
             group[f"42_{i}"] = dict(cluster="bench", state="COMPLETED", elapsed_seconds=1)
         (directory / f"accounting-{start // 256}.json").write_text(json.dumps(group))
 
 
-def benchmark(binary, count, base, trace):
+def benchmark(binary, count, base, trace, archive):
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         root = Path(tmp).resolve()
         tools = root / "tools"
@@ -62,7 +76,7 @@ def benchmark(binary, count, base, trace):
         ms, rss = measure(submit, project, env)
         print(f"{count},submit,{ms:.2f},{rss:.1f},", flush=True)
         (directory,) = (project / ".easypp-experiments").glob("slurm-*")
-        populate(directory, count)
+        populate(directory, count, archive)
         status = [binary, "status", "--json"]
         single = [*status, f"42_{count-1}"]
         before = subprocess.check_output(single, cwd=project, env=env)
@@ -125,6 +139,21 @@ def benchmark(binary, count, base, trace):
             f"{usage['allocated_bytes']} allocated file bytes",
             file=sys.stderr,
         )
+        if archive:
+            path = root / "experiment.tar.zst"
+            entries = sum(1 + len(files) for _, _, files in os.walk(directory))
+            ms, rss = measure([binary, "archive", "42", "--remove", "-o", path], project, env)
+            print(f"{count},archive_remove,{ms:.2f},{rss:.1f},", flush=True)
+            assert not directory.exists()
+            print(f"{entries} submission entries to {path.stat().st_size} bytes", file=sys.stderr)
+            ms, rss = measure([binary, "restore", path], project, env)
+            print(f"{count},restore,{ms:.2f},{rss:.1f},", flush=True)
+            (restored,) = json.loads(subprocess.check_output(single, cwd=project, env=env))
+            row["submission"]["restored"] = True
+            assert restored == row
+            for i in range(count):
+                assert (directory / f"{i}.work/result").read_text() == f"{i}\n"
+                assert (directory / f"slurm-42_{i}.out").read_text() == "done\n"
 
 
 if __name__ == "__main__":
@@ -132,6 +161,9 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--tasks", type=int, nargs="+", default=[1000])
     parser.add_argument("--directory", type=Path, help="parent for temporary projects")
+    parser.add_argument(
+        "--archive", action="store_true", help="time removal and restore, then check every result and log"
+    )
     parser.add_argument(
         "--trace", action="store_true", help="count file syscalls separately with strace"
     )
@@ -143,4 +175,4 @@ if __name__ == "__main__":
     for count in args.tasks:
         if not 1 <= count <= 100000:
             parser.error("task count must be between 1 and 100000")
-        benchmark(args.binary.resolve(), count, args.directory, trace)
+        benchmark(args.binary.resolve(), count, args.directory, trace, args.archive)
