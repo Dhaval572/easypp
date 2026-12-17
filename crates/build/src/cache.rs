@@ -276,10 +276,13 @@ impl Cache {
         self.stored = self
             .meta("snapshot")?
             .and_then(|json| generated::decode_cache("snapshot", &json));
-        self.answers = self
-            .meta("answers")?
-            .and_then(|json| generated::decode_cache("answers", &json))
-            .unwrap_or_default();
+        // Header answers refer to packages in this particular toolchain.
+        if let Some((fingerprint, _)) = &self.stored {
+            self.answers = self
+                .meta("answers")?
+                .and_then(|json| generated::decode_cache(("answers", fingerprint), &json))
+                .unwrap_or_default();
+        }
         block_on(async {
             let mut rows = self
                 .conn
@@ -357,14 +360,17 @@ impl Cache {
         }
         block_on(async {
             let tx = self.conn.transaction().await?;
-            if self.redetected {
-                let snapshot = system.snapshot();
-                let json =
-                    generated::encode_cache("snapshot", &(snapshot.fingerprint(), snapshot))?;
-                tx.execute(SAVE_META, ["snapshot", &json]).await?;
-            }
             if self.redetected || answers != self.answers {
-                let json = generated::encode_cache("answers", &answers)?;
+                let fingerprint = if let Some((fingerprint, _)) = &self.stored {
+                    *fingerprint
+                } else {
+                    let snapshot = system.snapshot();
+                    let fingerprint = snapshot.fingerprint();
+                    let json = generated::encode_cache("snapshot", &(fingerprint, snapshot))?;
+                    tx.execute(SAVE_META, ["snapshot", &json]).await?;
+                    fingerprint
+                };
+                let json = generated::encode_cache(("answers", fingerprint), &answers)?;
                 tx.execute(SAVE_META, ["answers", &json]).await?;
             }
             let mut upsert = tx
@@ -482,6 +488,30 @@ mod tests {
         assert!(cache.answers.0.is_empty());
         assert!(cache.take_index().entries.is_empty());
         assert_eq!(cache.cuda_architecture().unwrap().as_deref(), Some("sm_70"));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "opens a Turso database on the host filesystem")]
+    fn answers_from_an_older_snapshot_are_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Snapshot {
+            include_dirs: vec![dir.path().join("old-sdk")],
+            ..Default::default()
+        };
+        let headers = HashMap::from([("stdio.h".into(), None)]);
+        let system = System::new(old, headers, HashMap::new());
+        {
+            let mut cache = Cache::open(dir.path()).unwrap();
+            cache.redetected = true;
+            cache.save(&system, IncludeIndex::default()).unwrap();
+            let answers = cache.meta("answers").unwrap().unwrap();
+            let current = System::new(Snapshot::default(), HashMap::new(), HashMap::new());
+            cache.save(&current, IncludeIndex::default()).unwrap();
+            block_on(cache.conn.execute(SAVE_META, ["answers", &answers])).unwrap();
+        }
+        let cache = Cache::open(dir.path()).unwrap();
+        assert!(cache.stored.is_some());
+        assert!(cache.answers.0.is_empty());
     }
 
     #[test]
