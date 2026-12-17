@@ -32,7 +32,7 @@ impl Stamp {
 }
 
 fn write(path: &Path, value: &impl Serialize) {
-    if let Ok(contents) = serde_json::to_string(value) {
+    if let Ok(contents) = generated::encode_cache(path, value) {
         let _ = generated::write_if_changed(path, &contents);
     }
 }
@@ -54,7 +54,7 @@ impl Lexical {
         let path = enabled.then(|| opts.cache_dir().join("module-declarations-v1.json"));
         let sources = path
             .as_deref()
-            .and_then(crate::cache::read_json)
+            .and_then(generated::read_cache)
             .unwrap_or_default();
         Self {
             path,
@@ -107,7 +107,7 @@ struct Scanned {
 }
 
 pub(super) fn load_scan(path: &Path, command: u64) -> Option<Vec<Rule>> {
-    let cached: Scanned = crate::cache::read_json(path)?;
+    let cached: Scanned = generated::read_cache(path)?;
     if cached.command == command
         && cached
             .inputs

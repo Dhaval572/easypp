@@ -220,7 +220,7 @@ pub(super) struct ProbeCache {
 impl ProbeCache {
     fn load(opts: &Options, system: &System) -> Self {
         let file = opts.dir().join("macro-includes.json");
-        let entries = crate::cache::read_json(&file).unwrap_or_default();
+        let entries = generated::read_cache(&file).unwrap_or_default();
 
         let mut context = DefaultHasher::new();
         // Changes to the search path or to its project directory entries can
@@ -257,8 +257,8 @@ impl ProbeCache {
     fn save(&mut self) -> Result<(), String> {
         if self.dirty {
             self.entries.retain(|source, _| source.is_file());
-            let content =
-                serde_json::to_string(&self.entries).map_err(|error| error.to_string())?;
+            let content = generated::encode_cache(&self.file, &self.entries)
+                .map_err(|error| error.to_string())?;
             generated::write_if_changed(&self.file, &content).map_err(|error| error.to_string())?;
             self.dirty = false;
         }

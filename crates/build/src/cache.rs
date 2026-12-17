@@ -16,7 +16,7 @@
 //! optimisation for discovery. The database also holds the CUDA architecture
 //! chosen on the first build. `easypp clean` removes the database.
 
-use easypp_core::cross;
+use easypp_core::{cross, generated};
 use easypp_deps::system::{Answers, Snapshot, System};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -57,12 +57,6 @@ pub(crate) fn include_dirs(args: &[String]) -> impl Iterator<Item = &Path> {
         }
         None
     })
-}
-
-/// Missing or malformed auxiliary cache files are cache misses.
-pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    let file = easypp_core::generated::open_regular(path).ok()?;
-    serde_json::from_reader(std::io::BufReader::new(file)).ok()
 }
 
 const SAVE_META: &str = "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)";
@@ -255,7 +249,7 @@ impl Cache {
     #[cfg(unix)]
     fn load(&mut self) -> Result<(), String> {
         // Bump when the tables or the saved source-scan results change.
-        const SCHEMA_VERSION: &str = "11"; // Store discovery records as JSON.
+        const SCHEMA_VERSION: &str = "12"; // Checksummed discovery records.
 
         self.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
         if self.meta("schema")?.as_deref() != Some(SCHEMA_VERSION) {
@@ -281,10 +275,10 @@ impl Cache {
         // independent, so keep one row per file for incremental updates.
         self.stored = self
             .meta("snapshot")?
-            .and_then(|json| serde_json::from_str(&json).ok());
+            .and_then(|json| generated::decode_cache("snapshot", &json));
         self.answers = self
             .meta("answers")?
-            .and_then(|json| serde_json::from_str(&json).ok())
+            .and_then(|json| generated::decode_cache("answers", &json))
             .unwrap_or_default();
         block_on(async {
             let mut rows = self
@@ -292,10 +286,13 @@ impl Cache {
                 .query("SELECT path, mtime, size, includes FROM sources", ())
                 .await?;
             while let Some(row) = rows.next().await? {
-                if let Ok(includes) = serde_json::from_str(&row.get::<String>(3)?) {
-                    self.index
-                        .entries
-                        .insert(row.get(0)?, (row.get(1)?, row.get(2)?, includes));
+                let path: String = row.get(0)?;
+                let modified: i64 = row.get(1)?;
+                let size: i64 = row.get(2)?;
+                if let Some(includes) =
+                    generated::decode_cache((&path, modified, size), &row.get::<String>(3)?)
+                {
+                    self.index.entries.insert(path, (modified, size, includes));
                 }
             }
             Ok(())
@@ -362,11 +359,12 @@ impl Cache {
             let tx = self.conn.transaction().await?;
             if self.redetected {
                 let snapshot = system.snapshot();
-                let json = serde_json::to_string(&(snapshot.fingerprint(), snapshot))?;
+                let json =
+                    generated::encode_cache("snapshot", &(snapshot.fingerprint(), snapshot))?;
                 tx.execute(SAVE_META, ["snapshot", &json]).await?;
             }
             if self.redetected || answers != self.answers {
-                let json = serde_json::to_string(&answers)?;
+                let json = generated::encode_cache("answers", &answers)?;
                 tx.execute(SAVE_META, ["answers", &json]).await?;
             }
             let mut upsert = tx
@@ -379,7 +377,7 @@ impl Cache {
                         path.as_str(),
                         *mtime,
                         *size,
-                        serde_json::to_string(includes)?,
+                        generated::encode_cache((path, mtime, size), includes)?,
                     ))
                     .await?;
             }
@@ -446,6 +444,45 @@ mod tests {
 
     use super::*;
     use easypp_deps::system::{Package, SysDep};
+
+    #[test]
+    #[cfg_attr(miri, ignore = "opens a Turso database on the host filesystem")]
+    fn damaged_records_are_misses_even_if_the_json_still_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("main.c");
+        fs::write(&source, "#include <demo.h>").unwrap();
+        let mut index = IncludeIndex::default();
+        index.includes(&source, easypp_core::source::include_tokens);
+        let snapshot = Snapshot {
+            packages: vec![Package {
+                name: "demo".into(),
+                include_dirs: vec![],
+                cflags: vec![],
+                libs: vec![],
+                declared_libraries: vec![],
+            }],
+            ..Default::default()
+        };
+        let headers = HashMap::from([("demo.h".into(), Some(SysDep::Pkg("demo".into())))]);
+        let system = System::new(snapshot, headers, HashMap::new());
+        {
+            let mut cache = Cache::open(dir.path()).unwrap();
+            cache.redetected = true;
+            cache.save(&system, index).unwrap();
+            cache.save_cuda_architecture("sm_70").unwrap();
+            cache
+                .exec(
+                    "UPDATE sources SET includes = replace(includes, 'demo.h', 'gone.h');
+                 UPDATE meta SET value = replace(value, 'demo\"', 'gone\"') WHERE key = 'answers';",
+                )
+                .unwrap();
+        }
+        let mut cache = Cache::open(dir.path()).unwrap();
+        assert!(cache.stored.is_some());
+        assert!(cache.answers.0.is_empty());
+        assert!(cache.take_index().entries.is_empty());
+        assert_eq!(cache.cuda_architecture().unwrap().as_deref(), Some("sm_70"));
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "opens a Turso database on the host filesystem")]

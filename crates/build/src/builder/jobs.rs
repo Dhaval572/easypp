@@ -150,7 +150,7 @@ pub(super) fn auxiliary_manifest(output: &Path) -> PathBuf {
 }
 
 pub(super) fn auxiliary_outputs(output: &Path) -> Option<Vec<PathBuf>> {
-    let names: Vec<String> = crate::cache::read_json(&auxiliary_manifest(output))?;
+    let names: Vec<String> = generated::read_cache(&auxiliary_manifest(output))?;
     names
         .iter()
         .map(|name| {
@@ -184,6 +184,10 @@ fn record_auxiliary(output: &Path, additional: &[PathBuf]) -> Result<(), String>
     let files =
         list_files().map_err(|error| format!("cannot list {}: {error}", directory.display()))?;
     let manifest = auxiliary_manifest(output);
-    generated::publish(&manifest, &serde_json::to_string(&files).unwrap(), false)
-        .map_err(|error| format!("cannot write {}: {error}", manifest.display()))
+    generated::publish(
+        &manifest,
+        &generated::encode_cache(&manifest, &files).unwrap(),
+        false,
+    )
+    .map_err(|error| format!("cannot write {}: {error}", manifest.display()))
 }

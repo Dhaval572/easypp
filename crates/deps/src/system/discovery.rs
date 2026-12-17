@@ -2,7 +2,7 @@
 
 use super::{Flags, declared_library_names, flag_dirs};
 use crate::dependency::pc_paths;
-use easypp_core::{cross, process, source::Lang, toolchain};
+use easypp_core::{cross, generated, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -72,9 +72,7 @@ impl Snapshot {
             fingerprint: u64,
             snapshot: S,
         }
-        if let Ok(file) = easypp_core::generated::open_regular(&path)
-            && let Ok(cached) =
-                serde_json::from_reader::<_, Cached<Self>>(std::io::BufReader::new(file))
+        if let Some(cached) = generated::read_cache::<Cached<Self>>(&path)
             && cached.fingerprint == cached.snapshot.fingerprint()
         {
             return cached.snapshot;
@@ -85,8 +83,8 @@ impl Snapshot {
             fingerprint: snapshot.fingerprint(),
             snapshot: &snapshot,
         };
-        if let Ok(content) = serde_json::to_string(&cached) {
-            let _ = easypp_core::generated::write_if_changed(&path, &content);
+        if let Ok(content) = generated::encode_cache(&path, &cached) {
+            let _ = generated::write_if_changed(&path, &content);
         }
         snapshot
     }

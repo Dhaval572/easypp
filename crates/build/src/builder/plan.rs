@@ -56,12 +56,15 @@ impl DatabaseStamp {
         if let Ok(info) = fs::symlink_metadata(COMPILE_DB)
             && info.is_file()
             && let Ok(modified) = info.modified()
-            && let Ok(content) = serde_json::to_string(&Self {
-                entries,
-                modified,
-                size: info.len(),
-                preserved,
-            })
+            && let Ok(content) = generated::encode_cache(
+                path,
+                &Self {
+                    entries,
+                    modified,
+                    size: info.len(),
+                    preserved,
+                },
+            )
         {
             let _ = generated::write_if_changed(path, &content);
         }
@@ -303,7 +306,7 @@ impl<'a> BuildPlan<'a> {
         // Older versions wrote it under build/, where a stale copy can confuse editors.
         let _ = generated::remove_file(&Path::new(BUILD_DIR).join(COMPILE_DB));
         if opts.cache
-            && let Some(previous) = crate::cache::read_json::<DatabaseStamp>(&stamp)
+            && let Some(previous) = generated::read_cache::<DatabaseStamp>(&stamp)
             && previous.current(key, &project.root)
         {
             return Ok(None);

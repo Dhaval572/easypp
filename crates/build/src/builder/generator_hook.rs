@@ -204,7 +204,7 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
         .ok_or_else(|| format!("{SCRIPT} needs Python 3 on PATH"))?;
     let cache = root.join(opts.dir()).join("generator-plan-v1.json");
     if opts.cache
-        && let Some(cached) = crate::cache::read_json::<CachedPlan<GeneratorPlan>>(&cache)
+        && let Some(cached) = generated::read_cache::<CachedPlan<GeneratorPlan>>(&cache)
         && cached
             .plan
             .plan_inputs
@@ -257,10 +257,13 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
                 .then(|| plan_fingerprint(root, &python, &plan.plan_inputs, Some(started)))
                 .flatten()
                 .and_then(|fingerprint| {
-                    serde_json::to_string(&CachedPlan {
-                        fingerprint,
-                        plan: &plan,
-                    })
+                    generated::encode_cache(
+                        &cache,
+                        &CachedPlan {
+                            fingerprint,
+                            plan: &plan,
+                        },
+                    )
                     .ok()
                 });
             (plan.jobs, plan.plan_inputs, stored)

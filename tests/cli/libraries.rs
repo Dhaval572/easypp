@@ -619,6 +619,15 @@ fn caches_macro_probes_and_invalidates_changed_inputs() {
     assert_eq!(run("42", "-DOPTION=1", &[]), 7);
     assert_eq!(run("42", "-DOPTION=2", &[]), 9);
     assert_eq!(run("42", "-DOPTION=2", &[]), 9);
+
+    // Drop a dependency from an otherwise parseable probe record.
+    let path = p.dir.join("build/release/macro-includes.json");
+    let before = fs::read_to_string(&path).unwrap();
+    let damaged = before.replace("new/driver.h", "old/driver.h");
+    assert_ne!(damaged, before);
+    fs::write(path, damaged).unwrap();
+    assert_eq!(run("42", "-DOPTION=2", &[]), 11);
+    assert_eq!(run("42", "-DOPTION=2", &[]), 11);
 }
 
 #[test]
