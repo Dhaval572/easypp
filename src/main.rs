@@ -196,8 +196,8 @@ fn run_action(
         let destination = install::Destination::resolve(prefix.as_deref())?;
         let current = std::env::current_dir().map_err(|e| e.to_string())?;
         let root = layout::find_root(&current).unwrap_or(current);
-        let _lock = layout::lock(&root)?;
-        install::uninstall(&root, &destination)?;
+        let lock = layout::lock(&root)?;
+        install::uninstall(&root, &destination, &lock)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Actions::Test(args) = &action
@@ -499,7 +499,7 @@ fn run_action(
     }
     #[cfg(target_os = "linux")]
     if let Some(destination) = &destination {
-        destination.recover_pending()?;
+        destination.recover_pending(opts.project_lock())?;
     }
     if prepare_host && selection.userspace.is_some() {
         dependency::ensure_installed(&root, &opts)?;

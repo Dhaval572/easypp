@@ -31,8 +31,16 @@ fn collisions_require_ownership_and_override_for_every_artifact() {
             (Path::new(installed), Payload::File(&source)),
         ];
 
-        let protected =
-            install_into(prefix, Managed(prefix), files, owner ^ 1, true, &|| false).unwrap_err();
+        let protected = install_into(
+            None,
+            prefix,
+            Managed(prefix),
+            files,
+            owner ^ 1,
+            true,
+            &|| false,
+        )
+        .unwrap_err();
         assert_eq!(protected.kind(), io::ErrorKind::AlreadyExists);
         assert!(
             protected
@@ -41,14 +49,16 @@ fn collisions_require_ownership_and_override_for_every_artifact() {
         );
         assert!(!prefix.join("bin/another").exists());
 
-        let existing =
-            install_into(prefix, Managed(prefix), files, owner, false, &|| false).unwrap_err();
+        let existing = install_into(None, prefix, Managed(prefix), files, owner, false, &|| {
+            false
+        })
+        .unwrap_err();
         assert_eq!(existing.kind(), io::ErrorKind::AlreadyExists);
         assert!(existing.to_string().contains("pass --override"));
         assert!(!prefix.join("bin/another").exists());
         assert_eq!(fs::read_to_string(&path).unwrap(), "previous build");
 
-        install_into(prefix, Managed(prefix), files, owner, true, &|| false).unwrap();
+        install_into(None, prefix, Managed(prefix), files, owner, true, &|| false).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "updated build");
         assert_eq!(
             fs::read_to_string(prefix.join("bin/another")).unwrap(),
@@ -73,7 +83,15 @@ fn upgrade(prefix: &Path, owner: u32, interrupt: impl Fn() -> bool) -> io::Resul
         (Path::new("lib/libapp.so"), Payload::File(&source)),
         (Path::new("bin/added"), Payload::File(&source)),
     ];
-    install_into(prefix, Managed(prefix), files, owner, true, &interrupt)
+    install_into(
+        None,
+        prefix,
+        Managed(prefix),
+        files,
+        owner,
+        true,
+        &interrupt,
+    )
 }
 
 fn assert_rolled_back(prefix: &Path) {
@@ -149,7 +167,7 @@ fn interrupted_upgrade_keeps_both_a_post_publication_edit_and_the_backup() {
     assert!(!prefix.join("bin/added").exists());
     // Resolve the conflict and retry the interrupted cleanup.
     fs::rename(backup, library).unwrap();
-    recover_pending(prefix).unwrap();
+    recover_pending(None, prefix).unwrap();
     assert_rolled_back(prefix);
 }
 
@@ -182,7 +200,7 @@ fn next_install_recovers_a_partially_published_transaction() {
         entry.as_object_mut().unwrap().remove("version");
     }
     fs::write(ready, serde_json::to_vec(&entries).unwrap()).unwrap();
-    recover_pending(prefix).unwrap();
+    recover_pending(None, prefix).unwrap();
     assert_rolled_back(prefix);
 }
 
@@ -198,15 +216,23 @@ fn overriding_a_library_symlink_keeps_its_target_intact() {
     let source = prefix.join("new");
     let files = [(path, Payload::File(&source))];
     let interrupted = || fs::symlink_metadata(prefix.join(path)).unwrap().is_file();
-    let error =
-        install_into(prefix, Managed(prefix), files, owner, true, &interrupted).unwrap_err();
+    let error = install_into(
+        None,
+        prefix,
+        Managed(prefix),
+        files,
+        owner,
+        true,
+        &interrupted,
+    )
+    .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     assert_eq!(
         fs::read_link(prefix.join(path)).unwrap(),
         Path::new("../old")
     );
 
-    install_into(prefix, Managed(prefix), files, owner, true, &|| false).unwrap();
+    install_into(None, prefix, Managed(prefix), files, owner, true, &|| false).unwrap();
     assert_eq!(
         fs::read_to_string(prefix.join(path)).unwrap(),
         "updated build"
@@ -239,6 +265,7 @@ fn upgrade_removes_only_obsolete_unmodified_files_from_the_same_checkout() {
         (&other, &["bin/other"][..]),
     ] {
         install_into(
+            None,
             prefix,
             Managed(checkout),
             files(paths),
@@ -252,6 +279,7 @@ fn upgrade_removes_only_obsolete_unmodified_files_from_the_same_checkout() {
     fs::write(prefix.join("share/edited"), "local changes").unwrap();
 
     install_into(
+        None,
         prefix,
         Managed(&project),
         files(&["bin/new-name"]),
@@ -288,8 +316,26 @@ fn uninstall_keeps_modified_transferred_and_untracked_files() {
         (Path::new("share/sub/data"), Payload::File(&source)),
         (Path::new("launch.sh"), Payload::Launcher),
     ];
-    install_into(prefix, Managed(&checkout), files, owner, false, &|| false).unwrap();
-    install_into(prefix, Managed(&other), [transfer], owner, true, &|| false).unwrap();
+    install_into(
+        None,
+        prefix,
+        Managed(&checkout),
+        files,
+        owner,
+        false,
+        &|| false,
+    )
+    .unwrap();
+    install_into(
+        None,
+        prefix,
+        Managed(&other),
+        [transfer],
+        owner,
+        true,
+        &|| false,
+    )
+    .unwrap();
     fs::write(prefix.join("bin/manual"), "manual install").unwrap();
     fs::set_permissions(
         prefix.join("lib/libmodified.a"),
@@ -299,7 +345,7 @@ fn uninstall_keeps_modified_transferred_and_untracked_files() {
     fs::rename(prefix.join("share/sub"), prefix.join("moved")).unwrap();
     symlink(prefix.join("moved"), prefix.join("share/sub")).unwrap();
 
-    let result = uninstall_from(prefix, &checkout, owner, &|| false)
+    let result = uninstall_from(None, prefix, &checkout, owner, &|| false)
         .unwrap()
         .unwrap();
     assert_eq!((result.removed, result.preserved), (1, 2));
@@ -314,11 +360,11 @@ fn uninstall_keeps_modified_transferred_and_untracked_files() {
         assert!(prefix.join(path).exists(), "{path}");
     }
     assert!(
-        uninstall_from(prefix, &checkout, owner, &|| false)
+        uninstall_from(None, prefix, &checkout, owner, &|| false)
             .unwrap()
             .is_none()
     );
-    let result = uninstall_from(prefix, &other, owner, &|| false)
+    let result = uninstall_from(None, prefix, &other, owner, &|| false)
         .unwrap()
         .unwrap();
     assert_eq!(result.removed, 1);
@@ -333,6 +379,7 @@ fn crash_before_uninstall_commit_restores_files_and_the_manifest() {
     let source = prefix.join("new");
     let path = Path::new("bin/app");
     install_into(
+        None,
         prefix,
         Managed(prefix),
         [(path, Payload::File(&source))],
@@ -344,7 +391,7 @@ fn crash_before_uninstall_commit_restores_files_and_the_manifest() {
     let manifest = prefix.join(manifest::NAME);
     let original = fs::read(&manifest).unwrap();
     let crashed = std::panic::catch_unwind(|| {
-        uninstall_from(prefix, prefix, owner, &|| {
+        uninstall_from(None, prefix, prefix, owner, &|| {
             assert_eq!(
                 fs::read(&manifest).unwrap(),
                 original,
@@ -358,14 +405,14 @@ fn crash_before_uninstall_commit_restores_files_and_the_manifest() {
     assert!(!prefix.join(path).exists());
     assert_ne!(fs::read(&manifest).unwrap(), original);
 
-    recover_pending(prefix).unwrap();
+    recover_pending(None, prefix).unwrap();
     assert_eq!(fs::read(&manifest).unwrap(), original);
     assert_eq!(
         fs::read(prefix.join(path)).unwrap(),
         fs::read(source).unwrap()
     );
     assert!(!prefix.join(JOURNAL).exists());
-    let result = uninstall_from(prefix, prefix, owner, &|| false)
+    let result = uninstall_from(None, prefix, prefix, owner, &|| false)
         .unwrap()
         .unwrap();
     assert_eq!(result.removed, 1);

@@ -62,6 +62,10 @@ impl Options {
         Ok(())
     }
 
+    pub fn project_lock(&self) -> Option<&File> {
+        self.project_lock.as_deref()
+    }
+
     pub fn release_project(&mut self) {
         self.project_lock = None;
     }

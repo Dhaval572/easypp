@@ -39,41 +39,60 @@ pub(super) enum Payload<'a> {
     Remove(Signature),
 }
 
-pub(super) fn recover_pending(prefix: &Path) -> io::Result<()> {
+pub(super) fn recover_pending(project_lock: Option<&File>, prefix: &Path) -> io::Result<()> {
     match fs::symlink_metadata(prefix.join(JOURNAL)) {
-        Ok(_) => recover(&lock_prefix(prefix)?),
+        Ok(_) => recover(&lock_prefix(project_lock, prefix)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound || permission_blocked(&e) => Ok(()),
         Err(e) => Err(e),
     }
 }
 
-fn lock_prefix(prefix: &Path) -> io::Result<File> {
-    lock_directory(open(prefix, DIR | OFlags::RDONLY, Mode::empty())?)
+fn lock_prefix(project_lock: Option<&File>, prefix: &Path) -> io::Result<File> {
+    lock_directory(
+        project_lock,
+        open(prefix, DIR | OFlags::RDONLY, Mode::empty())?,
+    )
 }
 
-fn lock_directory(fd: OwnedFd) -> io::Result<File> {
-    // Lock the prefix inode so another project cannot recover a live transaction.
+fn lock_directory(project_lock: Option<&File>, fd: OwnedFd) -> io::Result<File> {
+    // A second flock on the same inode through a different open file
+    // description would wait forever for our own project lock.
+    if let Some(project) = project_lock {
+        let held = fstat(project)?;
+        let prefix = fstat(&fd)?;
+        if (held.st_dev, held.st_ino) == (prefix.st_dev, prefix.st_ino) {
+            return project.try_clone();
+        }
+    }
+    // Serialize transactions from different projects sharing one prefix.
     let root = File::from(fd);
     root.lock()?;
     Ok(root)
 }
 
-fn lock_staged(root: &Path, prefix: &Path, create: bool) -> io::Result<File> {
+fn lock_staged(
+    project_lock: Option<&File>,
+    root: &Path,
+    prefix: &Path,
+    create: bool,
+) -> io::Result<File> {
     if create {
         fs::create_dir_all(root)?;
     }
     let staging = open(root, DIR | OFlags::PATH, Mode::empty())?;
     let directory = open_subdirectory(&staging, prefix, create)?;
-    lock_directory(openat(
-        &directory,
-        ".",
-        DIR | OFlags::RDONLY,
-        Mode::empty(),
-    )?)
+    lock_directory(
+        project_lock,
+        openat(&directory, ".", DIR | OFlags::RDONLY, Mode::empty())?,
+    )
 }
 
-pub(super) fn recover_staged(root: &Path, prefix: &Path) -> io::Result<()> {
-    match lock_staged(root, prefix, false) {
+pub(super) fn recover_staged(
+    project_lock: Option<&File>,
+    root: &Path,
+    prefix: &Path,
+) -> io::Result<()> {
+    match lock_staged(project_lock, root, prefix, false) {
         Ok(root) => recover(&root),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -86,6 +105,7 @@ pub(super) enum Installation<'a> {
 }
 
 pub(super) fn install_into<'a>(
+    project_lock: Option<&File>,
     prefix: &Path,
     installation: Installation<'_>,
     files: impl IntoIterator<Item = (&'a Path, Payload<'a>)>,
@@ -95,10 +115,14 @@ pub(super) fn install_into<'a>(
 ) -> io::Result<PathBuf> {
     let (path, project, lock) = match installation {
         Installation::Managed(project) => {
-            let lock = fs::create_dir_all(prefix).and_then(|_| lock_prefix(prefix));
+            let lock = fs::create_dir_all(prefix).and_then(|_| lock_prefix(project_lock, prefix));
             (prefix.to_owned(), Some(project), lock)
         }
-        Installation::Staged(root) => (root.join(prefix), None, lock_staged(root, prefix, true)),
+        Installation::Staged(root) => (
+            root.join(prefix),
+            None,
+            lock_staged(project_lock, root, prefix, true),
+        ),
     };
     lock.and_then(|root| {
         recover(&root)
@@ -164,12 +188,13 @@ pub(super) struct RemovalCount {
 }
 
 pub(super) fn uninstall_from(
+    project_lock: Option<&File>,
     prefix: &Path,
     project: &Path,
     owner: u32,
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<Option<RemovalCount>> {
-    let root = match lock_prefix(prefix) {
+    let root = match lock_prefix(project_lock, prefix) {
         Ok(root) => root,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
