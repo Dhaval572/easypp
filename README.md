@@ -37,14 +37,21 @@ projects, it also runs the code generators those projects need.
 See the [Conan example](https://github.com/tcanabrava/easypp-examples/tree/main/default/conan/conan-json/) for a small project using zlib,
 nlohmann/json, and GoogleTest together.
 
+## Batch experiments on Linux
+
+Run `easypp submit --release` for a background job or add `--array 0-9%2`
+for ten runs with up to two active at once. Each task builds a verified
+copy of the submitted project. Use [`easypp status ID --json`](docs/experiments.md)
+to inspect the inputs, toolchain, results and resource usage.
+
 ## On a cluster
 
 Easypp can find and load missing libraries through Lmod and, when there is a
 unique compatible recipe, provision a missing package through EasyBuild.
 Inside a Slurm allocation, `easypp run` builds once on a compute task and
 launches MPI programs across the allocated ranks. From a Linux login node,
-`easypp submit --release` queues the same build and run. Use
-[`easypp status` and `easypp logs`](docs/hpc.md#slurm-batch-jobs) to check progress.
+[`easypp submit --backend slurm`](docs/hpc.md#slurm-batch-jobs) queues
+the same build and run.
 
 The [spectral heat diffusion example](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/mpi/hpc-spectral/) uses MPI, FFTW,
 HDF5, and xxHash. The [distributed Mandelbrot example](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/hpc-fractal/)

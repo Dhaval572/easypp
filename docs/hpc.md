@@ -166,9 +166,10 @@ On Linux, use `easypp submit` on a login node to queue a native executable
 from `src/bin`. For a project with one executable, try
 
 ```sh
-job=$(easypp submit --release --no-provision)
+job=$(easypp submit --backend slurm --release --no-provision)
 easypp status "$job"
 easypp logs "$job"
+easypp status "$job" --json
 ```
 
 Submission prints the job ID as soon as `sbatch` accepts the request.
@@ -180,17 +181,18 @@ The request uses the same `[slurm]` resources as `easypp run`. Without that
 section it requests one node, one task and one CPU. Choose a partition,
 account and time limit in `hpc.conf` if your site requires them.
 
-The batch shell runs `easypp run` from the directory where you submitted.
-Keep the easypp binary and project available at the same paths on compute
-nodes. The job reads the source, module configuration, `.env`, any `--env`
-file and the launch script at execution time. For reproducible experiments,
-keep a dedicated checkout unchanged until all tasks finish.
+Before calling `sbatch`, easypp freezes a copy of the project, including
+`.env`, the selected `--env` file, `hpc.conf` and any existing `run.slurm`.
+Every task verifies and builds its own copy. Keep the project directory
+and easypp executable accessible at the same paths on compute nodes.
+See [batch experiments](experiments.md) for backend selection, storage
+requirements and the limits of reproducibility.
 
-- `easypp status` lists your active jobs named `easypp` on the cluster.
-  With an ID, it checks `squeue` and then `sacct` if the job has left the
-  queue. Completed jobs require accounting records on that cluster.
-- `easypp logs` prints the most recently modified Slurm log in the project
-  root. `easypp logs 123` reads `slurm-123.out` once the job starts.
+- `easypp status` shows project history. With a numeric ID it queries
+  `squeue` and falls back to `sacct` after the job leaves the queue.
+  Use `--json` to see build provenance and available per-step accounting.
+- `easypp logs 123` reads `slurm-123.out` in the project root once the
+  job starts. Without an ID, easypp shows the most recently modified log.
 - `easypp cancel 123` asks Slurm to cancel job 123 if it is named `easypp`.
   Check the ID first. The name is shared across projects.
 

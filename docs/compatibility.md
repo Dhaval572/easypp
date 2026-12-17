@@ -76,6 +76,24 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Frozen experiments on December 17, 2026
+
+The static Linux binary from `a80f4a4` had SHA-256
+`f6f54f86bc7c0fafb99bc023ac26a2189b34273b1c1906a707b772ce590d3dd1`.
+Using the resource settings below, we added a C preprocessor error to
+each disposable checkout immediately after submission. The saved source
+trees excluded the edit. All three tasks ran successfully.
+
+| Cluster | Job | Source SHA-256 prefix | Result |
+| --- | --- | --- | --- |
+| Iris | `6547166` | `20fac38a3615` | Two MPI ranks and four OpenMP threads |
+| Aion | `16856514` | `aff2d8acbf13` | Two separate builds with matching executable hashes and correct task indices |
+
+`easypp status --json` recorded GCC 13.2.0, loaded modules and separate
+Slurm accounting entries for the build and execution steps. The frozen
+workflow uses one working directory per task, so the build reuse observed
+in the earlier test below applies only to the earlier implementation.
+
 #### Slurm batch jobs on December 17, 2026
 
 The static Linux binary from `8b82dfb` had SHA-256
