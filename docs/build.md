@@ -202,7 +202,9 @@ The script runs from the project root. On `generate`, it writes the job's
 declared files to the absolute `OUTPUT_DIR` under the current build profile.
 The `EASYPP` argument is the absolute path to the running Easypp executable.
 A hook can use it to build a host tool in a separate Easypp project and then
-use that tool during generation.
+use that tool during generation. The parent build holds the project lock
+while the hook runs. Easypp reports a recursive command if a hook tries to
+build or clean that same project.
 
 Easypp orders the jobs, runs independent jobs in parallel, and reruns jobs
 when their declarations, scripts, or inputs change or an output is missing.
@@ -478,7 +480,9 @@ To select the settings from a separate file for one build, run
   Easypp refreshes discovery when the toolchain, its search paths, or
   pkg-config files change, including edits made in place.
   Named modules also cache Clang's dependency scan and track its source and
-  header inputs. `--no-cache` bypasses discovery caches.
+  header inputs. Easypp checksums discovery records and generator plans.
+  A checksum mismatch triggers fresh discovery or planning.
+  `--no-cache` bypasses discovery caches.
 
 ## Comparing build environments
 
@@ -599,6 +603,8 @@ Build both ways to produce both variants. The flag also works with
 `--release`, Linux cross targets, and `export-cmake`. Use
 `easypp clean --linkage shared` to remove just the shared build for the
 selected target. Plain `easypp clean` removes the entire `build/` tree.
+Keep `build/` and the directories leading to the selected target as real
+directories. Cleanup refuses to follow symbolic links along that path.
 CUDA projects currently use static linkage.
 
 With static linkage, `run`, `debug`, and `test` compile the libraries required
@@ -751,6 +757,11 @@ the backups. If an existing file is a symbolic link, only the link is
 replaced. A successful install removes its backups. If the installer is
 forcibly killed, the next install or uninstall in that prefix recovers the
 interrupted transaction before proceeding.
+
+Install and uninstall commands that share a prefix take turns. You can
+press Ctrl+C while waiting without interrupting the current installer.
+If you use `--prefix "$PWD"` at the project root, Easypp reuses the project
+lock for the installation.
 
 If a destination changes while Easypp stages an upgrade, the install stops.
 If rollback detects an edit to a file Easypp just replaced, it preserves the

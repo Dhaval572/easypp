@@ -10,7 +10,7 @@ use rustix::process::{Gid, Uid, geteuid};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, FileTimes};
+use std::fs::{self, File, FileTimes, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -41,20 +41,29 @@ pub(super) enum Payload<'a> {
 
 pub(super) fn recover_pending(project_lock: Option<&File>, prefix: &Path) -> io::Result<()> {
     match fs::symlink_metadata(prefix.join(JOURNAL)) {
-        Ok(_) => recover(&lock_prefix(project_lock, prefix)?),
+        Ok(_) => recover(&lock_prefix(project_lock, prefix, &|| false)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound || permission_blocked(&e) => Ok(()),
         Err(e) => Err(e),
     }
 }
 
-fn lock_prefix(project_lock: Option<&File>, prefix: &Path) -> io::Result<File> {
+fn lock_prefix(
+    project_lock: Option<&File>,
+    prefix: &Path,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<File> {
     lock_directory(
         project_lock,
         open(prefix, DIR | OFlags::RDONLY, Mode::empty())?,
+        cancelled,
     )
 }
 
-fn lock_directory(project_lock: Option<&File>, fd: OwnedFd) -> io::Result<File> {
+fn lock_directory(
+    project_lock: Option<&File>,
+    fd: OwnedFd,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<File> {
     // A second flock on the same inode through a different open file
     // description would wait forever for our own project lock.
     if let Some(project) = project_lock {
@@ -64,10 +73,26 @@ fn lock_directory(project_lock: Option<&File>, fd: OwnedFd) -> io::Result<File> 
             return project.try_clone();
         }
     }
-    // Serialize transactions from different projects sharing one prefix.
+    // The signal handler sets a flag. A blocking lock could outlive cancellation.
     let root = File::from(fd);
-    root.lock()?;
-    Ok(root)
+    let mut waiting = false;
+    loop {
+        match root.try_lock() {
+            Ok(()) => return Ok(root),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) => {
+                check_cancelled(cancelled)?;
+                if !waiting {
+                    easypp_core::ui::status(
+                        "Waiting",
+                        "for another operation in this installation prefix",
+                    );
+                    waiting = true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
 }
 
 fn lock_staged(
@@ -75,6 +100,7 @@ fn lock_staged(
     root: &Path,
     prefix: &Path,
     create: bool,
+    cancelled: &impl Fn() -> bool,
 ) -> io::Result<File> {
     if create {
         fs::create_dir_all(root)?;
@@ -84,6 +110,7 @@ fn lock_staged(
     lock_directory(
         project_lock,
         openat(&directory, ".", DIR | OFlags::RDONLY, Mode::empty())?,
+        cancelled,
     )
 }
 
@@ -92,7 +119,7 @@ pub(super) fn recover_staged(
     root: &Path,
     prefix: &Path,
 ) -> io::Result<()> {
-    match lock_staged(project_lock, root, prefix, false) {
+    match lock_staged(project_lock, root, prefix, false, &|| false) {
         Ok(root) => recover(&root),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -115,13 +142,14 @@ pub(super) fn install_into<'a>(
 ) -> io::Result<PathBuf> {
     let (path, project, lock) = match installation {
         Installation::Managed(project) => {
-            let lock = fs::create_dir_all(prefix).and_then(|_| lock_prefix(project_lock, prefix));
+            let lock = fs::create_dir_all(prefix)
+                .and_then(|_| lock_prefix(project_lock, prefix, cancelled));
             (prefix.to_owned(), Some(project), lock)
         }
         Installation::Staged(root) => (
             root.join(prefix),
             None,
-            lock_staged(project_lock, root, prefix, true),
+            lock_staged(project_lock, root, prefix, true, cancelled),
         ),
     };
     lock.and_then(|root| {
@@ -194,7 +222,7 @@ pub(super) fn uninstall_from(
     owner: u32,
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<Option<RemovalCount>> {
-    let root = match lock_prefix(project_lock, prefix) {
+    let root = match lock_prefix(project_lock, prefix, cancelled) {
         Ok(root) => root,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),

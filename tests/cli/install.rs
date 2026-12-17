@@ -338,6 +338,28 @@ fn header_only_libraries_install_upgrade_and_uninstall() {
 }
 
 #[test]
+fn uninstall_can_be_interrupted_while_waiting_for_a_busy_prefix() {
+    let p = Project::temporary("busy-prefix");
+    p.write("src/bin/demo.c", "int main(void) { return 0; }\n");
+    let prefix = p.dir.join("prefix");
+    fs::create_dir(&prefix).unwrap();
+    let held = fs::File::open(&prefix).unwrap();
+    held.lock().unwrap();
+    // Send SIGTERM while we still hold the lock. Bound a stuck waiter with SIGKILL.
+    let output = Command::new("timeout")
+        .args(["--preserve-status", "-k", "2", "1"])
+        .arg(easypp())
+        .current_dir(&p.dir)
+        .env_remove("DESTDIR")
+        .args(["uninstall", "--prefix"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(text(&output).contains("installation interrupted"));
+}
+
+#[test]
 fn project_root_can_also_be_the_installation_prefix() {
     let p = Project::temporary("install-at-root");
     p.write("src/bin/demo.c", "int main(void) { return 0; }\n");
