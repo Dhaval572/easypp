@@ -3,7 +3,7 @@ use super::*;
 use easypp_hpc::objects::{self, Verified};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const ENV: &str = ".easypp-submit.env";
 type Manifest = BTreeMap<PathBuf, Option<(String, bool)>>;
@@ -134,13 +134,63 @@ fn build_key(job: &Job, files: &Manifest, base: &Path) -> String {
     format!("{:x}", sha.finalize())
 }
 
+// A cached directory can lose a hard link or gain a header without changing
+// the submission manifest. Compare identities without hashing datasets twice.
+fn check_workspace(root: &Path, source: &Path, files: &Manifest) -> io::Result<()> {
+    let changed = |path: &Path| {
+        io::Error::other(format!(
+            "cached experiment inputs changed at {}. Run easypp clean --unused when idle and resubmit",
+            path.display()
+        ))
+    };
+    let mut pending = vec![PathBuf::new()];
+    let mut seen = 0;
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(root.join(&dir))? {
+            let entry = entry?;
+            let path = dir.join(entry.file_name());
+            // Another worker may be publishing compile_commands.json.
+            if dir.as_os_str().is_empty()
+                && path.to_str().is_some_and(|s| {
+                    excluded(s)
+                        || (s.starts_with(".easypp-")
+                            && s.ends_with(".tmp")
+                            && !files.contains_key(&path))
+                })
+            {
+                continue;
+            }
+            match files.get(&path) {
+                Some(None) if entry.file_type()?.is_dir() => pending.push(path),
+                Some(Some(_)) => {
+                    let cached = entry.metadata()?;
+                    let frozen = source.join(&path).symlink_metadata()?;
+                    if !cached.is_file()
+                        || (cached.dev(), cached.ino()) != (frozen.dev(), frozen.ino())
+                    {
+                        return Err(changed(&entry.path()));
+                    }
+                }
+                _ => return Err(changed(&entry.path())),
+            }
+            seen += 1;
+        }
+    }
+    if seen != files.len() {
+        return Err(changed(root));
+    }
+    Ok(())
+}
+
 // All entries are on the same filesystem. Hard links keep a cached project's
 // inputs valid even after the original submission is archived.
 fn workspace(source: &Path, files: &Manifest, key: &str) -> io::Result<PathBuf> {
     let cache = source.parent().unwrap().parent().unwrap().join("builds");
     generated::ensure_directory(&cache)?;
     let root = cache.join(key);
-    if !generated::directory_exists(&root)? {
+    if generated::directory_exists(&root)? {
+        check_workspace(&root, source, files)?;
+    } else {
         let temp = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&cache)?;
@@ -152,10 +202,11 @@ fn workspace(source: &Path, files: &Manifest, key: &str) -> io::Result<PathBuf> 
             }
         }
         // Concurrent workers may have finished the identical tree first.
-        if let Err(e) = fs::rename(temp.path(), &root)
-            && !generated::directory_exists(&root)?
-        {
-            return Err(e);
+        if let Err(e) = fs::rename(temp.path(), &root) {
+            if !generated::directory_exists(&root)? {
+                return Err(e);
+            }
+            check_workspace(&root, source, files)?;
         }
     }
     storage::mark_build(&root, key)?;

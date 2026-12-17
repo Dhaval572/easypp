@@ -557,7 +557,7 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
 
     // Verify once for this launch before srun fans out across MPI ranks.
     plan.verify(staging)?;
-    let path = launcher(root)?;
+    let mut launch = launcher(root, bundle.is_some())?;
     let mode = if plan.mpi { "mpi" } else { "single" };
     ui::status("Launching", &format!("Slurm job {}", job.to_string_lossy()));
     let thread_limit = env::var("OMP_THREAD_LIMIT")
@@ -568,7 +568,6 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         .min(cpus);
     // Use srun's environment interface so existing and edited launchers
     // receive the same defaults and can override them with explicit flags.
-    let mut launch = Command::new("bash");
     if plan.mpi {
         launch.env("SLURM_MPI_TYPE", mpi_type?);
     }
@@ -591,13 +590,12 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         .env(PHASE, "launch")
         .env("SLURM_EXPORT_ENV", "ALL")
         .env("SRUN_EXPORT_ENV", "ALL")
-        .arg(&path)
         .arg(mode)
         .arg(program)
         .args(env::args_os().skip(1))
         .status()
         .map(Some)
-        .map_err(|e| format!("cannot run {}: {e}", path.display()))
+        .map_err(|e| format!("cannot run {LAUNCHER}: {e}"))
 }
 
 fn prepare_step(
@@ -651,11 +649,18 @@ fn current_program() -> Result<PathBuf, String> {
     env::current_exe().map_err(|e| format!("cannot locate easypp: {e}"))
 }
 
-fn launcher(root: &Path) -> Result<PathBuf, String> {
+fn launcher(root: &Path, batch: bool) -> Result<Command, String> {
     let path = root.join(LAUNCHER);
+    let mut bash = Command::new("bash");
     match fs::symlink_metadata(&path) {
         Ok(_) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // The default launcher is already frozen in the batch worker.
+            // Do not add a new input to a shared build workspace.
+            if batch {
+                bash.args(["-c", SCRIPT, LAUNCHER]);
+                return Ok(bash);
+            }
             match generated::publish(&path, SCRIPT, false) {
                 Ok(()) => ui::status("Wrote", LAUNCHER),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
@@ -664,5 +669,6 @@ fn launcher(root: &Path) -> Result<PathBuf, String> {
         }
         Err(e) => return Err(format!("cannot inspect {}: {e}", path.display())),
     }
-    Ok(path)
+    bash.arg(path);
+    Ok(bash)
 }

@@ -139,7 +139,11 @@ can run once for the whole array.
 
 The incremental build cache lives in `.easypp-experiments/builds/`.
 Its input files are hard links to the frozen files. Changing only program
-arguments allows reuse across submissions. The cache key includes the
+arguments allows reuse across submissions. Before reusing a workspace,
+easypp checks for added or missing inputs and verifies that the files still
+link to the frozen snapshot. If the check fails, wait for workers to finish,
+run `easypp clean --unused` and resubmit. Keep generated files under `build/`.
+The cache key includes the
 snapshot digest, backend, easypp version, build arguments, toolchain
 environment and CPU identity. CUDA builds also check the visible GPU
 and use separate workspaces when its identity is unavailable. The regular

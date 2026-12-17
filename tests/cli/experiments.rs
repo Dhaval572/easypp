@@ -906,7 +906,10 @@ else
     for i in 0 1 2; do
         if [[ $i == 2 ]]; then export SLURM_CLUSTER_NAME=two; fi
         log=${output//%A/102}
-        SLURM_JOB_ID=$((102+i)) SLURM_ARRAY_TASK_ID=$i bash "$@" >"${log//%a/$i}" 2>&1
+        SLURM_JOB_ID=$((102+i)) SLURM_ARRAY_TASK_ID=$i bash "$@" >"${log//%a/$i}" 2>&1 || {
+            cat "${log//%a/$i}" >&2
+            exit 1
+        }
     done
     echo 102
 fi
@@ -1170,6 +1173,35 @@ exec "$@"
             .unwrap()
             .contains("SHA-256 verification")
     );
+}
+
+#[test]
+fn cached_build_inputs_must_match_the_frozen_submission() {
+    let p = Project::temporary("batch-inputs");
+    p.write(
+        "src/bin/check.c",
+        "#if __has_include(\"extra.h\")\n#include \"extra.h\"\n#endif\nint main(void){return 0;}\n",
+    );
+    let run = |state| {
+        let id = submit(&p, &["--backend", "local", "--release"]);
+        wait(&p, &id, state);
+        wait_for_idle(&p);
+        p.ok(&["logs", &id])
+    };
+    run("COMPLETED");
+    let history = p.dir.join(".easypp-experiments");
+    let cache = cache_dirs(&history).pop().unwrap().join("src/bin");
+    let extra = cache.join("extra.h");
+    fs::write(&extra, "#error unexpected cached header").unwrap();
+    assert!(run("FAILED").contains("clean --unused"));
+    fs::remove_file(extra).unwrap();
+    let main = cache.join("check.c");
+    fs::remove_file(&main).unwrap();
+    assert!(run("FAILED").contains("clean --unused"));
+    fs::write(main, "#error stale cached source").unwrap();
+    assert!(run("FAILED").contains("clean --unused"));
+    p.ok(&["clean", "--unused"]);
+    run("COMPLETED");
 }
 
 #[test]
