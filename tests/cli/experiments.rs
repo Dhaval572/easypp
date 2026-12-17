@@ -286,10 +286,10 @@ fn slurm_provenance_keeps_scheduler_accounting_after_the_queue_disappears() {
     p.write(
         "tools/sacct",
         r#"#!/bin/sh
+case "$*" in *--jobs=321_0,320) ;; *) exit 4 ;; esac
 echo '320|COMPLETED|0:0|3|00:02.321||2|easypp|iris'
 echo '321_0|COMPLETED|0:0|10|00:09.034||4|easypp|iris'
 echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
-echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
 "#,
     );
     for tool in ["sbatch", "sacct"] {
@@ -309,7 +309,25 @@ echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
         assert!(result.status.success(), "{}", text(&result));
         String::from_utf8(result.stdout).unwrap()
     };
-    assert_eq!(run(&["submit", "--array", "0-1"]), "321\n");
+    assert_eq!(run(&["submit", "--array", "0-2,300"]), "321\n");
+    let first: serde_json::Value =
+        serde_json::from_str(&run(&["status", "321_0", "--json"])).unwrap();
+    let dir = Path::new(first[0]["directory"].as_str().unwrap());
+    assert!(!dir.join("0.slurm.json").exists());
+    // Older versions saved accounting in individual task files.
+    fs::write(
+        dir.join("2.slurm.json"),
+        r#"{"state":"TIMEOUT","elapsed_seconds":12}"#,
+    )
+    .unwrap();
+    // A later poll can see a different subset of the array.
+    p.write(
+        "tools/sacct",
+        r#"#!/bin/sh
+echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
+echo '321_300|COMPLETED|0:0|23|00:00:10||2|easypp|iris'
+"#,
+    );
     for _ in 0..2 {
         let data: serde_json::Value =
             serde_json::from_str(&run(&["status", "321", "--json"])).unwrap();
@@ -323,6 +341,9 @@ echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
             "92172K"
         );
         assert_eq!(tasks[1]["execution"]["state"], "CANCELLED");
+        assert_eq!(tasks[2]["execution"]["state"], "TIMEOUT");
+        assert_eq!(tasks[3]["elapsed_seconds"], 23);
+        assert!(!dir.join("1.slurm.json").exists());
         assert_eq!(data[0]["submission"]["target"], "check");
         if p.exists("tools/sacct") {
             p.remove("tools/sacct");

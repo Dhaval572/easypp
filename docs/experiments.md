@@ -164,6 +164,14 @@ Budget space for those files, manifests and directory entries as the number
 of jobs grows. Use `directory` and `tasks[].work` in the job's JSON record to
 locate results. Archive the whole submission with its links intact.
 
+After a local array finishes, its supervisor groups task records into files
+covering up to 256 indices each. A local array still needs room for individual
+state files while it runs. Slurm workers write independent state files because
+they can run on different nodes. Easypp groups their completed `sacct`
+records when you inspect the array. Logs and results stay separate per task.
+Use `easypp status ID_INDEX --json` to read an individual record, including
+one saved by a previous version.
+
 **Treat experiment files as private.** Copies of environment files, program
 arguments, logs and compiler flags can contain secrets. Review them before
 sharing a record or archiving a project.
@@ -175,9 +183,12 @@ sharing a record or archiving a project.
 `easypp logs` prints the most recently modified matching log in the project.
 The log may be unavailable until the task starts.
 
-`easypp status ID --json` returns a JSON array with one record per matching
-submission. Omit the ID to include project history. The first schema version
-provides these fields.
+`easypp status ID --json` streams a JSON array with one record per matching
+submission. Omit the ID to include project history. For a large array,
+specify a task such as `easypp status 321_7 --json` to request only that task
+and its preparation job from Slurm. For a full export, check the command's
+exit status before using the file, since a read error can interrupt the
+stream. The first schema version provides these fields.
 
 | Field | Contents |
 | --- | --- |

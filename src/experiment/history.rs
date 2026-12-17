@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 use std::io::Write;
 
 pub(super) fn records(
@@ -87,16 +88,68 @@ pub fn status(id: Option<&str>, json: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn apply_accounting(base: &Path, task: &mut Task, record: Option<&Value>) -> io::Result<()> {
+fn terminal(record: &Value) -> bool {
+    matches!(
+        record["state"].as_str(),
+        Some("COMPLETED" | "FAILED" | "CANCELLED" | "TIMEOUT" | "OUT_OF_MEMORY" | "NODE_FAIL")
+    )
+}
+
+fn task_id(job: &Job, index: Option<u32>) -> String {
+    index.map_or_else(|| job.id.clone(), |i| format!("{}_{i}", job.id))
+}
+
+// Only status writes accounting. Merge partial sacct responses under a short
+// lock so concurrent queries for different indices preserve each other.
+fn accounting_group(
+    dir: &Path,
+    job: &str,
+    group: u32,
+    indices: &[Option<u32>],
+    live: &BTreeMap<String, Value>,
+) -> io::Result<BTreeMap<String, Value>> {
+    let path = dir.join(format!("accounting-{group}.json"));
+    let updates = indices
+        .iter()
+        .flatten()
+        .take_while(|&&i| Array::group(i) == group)
+        .filter_map(|i| live.get_key_value(&format!("{job}_{i}")))
+        .filter(|(_, record)| terminal(record))
+        .collect::<Vec<_>>();
+    let lock = fs::File::from(generated::open_directory(dir, false)?);
+    let writable = !updates.is_empty() && lock.lock().is_ok();
+    let mut saved: BTreeMap<String, Value> = match read(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+        other => other?,
+    };
+    let mut changed = false;
+    for (id, value) in updates {
+        if saved.get(id) != Some(value) {
+            saved.insert(id.clone(), value.clone());
+            changed = true;
+        }
+    }
+    if changed
+        && (!writable
+            || generated::publish_bytes(&path, &serde_json::to_vec(&saved)?, true).is_err())
+    {
+        easypp_core::ui::warn(&format!(
+            "could not save Slurm accounting in {}",
+            path.display()
+        ));
+    }
+    Ok(saved)
+}
+
+fn apply_accounting(
+    base: &Path,
+    task: &mut Task,
+    record: Option<&Value>,
+    grouped: bool,
+) -> io::Result<()> {
     let path = base.with_extension("slurm.json");
     if let Some(record) = record {
-        if record["state"].as_str().is_some_and(|s| {
-            matches!(
-                s,
-                "COMPLETED" | "FAILED" | "CANCELLED" | "TIMEOUT" | "OUT_OF_MEMORY" | "NODE_FAIL"
-            )
-        }) && !path.exists()
-        {
+        if !grouped && terminal(record) && !path.exists() {
             let _ = write(&path, record);
         }
         task.usage = Some(record.clone());
@@ -138,11 +191,10 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
     let jobs = records(root, id)?;
     let ids = jobs
         .iter()
-        .filter(|(_, job, _)| job.backend == "slurm")
-        .flat_map(|(_, job, _)| {
-            std::iter::once(job.id.clone()).chain(job.build_job_id.map(|n| n.to_string()))
+        .filter(|(_, job, _)| job.backend == "slurm" && job.id.bytes().all(|c| c.is_ascii_digit()))
+        .flat_map(|(_, job, index)| {
+            std::iter::once(task_id(job, *index)).chain(job.build_job_id.map(|n| n.to_string()))
         })
-        .filter(|id| id.bytes().all(|c| c.is_ascii_digit()))
         .collect::<Vec<_>>();
     let accounting = slurm::accounting(&ids);
     let mut out = io::BufWriter::new(io::stdout());
@@ -155,7 +207,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
         if let Some(build) = job.build_job_id {
             let base = dir.join("prepare");
             let mut task = state(&base)?;
-            apply_accounting(&base, &mut task, accounting.get(&build.to_string()))?;
+            apply_accounting(&base, &mut task, accounting.get(&build.to_string()), false)?;
             if !json {
                 println!("{build} slurm build {} for {}", task.state, job.id);
             }
@@ -177,7 +229,9 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
             )?;
         }
         let mut local_records = local::Records::default();
-        for (row, i) in tasks(job, *index)?.into_iter().enumerate() {
+        let indices = tasks(job, *index)?;
+        let mut saved = BTreeMap::new();
+        for (row, &i) in indices.iter().enumerate() {
             let base = task_path(dir, i);
             let mut task = if job.backend == "local" {
                 local_records.state(dir, i)?
@@ -187,10 +241,15 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
             if stopped && task.finished.is_none() {
                 task.state = "INTERRUPTED".into();
             }
-            let suffix = i.map(|n| format!("_{n}")).unwrap_or_default();
-            let task_id = format!("{}{suffix}", job.id);
+            let task_id = task_id(job, i);
             if job.backend == "slurm" {
-                apply_accounting(&base, &mut task, accounting.get(&task_id))?;
+                if let Some(group) = i.map(Array::group)
+                    && (row == 0 || indices[row - 1].map(Array::group) != Some(group))
+                {
+                    saved = accounting_group(dir, &job.id, group, &indices[row..], &accounting)?;
+                }
+                let record = accounting.get(&task_id).or_else(|| saved.get(&task_id));
+                apply_accounting(&base, &mut task, record, i.is_some())?;
             }
             let elapsed = task
                 .started
