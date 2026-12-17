@@ -76,6 +76,62 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Repeated Slurm arrays and storage on December 17, 2026
+
+The static Linux binary from `2523238` had SHA-256
+`d3b16251499a15e334b1e1411585bb86df2a78ec1da71419ac3fac3eca94dd4f`.
+On each cluster we submitted the [array sum fixture](../tests/fixtures/array-sum)
+twice, changing only a runtime argument. All four preparation jobs and eight
+tasks completed with exit code zero. Every task summed the same 2 MiB input
+to `267386880` using two MPI ranks and four OpenMP threads in total.
+
+| Cluster | Preparation | Array | Observed build reuse |
+| --- | --- | --- | --- |
+| Iris | `6549323` | `6549324` | Prepared and ran on `iris-059` (Xeon E5-2680 v4). |
+| Iris | `6549326` | `6549327` | Prepared a separate build on `iris-139` (Xeon Gold 6132). Both tasks ran on `iris-059` and reused the first build without compiling. |
+| Aion | `16863798` | `16863799` | Prepared and ran on `aion-0130` (EPYC 7H12). |
+| Aion | `16863802` | `16863803` | Reused the first build on `aion-0130` without compiling. |
+
+Within each project, all four tasks shared one frozen input inode and one
+executable inode. The four results had distinct inodes. The Iris builds
+produced identical executable bytes despite their different build keys.
+After `easypp clean --unused` removed two Iris caches and one Aion cache,
+we verified the input and executable hashes, result contents and log paths.
+Offline status JSON, including step accounting, matched the live export
+byte for byte. Allocated block counts varied while the filesystem settled.
+
+We also tested the updated `status --json` reader from `a39bfd3` against
+these saved jobs. Its new `preparation.build` field matched each original
+build report, including the different CPU on Iris. All previous fields
+were unchanged.
+
+To repeat on either cluster, put the static binary on `PATH` and start
+from the repository root. The fixture uses the ULHPC interactive partition,
+debug QoS and `toolchain/gompi/2023b`.
+
+```sh
+project=$(mktemp -d "$HOME/easypp-array.XXXXXXXX")
+cp -R tests/fixtures/array-sum/. "$project/"
+cd "$project"
+printf 'CC=gcc\nCXX=g++\n' > .env
+mkdir data
+python3 -c 'from pathlib import Path; Path("data/input.bin").write_bytes(bytes(range(256))*8192)'
+first=$(easypp submit --backend slurm --array 0-1%1 --release --no-provision -- first)
+easypp status "$first"
+```
+
+Once both tasks complete, run the second submission in the same project.
+
+```sh
+repeat=$(easypp submit --backend slurm --array 0-1%1 --release --no-provision -- repeat)
+easypp status "$repeat"
+```
+
+After completion, use `easypp status --json` to compare the preparation
+and task builds, and read `result.txt` under each `tasks[].work` directory.
+The [experiment guide](experiments.md#measuring-and-reclaiming-space)
+describes the storage report and cleanup preview.
+
 #### Shared array builds on December 17, 2026
 
 The static Linux binary from `a2dc5f0` had SHA-256
