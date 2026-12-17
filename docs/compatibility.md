@@ -76,6 +76,39 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Offline Slurm history on December 17, 2026
+
+We tested the Linux release build from `c1f4dcb` on an Intel Core i7-1360P
+using local tmpfs. The [benchmark](../tests/benchmarks/slurm-history.py)
+replaces `sbatch` with a local script, then populates history with a shared
+build report, grouped accounting and four entries per task (state, log,
+work directory and result). It runs no compute jobs. Each submission
+time is a single sample with an empty store. Other times are medians
+of three JSON queries with output sent to `/dev/null`.
+
+| Tasks | Submit | Last task | Builds | Full history | Storage | History inodes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 56 ms | 3.0 ms | 3.0 ms | 16 ms | 12 ms | 4,020 |
+| 10,000 | 73 ms | 3.6 ms | 2.4 ms | 63 ms | 51 ms | 40,056 |
+| 100,000 | 72 ms | 12.6 ms | 2.4 ms | 557 ms | 513 ms | 400,407 |
+
+Separate `strace` runs counted 50 file-related system calls for a single
+task and 36 for `--builds` at each size. At 100,000 tasks, full history
+made 200,828 calls and `--storage` made 500,441. These are local system
+calls. Network filesystem request counts and latency remain unmeasured.
+The largest child peak RSS reported by `wait4` was 24.5 MiB, including
+memory inherited from the Python driver before exec.
+
+To repeat, use a temporary filesystem with room for at least 400,407
+inodes and about 1.3 GB of file data plus directory and filesystem
+overhead. Omit `--trace` to skip syscall counting.
+
+```sh
+cargo build --locked --release --bin easypp
+python3 tests/benchmarks/slurm-history.py target/release/easypp \
+  --directory /tmp --tasks 1000 10000 100000 --trace
+```
+
 #### Local replay of Slurm restarts on December 17, 2026
 
 The static Linux binary from `48a2b99` had SHA-256
