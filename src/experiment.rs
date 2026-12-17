@@ -3,6 +3,7 @@ mod array;
 mod history;
 mod local;
 mod snapshot;
+mod storage;
 
 pub use history::status;
 

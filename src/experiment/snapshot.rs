@@ -51,28 +51,14 @@ fn excluded(name: &str) -> bool {
         || (name.starts_with("slurm-") && name.ends_with(".out"))
 }
 
-fn copy_file(from: &Path, to: &Path) -> io::Result<(String, bool)> {
-    let mut file = generated::open_regular(from)?;
-    let executable = file.metadata()?.permissions().mode() & 0o111 != 0;
-    let mut output = fs::File::create_new(to)?;
-    io::copy(&mut file, &mut output)?;
-    let mode = 0o400;
-    output.set_permissions(fs::Permissions::from_mode(if executable {
-        mode | 0o100
-    } else {
-        mode
-    }))?;
-    Ok((crate::report::digest(to)?, executable))
-}
-
 fn copy_tree(
     from: &Path,
-    to: Option<&Path>,
+    to: Option<(&Path, &Path)>,
     relative: &Path,
     files: &mut Manifest,
     verified: &mut Verified,
 ) -> io::Result<()> {
-    if let Some(to) = to {
+    if let Some((to, _)) = to {
         fs::create_dir(to.join(relative))?;
     }
     for entry in fs::read_dir(from.join(relative))? {
@@ -95,8 +81,8 @@ fn copy_tree(
             copy_tree(from, to, &path, files, verified)?;
             None
         } else if kind.is_file() {
-            Some(if let Some(to) = to {
-                copy_file(&entry.path(), &to.join(&path))?
+            Some(if let Some((to, store)) = to {
+                storage::freeze_file(store, &entry.path(), &to.join(&path))?
             } else {
                 verified.digest(&entry, &path)?
             })
@@ -117,10 +103,11 @@ fn identity(files: &Manifest) -> io::Result<String> {
 
 pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<String> {
     let source = dir.join("source");
+    let store = storage::store(dir.parent().unwrap())?;
     let mut files = Manifest::new();
     copy_tree(
         root,
-        Some(&source),
+        Some((&source, &store)),
         Path::new(""),
         &mut files,
         &mut Verified::default(),
@@ -129,7 +116,10 @@ pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<
         let path = path
             .canonicalize()
             .map_err(|e| io::Error::other(format!("cannot snapshot {}: {e}", path.display())))?;
-        files.insert(ENV.into(), Some(copy_file(&path, &source.join(ENV))?));
+        files.insert(
+            ENV.into(),
+            Some(storage::freeze_file(&store, &path, &source.join(ENV))?),
+        );
     }
     write(&dir.join("files.json"), &files)?;
     identity(&files)

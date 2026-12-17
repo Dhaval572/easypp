@@ -522,3 +522,35 @@ exec "$@"
         "103"
     );
 }
+
+#[test]
+fn submissions_share_unchanged_files_without_linking_the_checkout() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let p = Project::temporary("batch-content");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("data/observations", "unchanged");
+    p.write("tool", "unchanged");
+    fs::set_permissions(p.dir.join("tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    let run = || {
+        let id = submit(&p, &["--backend", "local", "--release"]);
+        wait(&p, &id, "COMPLETED");
+        p.dir.join(".easypp-experiments").join(id).join("source")
+    };
+    let inode = |path: PathBuf| fs::metadata(path).unwrap().ino();
+    let first = run();
+    p.write("src/bin/check.c", "int main(void){return 0;} // update");
+    let second = run();
+    let data = "data/observations";
+    assert_eq!(inode(first.join(data)), inode(second.join(data)));
+    assert_ne!(inode(first.join(data)), inode(p.dir.join(data)));
+    assert_ne!(inode(first.join(data)), inode(first.join("tool")));
+    assert_eq!(inode(first.join("tool")), inode(second.join("tool")));
+    assert_ne!(
+        inode(first.join("src/bin/check.c")),
+        inode(second.join("src/bin/check.c"))
+    );
+    p.write(data, "changed");
+    let third = run();
+    assert_ne!(inode(first.join(data)), inode(third.join(data)));
+    assert_eq!(fs::read_to_string(first.join(data)).unwrap(), "unchanged");
+}
