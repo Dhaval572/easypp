@@ -1,6 +1,32 @@
 use super::support::*;
 
 #[test]
+fn clean_never_descends_through_a_linked_build_directory() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::new("clean-link");
+    let outside = tempfile::tempdir().unwrap();
+    let marker = outside.path().join("shared/keep");
+    fs::create_dir(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "keep").unwrap();
+    let build = p.dir.join("build");
+    symlink(outside.path(), &build).unwrap();
+    let clean = ["clean", "--linkage", "shared"];
+    let result = p.run(&clean);
+    assert!(marker.exists(), "clean followed the build link");
+    assert!(!result.status.success(), "{}", text(&result));
+    fs::remove_file(&build).unwrap();
+    p.ok(&clean);
+    p.write("build/shared/debug/obj/demo.o", "temporary")
+        .write("build/debug/keep", "other profile");
+    symlink(outside.path(), build.join("shared/link")).unwrap();
+    p.ok(&clean);
+    assert!(!p.exists("build/shared"));
+    assert!(p.exists("build/debug/keep"));
+    assert!(marker.exists());
+}
+
+#[test]
 fn clean_waits_for_the_project_writer_lock() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;

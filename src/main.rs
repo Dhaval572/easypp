@@ -480,12 +480,7 @@ fn run_action(
             return Ok(ExitCode::SUCCESS);
         }
         Actions::Clean { .. } => {
-            let build = opts.cache_dir();
-            if build.exists() {
-                std::fs::remove_dir_all(&build)
-                    .map_err(|e| format!("cannot remove {}: {e}", build.display()))?;
-            }
-            ui::status("Removed", &format!("{}/", build.display()));
+            builder::clean(&opts)?;
             return Ok(ExitCode::SUCCESS);
         }
         Actions::Fmt { check } => {

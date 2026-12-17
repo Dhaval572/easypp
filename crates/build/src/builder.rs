@@ -568,6 +568,37 @@ const PRUNE_DIR_FLAGS: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY
     .union(rustix::fs::OFlags::NOFOLLOW)
     .union(rustix::fs::OFlags::CLOEXEC);
 
+/// Keep the parent open throughout cleanup. Shared and cross builds can be
+/// several levels below the project root, and no component may be a link.
+#[cfg(unix)]
+fn remove_build_dir(path: &Path) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, Mode, openat, unlinkat};
+
+    let parent = generated::open_directory(path.parent().unwrap(), false)?;
+    let name = path.file_name().unwrap();
+    let dir = openat(&parent, name, PRUNE_DIR_FLAGS, Mode::empty())?;
+    prune_dir(&dir, path, &HashSet::new());
+    unlinkat(&parent, name, AtFlags::REMOVEDIR)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn remove_build_dir(path: &Path) -> std::io::Result<()> {
+    generated::check_directory(path, false)?;
+    fs::remove_dir_all(path)
+}
+
+pub fn clean(opts: &Options) -> Result<(), String> {
+    let build = opts.cache_dir();
+    if let Err(error) = remove_build_dir(&build)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("cannot remove {}: {error}", build.display()));
+    }
+    ui::status("Removed", &format!("{}/", build.display()));
+    Ok(())
+}
+
 #[cfg(unix)]
 fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
     generated::open_directory(dir, false).map_or(0, |fd| prune_dir(&fd, dir, expected))
