@@ -27,7 +27,7 @@ pub(super) fn query(jobs: &[(PathBuf, Job, Option<u32>)]) -> BTreeMap<String, Re
             continue;
         }
         if job.id.bytes().all(|c| c.is_ascii_digit()) {
-            request(history::task_id(job, *index), job.cluster.as_deref());
+            request(job.task_id(*index), job.cluster.as_deref());
         }
         if let Some(build) = job.build_job_id {
             request(build.to_string(), job.build_cluster.as_deref());

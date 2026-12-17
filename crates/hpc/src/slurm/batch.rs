@@ -17,16 +17,19 @@ shift 2
 # Older Slurm versions have no %r filename token. Keep the initial log
 # open in append mode and redirect the restarted worker before it starts.
 restart=${SLURM_RESTART_COUNT:-0}
+id=$SLURM_JOB_ID
+if [[ -n ${SLURM_ARRAY_JOB_ID:-} ]]; then
+    id=${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}
+fi
+[[ $id =~ ^[0-9]+(_[0-9]+)?$ ]] || exit 1
 if [[ $restart != 0 ]]; then
     [[ $restart =~ ^[1-9][0-9]*$ ]] || exit 1
-    id=$SLURM_JOB_ID
-    if [[ -n ${SLURM_ARRAY_JOB_ID:-} ]]; then
-        id=${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}
-    fi
-    [[ $id =~ ^[0-9]+(_[0-9]+)?$ ]] || exit 1
     set -C
     exec >"slurm-$id-r$restart.out" 2>&1
 fi
+# A successful exec replaces the shell without running its EXIT trap.
+# Record startup failures even when the worker itself cannot run.
+trap 'command -p mkdir -p -- "failed-starts/$id-r$restart"' EXIT
 # The digest travels with the spooled script. Run the same open file
 # we verified, even if the directory entry changes during the check.
 if [[ ! -f ./easypp || -L ./easypp ]]; then

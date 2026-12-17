@@ -114,7 +114,7 @@ impl Records {
         {
             return Ok(task);
         }
-        let task = history::state(&task_path(dir, index))?;
+        let task = Task::load(&task_path(dir, index))?;
         if let Some(i) = index
             && task.state == "PENDING"
         {

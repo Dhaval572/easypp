@@ -1029,6 +1029,16 @@ exec "$@"
     fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!restart(true, 2).status.success());
     assert!(!dir.join("hijacked").exists());
+    assert!(p.ok(&["logs", "102_1"]).contains("SHA-256 verification"));
+    let failed: serde_json::Value =
+        serde_json::from_slice(&p.run(&["status", "102_1", "--json"]).stdout).unwrap();
+    let failed = &failed[0]["tasks"][0]["execution"];
+    assert_eq!(failed["state"], "FAILED");
+    assert_eq!(failed["restart_count"], 2);
+    assert_eq!(
+        failed["previous_attempts"][1]["execution"]["state"],
+        "COMPLETED"
+    );
     assert!(
         fs::read_to_string(dir.join("slurm-102_1-r2.out"))
             .unwrap()

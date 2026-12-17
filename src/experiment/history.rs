@@ -59,16 +59,6 @@ pub(super) fn tasks(job: &Job, index: Option<u32>) -> io::Result<Vec<Option<u32>
     }
 }
 
-pub(super) fn state(base: &Path) -> io::Result<Task> {
-    match read(&base.with_extension("json")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Task {
-            state: "PENDING".into(),
-            ..Task::default()
-        }),
-        other => other,
-    }
-}
-
 // A numeric ID can name a different job on another scheduler, or be reused
 // on the same one. Include preparation jobs even if array submission failed.
 fn slurm_jobs(root: &Path, id: &str) -> io::Result<Vec<(PathBuf, Job, bool)>> {
@@ -107,7 +97,10 @@ pub(super) fn slurm_log(
             } else {
                 task_path(dir, id.split_once('_').and_then(|(_, n)| n.parse().ok()))
             };
-            let task = state(&base).map_err(|e| e.to_string())?;
+            let mut task = Task::load(&base).map_err(|e| e.to_string())?;
+            attempts::Failures::read(dir)
+                .map_err(|e| e.to_string())?
+                .apply(&base, id, &mut task);
             Ok(job.slurm_log(root, dir, id, &task))
         }
         _ => {
@@ -161,7 +154,7 @@ pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
         } else {
             task_path(&dir, index)
         };
-        expected = accounting::cluster_of(&state(&base)?).map(str::to_owned);
+        expected = accounting::cluster_of(&Task::load(&base)?).map(str::to_owned);
     }
     if let Some(expected) = expected {
         let current = slurm::cluster_name().ok_or_else(|| io::Error::other(format!(
@@ -197,10 +190,6 @@ pub fn status(id: Option<&str>, json: bool, builds: bool) -> Result<ExitCode, St
     }
     slurm::status(id)?;
     Ok(ExitCode::SUCCESS)
-}
-
-pub(super) fn task_id(job: &Job, index: Option<u32>) -> String {
-    index.map_or_else(|| job.id.clone(), |i| format!("{}_{i}", job.id))
 }
 
 fn cluster_label(cluster: Option<&str>) -> String {
@@ -258,7 +247,7 @@ fn task_state(
     if job.backend == "local" {
         packed.state(dir, index)
     } else {
-        state(&task_path(dir, index))
+        Task::load(&task_path(dir, index))
     }
 }
 
@@ -279,7 +268,7 @@ fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
             None
         };
         let prepared = if job.build_job_id.is_some() {
-            state(&dir.join("prepare"))?.build_key
+            Task::load(&dir.join("prepare"))?.build_key
         } else {
             None
         };
@@ -346,10 +335,16 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
     let mut build = BuildReport::default();
     for (n, (dir, job, index)) in jobs.iter().enumerate() {
         let mut accounting = Accounting::new(dir, &live);
+        let failures = if job.submission_logs {
+            attempts::Failures::read(dir)?
+        } else {
+            Default::default()
+        };
         let mut preparation = None;
         if let Some(id) = job.build_job_id {
             let base = dir.join("prepare");
-            let mut task = state(&base)?;
+            let mut task = Task::load(&base)?;
+            failures.apply(&base, &id.to_string(), &mut task);
             accounting.apply(
                 &base,
                 &mut task,
@@ -394,8 +389,9 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
             if stopped && task.finished.is_none() {
                 task.state = "INTERRUPTED".into();
             }
-            let task_id = task_id(job, i);
+            let task_id = job.task_id(i);
             if job.backend == "slurm" {
+                failures.apply(&base, &task_id, &mut task);
                 accounting.apply(&base, &mut task, &task_id, job.cluster.as_deref(), i)?;
             }
             let elapsed = task

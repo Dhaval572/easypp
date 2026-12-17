@@ -53,11 +53,15 @@ struct Job {
 }
 
 impl Job {
+    fn task_id(&self, index: Option<u32>) -> String {
+        index.map_or_else(|| self.id.clone(), |i| format!("{}_{i}", self.id))
+    }
+
     fn slurm_log(&self, root: &Path, dir: &Path, id: &str, task: &Task) -> PathBuf {
-        if self.submission_logs && task.restart_count > 0 {
-            return slurm::log_path(dir, &format!("{id}-r{}", task.restart_count));
+        if self.submission_logs {
+            return task.log(dir, id);
         }
-        slurm::log_path(if self.submission_logs { dir } else { root }, id)
+        slurm::log_path(root, id)
     }
 }
 
@@ -279,6 +283,16 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
 }
 
 impl Task {
+    fn load(base: &Path) -> io::Result<Self> {
+        match read(&base.with_extension("json")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Task {
+                state: "PENDING".into(),
+                ..Task::default()
+            }),
+            other => other,
+        }
+    }
+
     fn finish(&mut self, status: Option<&std::process::ExitStatus>) {
         self.finished = Some(now());
         self.exit = status.and_then(|s| s.code());
