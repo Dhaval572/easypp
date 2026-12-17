@@ -847,7 +847,9 @@ exec "$@"
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let result = Command::new(easypp())
+    let installed = p.dir.parent().unwrap().join("installed-easypp");
+    fs::copy(easypp(), &installed).unwrap();
+    let result = Command::new(&installed)
         .current_dir(&p.dir)
         .env("PATH", &path)
         .env_remove("SLURM_RESTART_COUNT")
@@ -923,8 +925,14 @@ exec "$@"
         data[0]["tasks"][1]["execution"]["allocation"]["SLURM_JOB_ID"],
         "103"
     );
-    // Replay the spooled scripts after the original sbatch has returned.
+    // Queued workers must survive replacement or removal of the installation.
+    fs::remove_file(installed).unwrap();
     let dir = Path::new(data[0]["directory"].as_str().unwrap());
+    let worker = dir.join("easypp");
+    assert_eq!(
+        data[0]["submission"]["easypp_sha256"],
+        easypp_core::generated::digest(&worker).unwrap()
+    );
     let restart = |array: bool, n: u32| {
         let mut cmd = Command::new("bash");
         cmd.current_dir(dir)
@@ -995,6 +1003,16 @@ exec "$@"
     assert_eq!(
         p.ok(&["logs", "102_1"]),
         fs::read_to_string(current["log"].as_str().unwrap()).unwrap()
+    );
+    fs::remove_file(&worker).unwrap();
+    fs::write(&worker, "#!/bin/sh\ntouch hijacked\n").unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!restart(true, 2).status.success());
+    assert!(!dir.join("hijacked").exists());
+    assert!(
+        fs::read_to_string(dir.join("slurm-102_1-r2.out"))
+            .unwrap()
+            .contains("SHA-256 verification")
     );
 }
 
@@ -1122,6 +1140,13 @@ fn submissions_share_unchanged_files_without_linking_the_checkout() {
     p.write("src/bin/check.c", "int main(void){return 0;} // update");
     let second = run();
     let data = "data/observations";
+    let worker = first.parent().unwrap().join("easypp");
+    assert_eq!(
+        inode(worker.clone()),
+        inode(second.parent().unwrap().join("easypp"))
+    );
+    assert!(worker.metadata().unwrap().permissions().readonly());
+    assert_ne!(inode(worker), inode(easypp().into()));
     assert_eq!(inode(first.join(data)), inode(second.join(data)));
     assert_ne!(inode(first.join(data)), inode(p.dir.join(data)));
     assert_ne!(inode(first.join(data)), inode(first.join("tool")));

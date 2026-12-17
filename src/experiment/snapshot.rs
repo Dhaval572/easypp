@@ -66,7 +66,7 @@ fn identity(files: &Manifest) -> io::Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(files)?)))
 }
 
-pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<String> {
+pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<(String, String)> {
     let source = dir.join("source");
     let store = objects::open(dir.parent().unwrap())?;
     let mut files = Manifest::new();
@@ -87,7 +87,9 @@ pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<
         );
     }
     write(&dir.join("files.json"), &files)?;
-    identity(&files)
+    // /proc/self/exe refers to this process even during an installation upgrade.
+    let (worker, _) = objects::freeze(&store, Path::new("/proc/self/exe"), &dir.join("easypp"))?;
+    Ok((identity(&files)?, worker))
 }
 
 // Ignore runtime arguments and job IDs. The regular incremental builder checks
@@ -99,6 +101,7 @@ fn build_key(job: &Job, files: &Manifest, base: &Path) -> String {
         &job.sha256,
         &job.backend,
         &job.easypp_version,
+        &job.easypp_sha256,
         &toolchain::cluster::cpu_directory(),
         toolchain::environment_identity(),
     ] {
@@ -199,7 +202,7 @@ pub(super) fn prepare(
     task.build_key = Some(key);
     write(&base.with_extension("json"), task)?;
     inputs(&source, &work, &job.cwd)?;
-    let mut cmd = std::process::Command::new(env::current_exe()?);
+    let mut cmd = std::process::Command::new("/proc/self/exe");
     cmd.current_dir(root.join(&job.cwd))
         .env("EASYPP_EXPERIMENT_ROOT", &work)
         .arg("run");

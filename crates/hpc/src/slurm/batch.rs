@@ -1,5 +1,5 @@
 //! Submit the normal Slurm run workflow from a login node.
-use super::{Config, current_program};
+use super::Config;
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
@@ -12,7 +12,8 @@ const SCRIPT: &str = r#"#!/bin/bash -l
 set -e
 : "${SLURM_JOB_ID:?missing Slurm job ID}"
 cd -- "$1"
-shift
+expected=$2
+shift 2
 # Older Slurm versions have no %r filename token. Keep the initial log
 # open in append mode and redirect the restarted worker before it starts.
 restart=${SLURM_RESTART_COUNT:-0}
@@ -26,7 +27,15 @@ if [[ $restart != 0 ]]; then
     set -C
     exec >"slurm-$id-r$restart.out" 2>&1
 fi
-exec "$@"
+# The digest travels with the spooled script. Run the same open file
+# we verified, even if the directory entry changes during the check.
+exec 9< ./easypp
+actual=$(command -p sha256sum <&9)
+if [[ ${actual%% *} != "$expected" ]]; then
+    echo "easypp: frozen worker failed SHA-256 verification" >&2
+    exit 1
+fi
+exec /proc/self/fd/9 "$@"
 "#;
 
 pub enum Submission<'a> {
@@ -78,6 +87,7 @@ fn controller_cluster() -> Option<String> {
 pub fn submit(
     root: &Path,
     cwd: &Path,
+    worker_sha256: &str,
     args: &[OsString],
     submission: Submission,
 ) -> Result<Option<Submitted>, String> {
@@ -120,7 +130,7 @@ pub fn submit(
         .arg(root)
         .arg(script.path())
         .arg(cwd)
-        .arg(current_program()?)
+        .arg(worker_sha256)
         .args(args)
         .stderr(std::process::Stdio::inherit())
         .output()

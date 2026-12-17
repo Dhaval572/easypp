@@ -90,6 +90,11 @@ change timestamp remain unchanged. Editing the original sources,
 changing `hpc.conf` or cleaning the checkout after submission leaves the
 queued inputs unchanged.
 
+- The submission also keeps a read-only copy of the running easypp
+  executable. Identical workers share storage within the project. Its
+  SHA-256 digest is recorded separately from the source digest and
+  contributes to the build cache key. Slurm checks the worker with
+  `sha256sum` before execution, including after a requeue.
 - The snapshot includes untracked and Git-ignored project files, data,
   generators, `.env`, an explicitly supplied `--env` file and any existing
   `run.slurm`. Avoid editing inputs while the initial copy is in progress.
@@ -97,8 +102,8 @@ queued inputs unchanged.
   history, `.easypp-slurm-*` staging paths, `.easypp.lock`,
   `compile_commands.json` and `slurm-*.out`. Project symlinks, special
   files and non-UTF-8 paths cause submission to fail.
-- Absolute paths supplied to the program, files outside the project,
-  the easypp executable, system software, network resources and the
+- Absolute paths supplied to the program, external libraries, system
+  software, network resources and the
   inherited shell environment can still change. Keep these available
   on the execution host. A snapshot alone cannot ensure identical results
   if these external inputs change.
@@ -261,6 +266,7 @@ stream. The first schema version provides these fields.
 | `submission` | Backend, job ID, target, array specification, relative working directory, run arguments, easypp version, Git HEAD when available, source digest and Unix submission time |
 | `submission.cluster`, `submission.build_cluster` | Slurm clusters for the job and its separate preparation job, when known |
 | `submission.submission_logs` | True for Slurm submissions that keep logs in the submission directory |
+| `submission.easypp_sha256` | Digest of the frozen easypp worker, absent on older submissions |
 | `preparation` | Slurm array build job ID, log path, execution state and available accounting |
 | `preparation.build` | Build report from the Slurm preparation job, when available |
 | `tasks[].execution` | State, Unix start and finish times, exit code, build key, execution allocation and available resource usage |

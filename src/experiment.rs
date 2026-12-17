@@ -43,6 +43,8 @@ struct Job {
     target: Option<String>,
     run_args: Vec<Value>,
     easypp_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    easypp_sha256: String,
     sha256: String,
     environment: bool,
     submitted: u64,
@@ -137,7 +139,7 @@ pub fn submit(
             .rand_bytes(12)
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&history)?;
-        let sha256 = snapshot::freeze(&root, dir.path(), env_file.as_deref())?;
+        let (sha256, easypp_sha256) = snapshot::freeze(&root, dir.path(), env_file.as_deref())?;
         let job = Job {
             id: dir
                 .path()
@@ -161,6 +163,7 @@ pub fn submit(
                 names.next().is_none().then_some(name)
             }),
             easypp_version: env!("CARGO_PKG_VERSION").into(),
+            easypp_sha256,
             run_args: args
                 .iter()
                 .map(|s| {
@@ -195,7 +198,7 @@ pub fn submit(
         if job.array.is_some() {
             args.insert(1, "--build-only".into());
         }
-        let first = slurm::submit(&root, dir.path(), &args, kind)?;
+        let first = slurm::submit(&root, dir.path(), &job.easypp_sha256, &args, kind)?;
         // Once the first request succeeds the scheduler owns a reference to
         // this snapshot, even if the second submission is rejected.
         let dir = dir.keep();
@@ -216,7 +219,14 @@ pub fn submit(
                 .map_err(|e| format!("build job {id} submitted but cannot record it: {e}"))?;
             args.remove(1);
             submitted = accepted(
-                slurm::submit(&root, &dir, &args, Submission::Array(indices, id)).map_err(|e| {
+                slurm::submit(
+                    &root,
+                    &dir,
+                    &job.easypp_sha256,
+                    &args,
+                    Submission::Array(indices, id),
+                )
+                .map_err(|e| {
                     format!("build job {id} was accepted, array submission failed: {e}")
                 })?,
             )?;

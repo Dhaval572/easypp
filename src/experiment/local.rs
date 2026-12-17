@@ -11,7 +11,7 @@ pub(super) fn submit(dir: &Path, args: Vec<OsString>) -> io::Result<()> {
     // The supervisor inherits this open file description through stdout/stderr.
     // The kernel releases its lock even when the supervisor is killed.
     log.lock()?;
-    Command::new(env::current_exe()?)
+    Command::new(dir.join("easypp"))
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())

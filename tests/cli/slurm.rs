@@ -336,12 +336,9 @@ while [[ $1 == --* ]]; do
     if [[ $1 == --chdir ]]; then shift; fi
     shift
 done
-script=$1
-shift
-# Use a stand-in for the compute-node easypp to inspect its exact arguments.
-work=$1
-shift 2
-SLURM_JOB_ID=123 /bin/bash "$script" "$work" /usr/bin/printf '%s\n' "$@" > arguments
+[[ -x $2/easypp && $3 =~ ^[0-9a-f]{64}$ ]]
+shift 3
+printf '%s\n' "$@" > arguments
 echo '123;test-cluster'
 "#,
     );

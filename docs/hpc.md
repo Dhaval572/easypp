@@ -187,7 +187,11 @@ Before calling `sbatch`, easypp freezes a copy of the project, including
 Submissions by the same user in the same project share identical frozen
 inputs, executables, project libraries and generated runtime data. Each
 submission keeps its own launch plans and results. Keep the project
-directory and easypp executable accessible at the same paths on compute nodes.
+directory accessible at the same path on compute nodes. The submission
+stores its own copy of easypp, so an upgrade can proceed while jobs are
+queued. Compute nodes need Linux procfs, Bash, `sha256sum` and permission
+to run executables from the project filesystem. Jobs queued by older
+versions still need the original easypp installation.
 See [batch experiments](experiments.md) for backend selection, storage
 requirements and the limits of reproducibility.
 
