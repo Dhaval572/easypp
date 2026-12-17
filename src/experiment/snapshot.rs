@@ -2,10 +2,46 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const ENV: &str = ".easypp-submit.env";
 type Manifest = BTreeMap<PathBuf, Option<(String, bool)>>;
+
+// Avoid rereading a multi-GB dataset on every array task. The first
+// verification hashes the bytes. A metadata change (including chmod,
+// replacement or restoring an old mtime) invalidates the remembered digest.
+#[derive(Default)]
+struct Verified {
+    large: BTreeMap<PathBuf, ([u64; 6], String)>,
+    changed: bool,
+}
+
+impl Verified {
+    fn digest(&mut self, entry: &fs::DirEntry, path: &Path) -> io::Result<(String, bool)> {
+        let meta = entry.metadata()?;
+        let executable = meta.mode() & 0o111 != 0;
+        if meta.size() < 1024 * 1024 {
+            return Ok((crate::report::digest(&entry.path())?, executable));
+        }
+        let stamp = [
+            meta.dev(),
+            meta.ino(),
+            meta.size(),
+            meta.ctime() as u64,
+            meta.ctime_nsec() as u64,
+            meta.mode() as u64,
+        ];
+        if let Some((saved, hash)) = self.large.get(path)
+            && saved == &stamp
+        {
+            return Ok((hash.clone(), executable));
+        }
+        let hash = crate::report::digest(&entry.path())?;
+        self.large.insert(path.to_owned(), (stamp, hash.clone()));
+        self.changed = true;
+        Ok((hash, executable))
+    }
+}
 
 fn excluded(name: &str) -> bool {
     matches!(
@@ -34,6 +70,7 @@ fn copy_tree(
     to: Option<&Path>,
     relative: &Path,
     files: &mut Manifest,
+    verified: &mut Verified,
 ) -> io::Result<()> {
     if let Some(to) = to {
         fs::create_dir(to.join(relative))?;
@@ -55,16 +92,13 @@ fn copy_tree(
             if to.is_none() && !entry.metadata()?.permissions().readonly() {
                 fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o500))?;
             }
-            copy_tree(from, to, &path, files)?;
+            copy_tree(from, to, &path, files, verified)?;
             None
         } else if kind.is_file() {
             Some(if let Some(to) = to {
                 copy_file(&entry.path(), &to.join(&path))?
             } else {
-                (
-                    crate::report::digest(&entry.path())?,
-                    entry.metadata()?.permissions().mode() & 0o111 != 0,
-                )
+                verified.digest(&entry, &path)?
             })
         } else {
             return Err(io::Error::other(format!(
@@ -84,7 +118,13 @@ fn identity(files: &Manifest) -> io::Result<String> {
 pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<String> {
     let source = dir.join("source");
     let mut files = Manifest::new();
-    copy_tree(root, Some(&source), Path::new(""), &mut files)?;
+    copy_tree(
+        root,
+        Some(&source),
+        Path::new(""),
+        &mut files,
+        &mut Verified::default(),
+    )?;
     if let Some(path) = env {
         let path = path
             .canonicalize()
@@ -189,11 +229,19 @@ pub(super) fn prepare(
     let source = dir.join("source");
     let work = base.with_extension("work");
     let mut files = Manifest::new();
-    copy_tree(&source, None, Path::new(""), &mut files)?;
+    let stamps = dir.join("verified.json");
+    let mut verified = Verified {
+        large: read(&stamps).unwrap_or_default(),
+        changed: false,
+    };
+    copy_tree(&source, None, Path::new(""), &mut files, &mut verified)?;
     if identity(&files)? != job.sha256 {
         return Err(io::Error::other(
             "experiment source snapshot failed SHA-256 verification",
         ));
+    }
+    if verified.changed {
+        write(&stamps, &verified.large)?;
     }
     let key = build_key(job, &files, base);
     let root = workspace(&source, &files, &key)?;
@@ -210,4 +258,23 @@ pub(super) fn prepare(
     }
     cmd.args(args);
     Ok(cmd)
+}
+
+#[test]
+fn unchanged_large_files_reuse_verified_hashes_and_replacements_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input");
+    let path = Path::new("input");
+    let entry = || fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap();
+    fs::write(&input, vec![0; 1024 * 1024]).unwrap();
+    let mut verified = Verified::default();
+    let first = verified.digest(&entry(), path).unwrap();
+    verified.changed = false;
+    assert_eq!(verified.digest(&entry(), path).unwrap(), first);
+    assert!(!verified.changed);
+    let replacement = dir.path().join("replacement");
+    fs::write(&replacement, vec![1; 1024 * 1024]).unwrap();
+    fs::rename(replacement, &input).unwrap();
+    assert_ne!(verified.digest(&entry(), path).unwrap(), first);
+    assert!(verified.changed);
 }
