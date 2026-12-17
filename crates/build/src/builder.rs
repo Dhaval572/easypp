@@ -1,7 +1,7 @@
 //! Compiling, archiving and linking, with incremental rebuilds.
 //!
 //! Every output (object, archive, executable) gets a stamp holding the
-//! exact command that produced it. An output is rebuilt when it is missing,
+//! command and output metadata. Rebuild when a product is missing or changed,
 //! when its command changed, or when any input is newer than it. For objects
 //! the inputs come from the depfile clang writes (`-MD`), so editing a
 //! header rebuilds everything that includes it.
@@ -388,7 +388,7 @@ fn link(
         cmd.extend(native_sanitizer_flags(project.cuda.is_some()).map(String::from));
     }
     cmd.extend(["-o".into(), path_str(output)]);
-    let needed = !up_to_date(opts, output, &cmd, &inputs);
+    let needed = !up_to_date(opts, output, &[], &cmd, &inputs);
     if needed {
         ui::status("Linking", &output.display().to_string());
         run_step(output, &[], &cmd, opts, Step::Link(Some((project, build))))?;
@@ -467,7 +467,7 @@ fn link_cuda_device_code(
     cmd.extend(inputs.iter().map(|path| path_str(path)));
     cmd.extend(["-o".into(), path_str(&output)]);
     inputs.push(runtime.to_path_buf());
-    let needed = !up_to_date(opts, &output, &cmd, &inputs);
+    let needed = !up_to_date(opts, &output, &[], &cmd, &inputs);
     if needed {
         ui::status("Device linking", &target.name);
         run_step(&output, &[], &cmd, opts, Step::Link(None))?;
@@ -697,7 +697,7 @@ pub fn run_step(
 /// Publish a byte-for-byte copy using the same output and stamp checks as other steps.
 pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), String> {
     let cmd = [OsStr::new("copy"), source.as_os_str()];
-    if jobs::outputs_up_to_date(opts, output, &[], &cmd, &[source.to_path_buf()]) {
+    if up_to_date(opts, output, &[], &cmd, &[source.to_path_buf()]) {
         return Ok(());
     }
     ui::status("Copying", &output.display().to_string());
@@ -869,20 +869,44 @@ fn record_outputs(
     additional_outputs: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
 ) -> Result<(), String> {
-    let tool = cmd[0].as_ref().to_string_lossy();
-    for path in std::iter::once(output).chain(additional_outputs.iter().map(PathBuf::as_path)) {
-        let info = fs::symlink_metadata(path)
-            .map_err(|e| format!("`{tool}` did not produce {}: {e}", path.display()))?;
-        if !info.is_file() {
-            return Err(format!(
-                "`{tool}` produced an irregular file at {}",
-                path.display()
-            ));
-        }
-    }
+    let (_, state) = output_state(output, additional_outputs)
+        .map_err(|e| format!("`{}` {e}", cmd[0].as_ref().to_string_lossy()))?;
     let stamp = stamp_path(output);
-    generated::publish(&stamp, &command_stamp(cmd), true)
-        .map_err(|e| format!("cannot record command stamp {}: {e}", stamp.display()))
+    generated::publish(
+        &stamp,
+        &format!("{state:016x}\n{}", command_stamp(cmd)),
+        true,
+    )
+    .map_err(|e| format!("cannot record command stamp {}: {e}", stamp.display()))
+}
+
+// The depfile and module interface are part of the same compiler invocation.
+// Record the whole set so a truncated depfile cannot silently drop inputs.
+// Test snapshots hard-link executables, so link counts and ctime are volatile.
+fn output_state(output: &Path, additional: &[PathBuf]) -> Result<(SystemTime, u64), String> {
+    let mut hash = DefaultHasher::new();
+    let mut observe = |path: &Path| {
+        let info = fs::symlink_metadata(path)
+            .map_err(|e| format!("did not produce {}: {e}", path.display()))?;
+        if !info.is_file() {
+            return Err(format!("produced an irregular file at {}", path.display()));
+        }
+        let modified = info.modified().map_err(|e| e.to_string())?;
+        path.hash(&mut hash);
+        modified.hash(&mut hash);
+        info.len().hash(&mut hash);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            (info.dev(), info.ino(), info.mode()).hash(&mut hash);
+        }
+        Ok(modified)
+    };
+    let built = observe(output)?;
+    for path in additional {
+        observe(path)?;
+    }
+    Ok((built, hash.finish()))
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
@@ -915,10 +939,11 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
 pub fn up_to_date(
     opts: &Options,
     output: &Path,
+    additional: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
     inputs: &[PathBuf],
 ) -> bool {
-    check_freshness(opts, output, cmd, inputs, None)
+    check_freshness(opts, output, additional, cmd, inputs, None)
 }
 
 /// Reuse input observations while planning ordinary compilation. Code
@@ -932,18 +957,27 @@ struct Freshness {
 fn check_freshness(
     opts: &Options,
     output: &Path,
+    additional: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
     inputs: &[PathBuf],
     mut cache: Option<&mut Freshness>,
 ) -> bool {
-    let Some(built) = mtime(output) else {
+    let Ok((built, state)) = output_state(output, additional) else {
         opts.explain_rebuild(output, "missing or inaccessible output");
         return false;
     };
-    let Ok(recorded) = fs::read_to_string(stamp_path(output)) else {
+    let Ok(recorded) = generated::read_text(&stamp_path(output)) else {
         opts.explain_rebuild(output, "missing or unreadable command stamp");
         return false;
     };
+    let Some((saved, recorded)) = recorded.split_once('\n') else {
+        opts.explain_rebuild(output, "invalid command stamp");
+        return false;
+    };
+    if u64::from_str_radix(saved, 16) != Ok(state) {
+        opts.explain_rebuild(output, "output or auxiliary file changed");
+        return false;
+    }
     let stamp = match &mut cache {
         None => command_stamp(cmd),
         Some(cache) => {

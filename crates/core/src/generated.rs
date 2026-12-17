@@ -27,6 +27,15 @@ pub fn ensure_directory(path: &Path) -> io::Result<()> {
     check_directory(path, true)
 }
 
+/// Read build metadata without blocking on a substituted FIFO.
+pub fn read_text(path: &Path) -> io::Result<String> {
+    #[cfg(target_os = "linux")]
+    let file = open_generated(path)?;
+    #[cfg(not(target_os = "linux"))]
+    let file = open_regular(path)?;
+    io::read_to_string(file)
+}
+
 pub fn publish(path: &Path, content: &str, replace: bool) -> io::Result<()> {
     publish_bytes(path, content.as_bytes(), replace)
 }

@@ -36,6 +36,64 @@ fn executable_names_cannot_collide_with_command_stamps() {
 }
 
 #[test]
+fn rebuilds_after_dependency_file_is_truncated() {
+    let p = Project::temporary("short-depfile");
+    p.write("src/bin/value.h", "#define VALUE 11\n");
+    p.write(
+        "src/bin/app.c",
+        "#include \"value.h\"\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+    );
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("11\n"));
+    // The remaining rule still parses, but no longer mentions value.h.
+    p.write("build/release/obj/bin/app.c.o.d", "app.o: src/bin/app.c\n");
+    p.write("src/bin/value.h", "#define VALUE 42\n");
+    let changed = run();
+    assert!(changed.contains("42\n"), "{changed}");
+    assert!(!run().contains("Compiling"));
+}
+
+#[test]
+fn rebuilds_replaced_outputs_without_following_symlinks() {
+    use std::os::unix::fs::symlink;
+    let p = Project::temporary("replaced-outputs");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nint main(void) { puts(\"original\"); }\n",
+    );
+    p.write(
+        "src/bin/other.c",
+        "#include <stdio.h>\nint main(void) { puts(\"other\"); }\n",
+    );
+    let build = || p.ok(&["build", "--release"]);
+    build();
+    let bin = p.dir.join("build/release/bin");
+    let app = bin.join("app");
+    fs::copy(bin.join("other"), &app).unwrap();
+    let repaired = build();
+    assert!(
+        repaired.contains("Linking build/release/bin/app"),
+        "{repaired}"
+    );
+    assert!(!repaired.contains("Compiling"), "{repaired}");
+    let other = fs::read(bin.join("other")).unwrap();
+    fs::remove_file(&app).unwrap();
+    symlink("other", &app).unwrap();
+    build();
+    assert!(!app.is_symlink());
+    assert_eq!(fs::read(bin.join("other")).unwrap(), other);
+    assert!(p.ok(&["run", "--release", "app"]).contains("original\n"));
+    p.write("build/release/obj/bin/app.c.o", "");
+    let repaired = build();
+    assert!(repaired.contains("Compiling src/bin/app.c"), "{repaired}");
+    assert!(
+        !repaired.contains("Compiling src/bin/other.c"),
+        "{repaired}"
+    );
+    assert!(!build().contains("Linking"));
+}
+
+#[test]
 fn escaped_depfile_paths_stay_incremental() {
     let p = Project::temporary("escaped-depfile");
     p.write(

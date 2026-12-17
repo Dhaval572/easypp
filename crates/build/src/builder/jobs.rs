@@ -1,10 +1,10 @@
 //! Run compiler and generator processes and collect their diagnostics.
 
-use super::{prune_outputs, record_outputs, run_command, up_to_date};
+use super::{prune_outputs, record_outputs, run_command};
 use crate::{hints, project::Project};
 use easypp_core::{generated, options::Options, parallel, ui};
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -19,28 +19,6 @@ pub(super) struct Job {
     pub(super) cmd: Vec<OsString>,
     pub(super) stdout: bool,
     pub(super) track_auxiliary: bool,
-}
-
-pub(super) fn outputs_up_to_date(
-    opts: &Options,
-    output: &Path,
-    additional_outputs: &[PathBuf],
-    cmd: &[impl AsRef<OsStr>],
-    inputs: &[PathBuf],
-) -> bool {
-    up_to_date(opts, output, cmd, inputs)
-        && std::iter::once(output)
-            .chain(additional_outputs.iter().map(PathBuf::as_path))
-            .all(|path| {
-                let regular = fs::symlink_metadata(path).is_ok_and(|info| info.is_file());
-                if !regular {
-                    opts.explain_rebuild(
-                        output,
-                        format_args!("missing or irregular output {}", path.display()),
-                    );
-                }
-                regular
-            })
 }
 
 pub(super) fn run_jobs(

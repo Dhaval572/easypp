@@ -10,7 +10,6 @@ use easypp_core::{
 };
 use easypp_deps::grammar;
 use std::collections::HashMap;
-use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -90,13 +89,11 @@ fn compiler_job(
     freshness: Option<&mut super::Freshness>,
     describe: impl FnOnce() -> (&'static str, String),
 ) -> Option<Job> {
-    let depfile = depfile_path(&output);
-    if let Some(path) = bmi.as_ref().filter(|path| !path.is_file()) {
-        opts.explain_rebuild(&output, format_args!("missing module {}", path.display()));
-    } else if let Ok(text) = fs::read_to_string(&depfile) {
-        let mut inputs = depfile::paths(&text);
+    let mut additional_outputs = vec![depfile_path(&output)];
+    additional_outputs.extend(bmi);
+    if let Ok(mut inputs) = depfile::read(&additional_outputs[0]) {
         inputs.extend(module_inputs);
-        if check_freshness(opts, &output, &cmd, &inputs, freshness) {
+        if check_freshness(opts, &output, &additional_outputs, &cmd, &inputs, freshness) {
             return None;
         }
     } else {
@@ -107,7 +104,7 @@ fn compiler_job(
         verb,
         label,
         output,
-        additional_outputs: std::iter::once(depfile).chain(bmi).collect(),
+        additional_outputs,
         cmd: cmd.into_iter().map(Into::into).collect(),
         stdout: false,
         track_auxiliary: false,

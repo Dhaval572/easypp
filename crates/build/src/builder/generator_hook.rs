@@ -1,7 +1,7 @@
 //! Optional project-owned generators run before ordinary source discovery.
 
 use super::{
-    jobs::{Job, JobRunner, outputs_up_to_date},
+    jobs::{Job, JobRunner},
     prune_outputs,
 };
 use crate::project::BuildSelection;
@@ -418,7 +418,7 @@ fn generation_job(
         root.join(&plan.directory).into_os_string(),
         easypp.as_os_str().to_owned(),
     ];
-    let stale = !outputs_up_to_date(opts, &output, &additional_outputs, &cmd, &inputs);
+    let stale = !super::up_to_date(opts, &output, &additional_outputs, &cmd, &inputs);
     Ok(stale.then(|| Job {
         verb: "Generating",
         label: format!("{SCRIPT} ({name})"),

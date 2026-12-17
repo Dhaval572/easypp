@@ -4,7 +4,7 @@ use super::compile::{
     CompileClass, CompileMode, base_includes, compile_class_flags, compile_command, compile_units,
     source_flags,
 };
-use super::jobs::{Job, auxiliary_outputs, outputs_up_to_date, run_jobs};
+use super::jobs::{Job, auxiliary_outputs, run_jobs};
 use super::{mtime, object_path, path_str};
 use crate::project::{BuildInputs, Kind, Project, Target};
 use easypp_core::{
@@ -436,7 +436,7 @@ pub(super) fn run_codegen(
 }
 
 fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
-    if outputs_up_to_date(opts, &s.output, &s.additional_outputs, &s.cmd, &s.inputs) {
+    if super::up_to_date(opts, &s.output, &s.additional_outputs, &s.cmd, &s.inputs) {
         if s.depfile
             .as_ref()
             .is_some_and(|path| depfile_stale(path, &s.output, s.tool))
@@ -464,7 +464,7 @@ fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
 }
 
 fn depfile_stale(path: &Path, output: &Path, tool: &str) -> bool {
-    let (Some(built), Ok(contents)) = (mtime(output), fs::read_to_string(path)) else {
+    let (Some(built), Ok(contents)) = (mtime(output), generated::read_text(path)) else {
         return true;
     };
     let stale = |input: &Path| mtime(input).is_none_or(|modified| modified > built);
