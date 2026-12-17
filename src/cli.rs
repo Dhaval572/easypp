@@ -74,6 +74,46 @@ enum Linkage {
     Shared,
 }
 
+#[cfg(target_os = "linux")]
+impl BuildArgs {
+    // Reconstruct from parsed values so flags before the subcommand and
+    // arguments containing "submit" or "--" survive the batch boundary.
+    pub fn batch_args(
+        self,
+        program: ProgramArgs,
+        env: Option<PathBuf>,
+    ) -> Result<Vec<OsString>, String> {
+        if self.target.is_some() || self.board.is_some() {
+            return Err("submit supports native user-space executables only".into());
+        }
+        let mut args = vec![OsString::from("run")];
+        for (enabled, flag) in [
+            (self.release, "--release"),
+            (self.verbose, "--verbose"),
+            (self.no_cache, "--no-cache"),
+            (self.no_provision, "--no-provision"),
+            (self.no_sanitize, "--no-sanitize"),
+        ] {
+            if enabled {
+                args.push(flag.into());
+            }
+        }
+        if let Some(jobs) = self.jobs {
+            args.extend(["--jobs".into(), jobs.to_string().into()]);
+        }
+        if matches!(self.linkage, Linkage::Shared) {
+            args.extend(["--linkage".into(), "shared".into()]);
+        }
+        if let Some(path) = env {
+            args.extend(["--env".into(), path.into_os_string()]);
+        }
+        args.extend(program.name.map(OsString::from));
+        args.push("--".into());
+        args.extend(program.args);
+        Ok(args)
+    }
+}
+
 impl TryFrom<BuildArgs> for Options {
     type Error = String;
 
@@ -165,6 +205,9 @@ pub enum Actions {
     /// Build and run an executable from src/bin.
     #[command(after_help = "Example: easypp run hello -- --greeting Alice")]
     Run(ProgramArgs),
+    /// Queue a Slurm batch job that builds and runs a native executable.
+    #[cfg(target_os = "linux")]
+    Submit(ProgramArgs),
     /// Build and debug a program or test with LLDB or GDB.
     #[command(after_help = "Example: easypp debug hello")]
     Debug(ProgramArgs),

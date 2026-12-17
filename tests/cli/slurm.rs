@@ -313,3 +313,87 @@ export LD_LIBRARY_PATH="$PWD/build/shared/release/lib:${{LD_LIBRARY_PATH-}}"
             .starts_with(".easypp-slurm-")
     }));
 }
+
+#[test]
+fn submit_passes_resources_and_literal_program_arguments_to_sbatch() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("batch");
+    p.write(
+        "src/bin/submit.c",
+        "#error must not compile on login node\n",
+    );
+    p.write(
+        "hpc.conf",
+        "[slurm]\nnodes = 2\ntasks_per_node = 3\ncpus_per_task = 4\nmemory = \"8G\"\n",
+    );
+    p.write(
+        "tools/sbatch",
+        r#"#!/bin/bash
+set -eu
+while [[ $1 == --* ]]; do
+    echo "$1" >> options
+    if [[ $1 == --chdir ]]; then shift; fi
+    shift
+done
+script=$1
+shift
+# Use a stand-in for the compute-node easypp to inspect its exact arguments.
+work=$1
+shift 2
+SLURM_JOB_ID=123 bash "$script" "$work" /usr/bin/printf '%s\n' "$@" > arguments
+echo '123;test-cluster'
+"#,
+    );
+    fs::set_permissions(
+        p.dir.join("tools/sbatch"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let output = Command::new(easypp())
+        .current_dir(p.dir.join("src"))
+        .env(
+            "PATH",
+            std::env::join_paths(
+                std::iter::once(p.dir.join("tools"))
+                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+            )
+            .unwrap(),
+        )
+        .args([
+            "--env",
+            "submit",
+            "submit",
+            "--release",
+            "-j3",
+            "--no-provision",
+            "--linkage",
+            "shared",
+            "submit",
+            "--",
+            "two words",
+            "$(touch injected)",
+            "--release",
+            "",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(output.stdout, b"123\n");
+    let options = fs::read_to_string(p.dir.join("src/options")).unwrap();
+    for flag in [
+        "--parsable",
+        "--nodes=2",
+        "--ntasks=6",
+        "--ntasks-per-node=3",
+        "--cpus-per-task=4",
+        "--mem=8G",
+        "--output=slurm-%j.out",
+    ] {
+        assert!(options.lines().any(|line| line == flag), "{options}");
+    }
+    assert_eq!(
+        fs::read_to_string(p.dir.join("src/arguments")).unwrap(),
+        "run\n--release\n--no-provision\n--jobs\n3\n--linkage\nshared\n--env\nsubmit\nsubmit\n--\ntwo words\n$(touch injected)\n--release\n\n"
+    );
+    assert!(!p.exists("src/injected") && !p.exists("build"));
+}

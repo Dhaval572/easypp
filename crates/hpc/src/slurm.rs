@@ -14,6 +14,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
+mod batch;
+pub use batch::submit;
+
 const LAUNCHER: &str = "run.slurm";
 const SCRIPT: &str = include_str!("run.slurm");
 const PLAN_DIR: &str = ".easypp-slurm-";
@@ -26,11 +29,9 @@ const MPI_TYPE: &str = "EASYPP_SLURM_MPI_TYPE";
 const EASYBUILD_PREFIX: &str = "EASYPP_SLURM_EASYBUILD_PREFIX";
 
 impl Profile {
-    fn allocate(&self, program: &Path) -> Result<ExitStatus, String> {
-        let mut command = Command::new("salloc");
+    fn resources(&self, command: &mut Command) -> Result<(), String> {
         let tasks = self.tasks()?;
         command
-            .env(ALLOCATING, "1")
             .arg(format!("--nodes={}", self.nodes))
             .arg(format!("--ntasks={tasks}"))
             .arg(format!("--ntasks-per-node={}", self.tasks_per_node))
@@ -59,7 +60,14 @@ impl Profile {
                 self.nodes, self.cpus_per_task
             ),
         );
+        Ok(())
+    }
+
+    fn allocate(&self, program: &Path) -> Result<ExitStatus, String> {
+        let mut command = Command::new("salloc");
+        self.resources(&mut command)?;
         command
+            .env(ALLOCATING, "1")
             .arg(program)
             .args(env::args_os().skip(1))
             .status()
