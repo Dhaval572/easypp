@@ -1,4 +1,6 @@
 use super::*;
+use std::io::Write;
+
 pub(super) fn records(
     root: &Path,
     filter: Option<&str>,
@@ -110,6 +112,28 @@ fn apply_accounting(base: &Path, task: &mut Task, record: Option<&Value>) -> io:
     Ok(())
 }
 
+// A compatible array can have 100,000 tasks and only one build report.
+// Keep the last serialized report, even when streaming an entire project.
+#[derive(Default)]
+struct BuildReport {
+    path: PathBuf,
+    json: String,
+}
+
+impl BuildReport {
+    fn load(&mut self, path: PathBuf) -> io::Result<&str> {
+        if path != self.path {
+            self.json = match read::<Value>(&path) {
+                Ok(report) => serde_json::to_string(&report)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("null"),
+                Err(e) => return Err(e),
+            };
+            self.path = path;
+        }
+        Ok(&self.json)
+    }
+}
+
 fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
     let jobs = records(root, id)?;
     let ids = jobs
@@ -121,9 +145,12 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
         .filter(|id| id.bytes().all(|c| c.is_ascii_digit()))
         .collect::<Vec<_>>();
     let accounting = slurm::accounting(&ids);
-    let mut output = Vec::new();
-    for (dir, job, index) in &jobs {
-        let mut rows = Vec::new();
+    let mut out = io::BufWriter::new(io::stdout());
+    if json {
+        write!(out, "[")?;
+    }
+    let mut build = BuildReport::default();
+    for (n, (dir, job, index)) in jobs.iter().enumerate() {
         let mut preparation = None;
         if let Some(build) = job.build_job_id {
             let base = dir.join("prepare");
@@ -137,7 +164,19 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
             );
         }
         let stopped = job.backend == "local" && !local::active(dir)?;
-        for i in tasks(job, *index)? {
+        if json {
+            if n > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                r#"{{"schema_version":1,"submission":{},"directory":{},"preparation":{},"tasks":["#,
+                json!(job),
+                json!(dir),
+                json!(preparation)
+            )?;
+        }
+        for (row, i) in tasks(job, *index)?.into_iter().enumerate() {
             let base = task_path(dir, i);
             let mut task = state(&base)?;
             if stopped && task.finished.is_none() {
@@ -163,19 +202,24 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                     }
                     _ => base.with_extension("build.json"),
                 };
-                let build: Option<Value> = match read(&report) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    other => Some(other?),
-                };
                 let log = if job.backend == "local" {
                     base.with_extension("out")
                 } else {
                     root.join(format!("slurm-{task_id}.out"))
                 };
-                rows.push(
-                    json!({"id":task_id,"execution":task,"elapsed_seconds":elapsed,
-                    "work":base.with_extension("work"),"log":log,"build":build}),
-                );
+                if row > 0 {
+                    write!(out, ",")?;
+                }
+                write!(
+                    out,
+                    r#"{{"id":{},"execution":{},"elapsed_seconds":{},"work":{},"log":{},"build":{}}}"#,
+                    json!(task_id),
+                    json!(task),
+                    elapsed,
+                    json!(base.with_extension("work")),
+                    json!(log),
+                    build.load(report)?
+                )?;
             } else {
                 let exit = task
                     .exit
@@ -195,12 +239,12 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
             }
         }
         if json {
-            output
-                .push(json!({"schema_version":1,"submission":job, "directory":dir, "preparation":preparation, "tasks":rows}));
+            write!(out, "]}}")?;
         }
     }
     if json {
-        println!("{}", serde_json::to_string_pretty(&output)?);
+        writeln!(out, "]")?;
+        out.flush()?;
     }
     Ok(!jobs.is_empty())
 }

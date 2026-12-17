@@ -90,7 +90,7 @@ impl Verified {
     pub fn load(dir: &Path) -> Self {
         let large = generated::open_regular(&dir.join("verified.json"))
             .ok()
-            .and_then(|f| serde_json::from_reader(f).ok())
+            .and_then(|f| serde_json::from_reader(io::BufReader::new(f)).ok())
             .unwrap_or_default();
         Self {
             large,

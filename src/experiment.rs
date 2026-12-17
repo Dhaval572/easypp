@@ -61,7 +61,8 @@ fn now() -> u64 {
 }
 
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
-    Ok(serde_json::from_reader(generated::open_regular(path)?)?)
+    let file = generated::open_regular(path)?;
+    Ok(serde_json::from_reader(io::BufReader::new(file))?)
 }
 
 fn write(path: &Path, data: &impl Serialize) -> io::Result<()> {
