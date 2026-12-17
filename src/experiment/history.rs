@@ -37,7 +37,12 @@ pub(super) fn records(
                 }
                 _ => None,
             };
-            if index.is_some() && !Array::parse(job.array.as_deref())?.tasks.contains(&index) {
+            if index.is_some()
+                && Array::parse(job.array.as_deref())?
+                    .tasks
+                    .binary_search(&index)
+                    .is_err()
+            {
                 continue;
             }
             jobs.push((dir, job, index));
@@ -139,7 +144,7 @@ pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
             "ambiguous Slurm job {id} in project history. Check squeue on the intended cluster before cancelling."
         )));
     }
-    if index.is_some() && (preparation || !tasks(&job, None)?.contains(&index)) {
+    if index.is_some() && (preparation || tasks(&job, None)?.binary_search(&index).is_err()) {
         return Err(io::Error::other(format!(
             "unknown task {id} for recorded Slurm job {parent}"
         )));
