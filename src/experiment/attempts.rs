@@ -88,7 +88,7 @@ pub(super) fn begin(job: &Job, dir: &Path, base: &Path, index: Option<u32>) -> i
 
     // Keep an interrupted worker's last published state. Never reuse its
     // partially written outputs or attribute cached usage to the new run.
-    let mut previous = Task::load(base)?;
+    let mut previous = records::Records::load(base, index)?;
     let (id, cluster) = if base.ends_with("prepare") {
         (
             job.build_job_id

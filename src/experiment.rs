@@ -4,6 +4,7 @@ mod array;
 mod attempts;
 mod history;
 mod local;
+mod records;
 mod snapshot;
 mod storage;
 

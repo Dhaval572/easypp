@@ -1,4 +1,5 @@
 use super::accounting::Accounting;
+use super::records::Records;
 use super::*;
 use std::io::Write;
 
@@ -92,12 +93,13 @@ pub(super) fn slurm_log(
     match jobs.as_slice() {
         [] => Ok(slurm::log_path(root, id)),
         [(dir, job, preparation)] => {
+            let index = id.split_once('_').and_then(|(_, n)| n.parse().ok());
             let base = if *preparation {
                 dir.join("prepare")
             } else {
-                task_path(dir, id.split_once('_').and_then(|(_, n)| n.parse().ok()))
+                task_path(dir, index)
             };
-            let mut task = Task::load(&base).map_err(|e| e.to_string())?;
+            let mut task = Records::load(&base, index).map_err(|e| e.to_string())?;
             attempts::Failures::read(dir)
                 .map_err(|e| e.to_string())?
                 .apply(&base, id, &mut task);
@@ -154,7 +156,7 @@ pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
         } else {
             task_path(&dir, index)
         };
-        expected = accounting::cluster_of(&Task::load(&base)?).map(str::to_owned);
+        expected = accounting::cluster_of(&Records::load(&base, index)?).map(str::to_owned);
     }
     if let Some(expected) = expected {
         let current = slurm::cluster_name().ok_or_else(|| io::Error::other(format!(
@@ -238,19 +240,6 @@ fn work_summary(work: &Value) -> String {
     }
 }
 
-fn task_state(
-    dir: &Path,
-    job: &Job,
-    index: Option<u32>,
-    packed: &mut local::Records,
-) -> io::Result<Task> {
-    if job.backend == "local" {
-        packed.state(dir, index)
-    } else {
-        Task::load(&task_path(dir, index))
-    }
-}
-
 // Each launch directory holds one report, even when thousands of tasks use it.
 // Listing builds needs neither a scheduler query nor a scan of task states.
 fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
@@ -261,7 +250,7 @@ fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
     let mut rows = json.then(|| serializer.serialize_seq(None)).transpose()?;
     for (dir, job, index) in jobs {
         let selected = if index.is_some() {
-            let task = task_state(&dir, &job, index, &mut local::Records::default())?;
+            let task = Records::default().state(&dir, index)?;
             let Some(key) = task.build_key else { continue };
             Some(key)
         } else {
@@ -381,11 +370,11 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 preparation.as_deref().unwrap_or("null")
             )?;
         }
-        let mut local_records = local::Records::default();
+        let mut packed = Records::default();
         let indices = tasks(job, *index)?;
         for (row, &i) in indices.iter().enumerate() {
             let base = task_path(dir, i);
-            let mut task = task_state(dir, job, i, &mut local_records)?;
+            let mut task = packed.state(dir, i)?;
             if stopped && task.finished.is_none() {
                 task.state = "INTERRUPTED".into();
             }
