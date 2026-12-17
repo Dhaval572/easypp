@@ -19,7 +19,9 @@ For C++ projects using [MrDocs](docs/build.md#mrdocs), run `easypp doc --config 
 
 An optional `easypp.conf` can set the project version for installed
 libraries. Easypp also reads a project `.env` and accepts alternate
-environment settings with `--env FILE`.
+environment settings with `--env FILE`. Unique command prefixes work
+(`easypp r` runs `run`), and `easypp completions <shell>` prints a
+completion script for tab completion.
 
 [Release downloads and support](docs/releasing.md) ·
 [Install easypp from source](docs/development.md#building-easypp) ·

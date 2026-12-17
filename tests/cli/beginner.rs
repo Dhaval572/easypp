@@ -52,6 +52,8 @@ fn help_exposes_nested_commands_and_command_specific_options() {
     ] {
         assert!(add.contains(argument), "missing {argument} in {add}");
     }
+    let completions = p.ok(&["completions", "bash"]);
+    assert!(completions.contains("_easypp") && completions.contains("run"));
     assert!(p.ok(&["test", "--help"]).contains("--timeout"));
     assert!(!p.ok(&["run", "--help"]).contains("--timeout"));
     assert!(p.fails(&["build", "-j0"]).contains("0"));
@@ -167,6 +169,12 @@ fn new_project_builds_runs_and_tests() {
     assert!(p.ok(&["test"]).contains("1 passed; 0 failed"));
     assert!(p.exists("compile_commands.json"));
     assert!(p.exists(".clang-format") && p.exists(".clang-tidy"));
+    assert!(
+        fs::read_to_string(p.dir.join(".gitignore"))
+            .unwrap()
+            .lines()
+            .any(|line| line == "/.cache/")
+    );
     assert!(p.ok(&["--version"]).starts_with("easypp "));
 }
 

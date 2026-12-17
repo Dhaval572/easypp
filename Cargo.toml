@@ -36,6 +36,7 @@ easypp-packaging.workspace = true
 easypp-platforms.workspace = true
 easypp-runner.workspace = true
 clap = { version = "4.6", features = ["derive"] }
+clap_complete = "4.6"
 ctrlc = { version = "3.5", features = ["termination"] }
 include_dir = "0.7"
 serde = { version = "1", features = ["derive"] }
