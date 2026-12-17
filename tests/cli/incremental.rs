@@ -94,6 +94,57 @@ fn rebuilds_replaced_outputs_without_following_symlinks() {
 }
 
 #[test]
+fn relinks_when_external_archives_change_or_disappear() {
+    let p = Project::temporary("external-link");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nint value(void);\nint main(void) { printf(\"%d\\n\", value()); }\n",
+    );
+    let archive = |value| {
+        p.write(
+            "sdk/value.c",
+            &format!("int value(void) {{ return {value}; }}"),
+        );
+        for (program, args) in [
+            ("clang", &["-c", "value.c"][..]),
+            ("ar", &["rcs", "libexternal.a", "value.o"][..]),
+        ] {
+            assert!(
+                Command::new(program)
+                    .args(args)
+                    .current_dir(p.dir.join("sdk"))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    };
+    for flags in [
+        "sdk/libexternal.a",
+        "-Lsdk -lexternal",
+        "-L sdk -l:libexternal.a",
+    ] {
+        let run = || {
+            Command::new(easypp())
+                .current_dir(&p.dir)
+                .env("LDFLAGS", flags)
+                .args(["run", "--release"])
+                .output()
+                .unwrap()
+        };
+        archive(11);
+        assert_eq!(run().stdout, b"11\n");
+        assert!(!text(&run()).contains("Linking"));
+        archive(42);
+        let changed = run();
+        assert_eq!(changed.stdout, b"42\n", "{flags}: {}", text(&changed));
+        assert!(!text(&changed).contains("Compiling"));
+        p.remove("sdk/libexternal.a");
+        assert!(!run().status.success(), "{flags}");
+    }
+}
+
+#[test]
 fn escaped_depfile_paths_stay_incremental() {
     let p = Project::temporary("escaped-depfile");
     p.write(

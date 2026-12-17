@@ -363,10 +363,12 @@ fn link(
     if shared {
         cmd.push("-Wl,--pop-state".into());
     }
+    let flags_start = cmd.len();
     if opts.cross.is_none() {
         cmd.extend_from_slice(toolchain::link_flags());
     }
     cmd.extend_from_slice(&build.link_flags);
+    inputs.extend(easypp_deps::system::link_inputs(&cmd[flags_start..]));
     if let LinkKind::Program(runtime) = kind {
         if let Some(runtime) = runtime {
             cmd.push(path_str(&runtime));

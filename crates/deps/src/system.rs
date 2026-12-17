@@ -994,25 +994,89 @@ pub(crate) fn library_artifact_name(path: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-fn declared_library_names(flags: &[String]) -> Vec<String> {
-    fn from_linker_name(name: &str) -> Option<&str> {
-        match name.strip_prefix(':') {
-            Some(file) => library_artifact_name(file),
-            None => (!name.is_empty()).then_some(name),
+enum LinkInput<'a> {
+    Search(&'a Path),
+    Library(&'a str),
+    File(&'a str),
+}
+
+fn linker_arguments(flags: &[String]) -> impl Iterator<Item = LinkInput<'_>> {
+    let mut flags = flags.iter().map(String::as_str);
+    std::iter::from_fn(move || {
+        loop {
+            let item = match flags.next()? {
+                "-L" => LinkInput::Search(Path::new(flags.next()?)),
+                "-l" => LinkInput::Library(flags.next()?),
+                "-F" | "-R" | "-T" | "-u" | "-framework" | "-Xlinker" => {
+                    flags.next()?;
+                    continue;
+                }
+                arg if arg.starts_with("-L") => LinkInput::Search(Path::new(&arg[2..])),
+                arg if arg.starts_with("-l") => LinkInput::Library(&arg[2..]),
+                arg if !arg.starts_with('-') => LinkInput::File(arg),
+                _ => continue,
+            };
+            return Some(item);
+        }
+    })
+}
+
+/// Watch explicit search directories too: removing a candidate can
+/// change the selected library even when all remaining files are old.
+pub fn link_inputs(flags: &[String]) -> Vec<PathBuf> {
+    let mut inputs = Vec::new();
+    let mut dirs = Vec::new();
+    let mut names = Vec::new();
+    for arg in linker_arguments(flags) {
+        match arg {
+            LinkInput::File(file)
+                if library_artifact_name(file).is_some()
+                    || file.ends_with(".o")
+                    || file.ends_with(".obj") =>
+            {
+                inputs.push(PathBuf::from(file))
+            }
+            LinkInput::File(_) => (),
+            LinkInput::Search(dir) => dirs.push(dir),
+            LinkInput::Library(name) => {
+                if let Some(exact) = name.strip_prefix(':') {
+                    names.push(exact.to_owned());
+                } else {
+                    names.extend(
+                        ["so", "a", "dylib", "dll.a"].map(|ext| format!("lib{name}.{ext}")),
+                    );
+                }
+            }
         }
     }
+    if !names.is_empty() {
+        for dir in dirs {
+            let parent = dir
+                .ancestors()
+                .find(|p| p.is_dir())
+                .unwrap_or(Path::new("."));
+            inputs.push(parent.to_owned());
+            inputs.extend(
+                names
+                    .iter()
+                    .map(|name| dir.join(name))
+                    .filter(|path| path.is_file()),
+            );
+        }
+    }
+    inputs
+}
+
+fn declared_library_names(flags: &[String]) -> Vec<String> {
     let mut names = Vec::new();
-    let mut flags = flags.iter().map(String::as_str);
-    while let Some(flag) = flags.next() {
-        let name = match flag {
-            "-l" => flags.next().and_then(from_linker_name),
-            "-L" | "-F" | "-R" | "-T" | "-u" | "-framework" | "-Xlinker" => {
-                flags.next();
-                None
-            }
-            _ if flag.starts_with("-l") => from_linker_name(&flag[2..]),
-            _ if !flag.starts_with('-') => library_artifact_name(flag),
-            _ => None,
+    for arg in linker_arguments(flags) {
+        let name = match arg {
+            LinkInput::Library(name) => match name.strip_prefix(':') {
+                Some(file) => library_artifact_name(file),
+                None => (!name.is_empty()).then_some(name),
+            },
+            LinkInput::File(path) => library_artifact_name(path),
+            LinkInput::Search(_) => None,
         };
         if let Some(name) = name {
             push_unique(&mut names, name.to_owned());
