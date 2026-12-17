@@ -449,6 +449,19 @@ int main(void) {
     let key = format!("{id}_256");
     assert_eq!(report(&key)[0]["tasks"][0], tasks[3]);
     assert!(p.ok(&["logs", &key]).contains("index 256"));
+    let builds: serde_json::Value =
+        serde_json::from_slice(&p.run(&["status", "--builds", &key, "--json"]).stdout).unwrap();
+    assert_eq!(builds[0]["build"], tasks[3]["build"]);
+    assert_eq!(p.ok(&["status", "--builds", &id]).lines().count(), 1);
+    // Older reports have no counters. Never interpret missing data as a cache hit.
+    let path = dir
+        .join("launches")
+        .join(builds[0]["build_key"].as_str().unwrap())
+        .join("build.json");
+    let mut legacy = builds[0]["build"].clone();
+    legacy.as_object_mut().unwrap().remove("work");
+    fs::write(path, legacy.to_string()).unwrap();
+    assert!(p.ok(&["status", "--builds", &id]).contains("work unknown"));
 }
 
 #[test]
@@ -632,6 +645,24 @@ exec "$@"
     let task: serde_json::Value = serde_json::from_slice(&task.stdout).unwrap();
     assert_eq!(&task[0]["preparation"]["build"], prepared);
     assert_eq!(task[0]["tasks"][0], data[0]["tasks"][2]);
+    let builds = |id| -> serde_json::Value {
+        serde_json::from_slice(&p.run(&["status", id, "--builds", "--json"]).stdout).unwrap()
+    };
+    let all = builds("102");
+    let rows = all.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows.iter().find(|r| r["preparation"] == true).unwrap()["build"],
+        *prepared
+    );
+    let selected = builds("102_2");
+    assert_eq!(selected.as_array().unwrap().len(), 1);
+    assert_eq!(selected[0]["build"], data[0]["tasks"][2]["build"]);
+    assert_eq!(selected[0]["preparation"], false);
+    assert_eq!(
+        selected[0]["build_key"],
+        data[0]["tasks"][2]["execution"]["build_key"]
+    );
     assert_eq!(
         data[0]["tasks"][0]["build"]["allocation"]["SLURM_JOB_ID"],
         "101"
@@ -671,6 +702,12 @@ fn experiment_build_work_distinguishes_compiling_reusing_and_relinking() {
     assert_eq!(relink["compiler_jobs"], 0);
     assert_eq!(relink["archives"], 0);
     assert_eq!(relink["executable_links"], 1);
+    let summary = p.ok(&["status", "--builds"]);
+    assert_eq!(summary.lines().count(), 3);
+    assert_eq!(summary.matches("reused").count(), 1);
+    assert_eq!(summary.matches("compiler_jobs=2").count(), 1);
+    assert_eq!(summary.matches("executable_links=1").count(), 2);
+    p.fails(&["status", "--storage", "--builds"]);
 }
 
 #[test]

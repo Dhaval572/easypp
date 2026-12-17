@@ -29,7 +29,7 @@ pub(super) fn mark_build(root: &Path, key: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn hex_key(key: &str) -> bool {
+pub(super) fn hex_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit())
 }
 

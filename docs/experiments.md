@@ -179,6 +179,24 @@ sharing a record or archiving a project.
 
 ## Inspecting provenance
 
+```sh
+easypp status --builds
+easypp status "$job" --builds
+easypp status "${job}_2" --builds --json
+```
+
+`--builds` reads saved reports without contacting the scheduler. It lists
+each build key once per submission. A task ID selects just the build used
+by that task. The output shows the job ID, shortened key, whether the
+preparation job or a task produced the report, work performed and CPU.
+`reused` means all job counts are zero. Older reports show `work unknown`.
+Pending builds without a report have no row.
+
+With `--json`, each row in the array contains `schema_version`, `job`, the
+full `build_key`, a `preparation` boolean and the saved `build` report.
+Use this view to count compilation across an array without summing a
+shared report once per task.
+
 `easypp status` shows project history. For a numeric ID with Slurm available,
 `easypp status ID` queries the live queue and falls back to accounting.
 `easypp logs` prints the most recently modified matching log in the project.

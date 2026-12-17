@@ -224,7 +224,10 @@ pub enum Actions {
         /// Measure experiment storage, counting hard-linked files only once.
         #[arg(long, conflicts_with = "job")]
         storage: bool,
-        /// Print storage statistics or detailed job provenance as JSON.
+        /// Show each recorded build once per submission, including incremental work.
+        #[arg(long, conflicts_with = "storage")]
+        builds: bool,
+        /// Print storage statistics, build reports or detailed job provenance as JSON.
         #[arg(long)]
         json: bool,
     },
