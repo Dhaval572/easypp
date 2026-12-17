@@ -397,6 +397,10 @@ fn slurm_cancel_checks_the_project_cluster_before_invoking_scancel() {
     for target in ["", "iris,aion", "all"] {
         assert!(!run(target, &["cancel", "89"]).status.success());
     }
+    // Unknown and older jobs have no recorded cluster to compare against.
+    for target in ["iris,aion", "ALL"] {
+        assert!(!run(target, &["cancel", "123"]).status.success());
+    }
     assert!(!run("iris", &["cancel", "89_3"]).status.success());
     assert!(!p.exists("cancelled"));
     assert!(run("iris", &["cancel", "89_0"]).status.success());

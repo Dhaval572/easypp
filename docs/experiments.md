@@ -71,8 +71,9 @@ In a project, easypp refuses to cancel a Slurm ID that matches multiple
 submissions or an index outside the recorded array. When the submission
 or its allocation identifies a cluster, easypp also requires a matching
 active cluster. Check `scontrol show config` and `SLURM_CLUSTERS` if they
-disagree. For jobs outside project history and old records without a
-cluster, the job name and numeric ID remain the only checks.
+disagree. Easypp refuses cancellation when `SLURM_CLUSTERS` selects
+multiple clusters, including `all`. For jobs outside project history
+and old records without a cluster, verify the site and ID yourself.
 
 The local supervisor runs without terminal input. It cannot resume after
 a reboot. An unfinished task whose supervisor has exited is reported as

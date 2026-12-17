@@ -56,13 +56,26 @@ pub struct Submitted {
     pub cluster: Option<String>,
 }
 
+fn target_cluster() -> Result<Option<String>, String> {
+    let Some(value) = env::var_os("SLURM_CLUSTERS").filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    value
+        .into_string()
+        .ok()
+        .filter(|s| {
+            !s.contains(',') && !s.trim().eq_ignore_ascii_case("all") && !s.trim().is_empty()
+        })
+        .map(Some)
+        .ok_or_else(|| "Select one cluster in SLURM_CLUSTERS before cancelling a job.".into())
+}
+
 // Login nodes often have no allocation environment. Query the controller
 // at most once for the preparation and array pair, only for bare job IDs.
 pub fn cluster_name() -> Option<String> {
     static NAME: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
-        if let Some(target) = env::var("SLURM_CLUSTERS").ok().filter(|s| !s.is_empty()) {
-            return (!target.contains(',') && !target.eq_ignore_ascii_case("all"))
-                .then_some(target);
+        if let Some(target) = target_cluster().ok()? {
+            return Some(target);
         }
         // An inherited allocation variable can describe a previous login.
         controller_cluster().or_else(|| {
@@ -186,6 +199,7 @@ pub fn check_job(id: &str) -> Result<(), String> {
 
 pub fn cancel(job: &str) -> Result<std::process::ExitStatus, String> {
     check_job(job)?;
+    target_cluster()?;
     Command::new("scancel")
         .arg("--name=easypp")
         .arg(job)
