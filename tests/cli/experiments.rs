@@ -933,7 +933,14 @@ exec "$@"
     )
     .unwrap();
     let installed = p.dir.parent().unwrap().join("installed-easypp");
-    fs::copy(easypp(), &installed).unwrap();
+    // Keep the writable descriptor out of the parallel test runner. A child
+    // forked by another test can otherwise hold it until exec, causing ETXTBSY.
+    let copy = Command::new("cp")
+        .arg(easypp())
+        .arg(&installed)
+        .output()
+        .unwrap();
+    assert!(copy.status.success(), "{}", text(&copy));
     let result = Command::new(&installed)
         .current_dir(&p.dir)
         .env("PATH", &path)
