@@ -289,6 +289,29 @@ fn transact(
 struct Identity {
     device: u64,
     inode: u64,
+    #[serde(default)]
+    version: Option<FileVersion>,
+    // Rename changes ctime. Only check it before publication.
+    #[serde(skip)]
+    changed: (i64, u32),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct FileVersion {
+    size: i64,
+    modified: (i64, u32),
+    mode: u32,
+    uid: u32,
+    gid: u32,
+}
+
+impl Identity {
+    fn matches_published(self, current: Self) -> bool {
+        // Older journals recorded only device and inode.
+        self.device == current.device
+            && self.inode == current.inode
+            && (self.version.is_none() || self.version == current.version)
+    }
 }
 
 impl From<Stat> for Identity {
@@ -296,6 +319,14 @@ impl From<Stat> for Identity {
         Self {
             device: stat.st_dev,
             inode: stat.st_ino,
+            version: Some(FileVersion {
+                size: stat.st_size,
+                modified: (stat.st_mtime, stat.st_mtime_nsec as u32),
+                mode: stat.st_mode,
+                uid: stat.st_uid,
+                gid: stat.st_gid,
+            }),
+            changed: (stat.st_ctime, stat.st_ctime_nsec as u32),
         }
     }
 }
@@ -651,6 +682,8 @@ fn recover(root: &File) -> io::Result<()> {
             if let Some(ready) = &ready {
                 let name = path.file_name().unwrap();
                 let current = file_stat(&dir, name)?.map(Identity::from);
+                let matches =
+                    |saved: Identity| current.is_some_and(|now| saved.matches_published(now));
                 if ready[index].is_none() {
                     if file_stat(&dir, &backup)?.is_some() {
                         if current.is_some() {
@@ -662,14 +695,13 @@ fn recover(root: &File) -> io::Result<()> {
                         }
                         renameat_with(&dir, &backup, &dir, name, RenameFlags::NOREPLACE)?;
                     }
-                } else if current == ready[index] {
+                } else if ready[index].is_some_and(matches) {
                     if record.original.is_some() {
                         renameat(&dir, &backup, &dir, name)?;
                     } else {
                         unlinkat(&dir, name, AtFlags::empty())?;
                     }
-                } else if record.original.is_some()
-                    && current != record.original
+                } else if record.original.is_some_and(|original| !matches(original))
                     && file_stat(&dir, &backup)?.is_some()
                     && file_stat(&dir, &new)?.is_none()
                 {

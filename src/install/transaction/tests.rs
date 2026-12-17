@@ -100,6 +100,61 @@ fn interruption_removes_new_files_and_restores_replaced_files() {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn upgrade_preserves_in_place_edits_made_after_staging() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let library = prefix.join("lib/libapp.so");
+    let edited = std::cell::Cell::new(false);
+    let error = upgrade(prefix, owner, || {
+        if prefix.join(JOURNAL).join("ready").exists() && !edited.replace(true) {
+            fs::write(&library, "concurrent edit").unwrap();
+        }
+        false
+    })
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("changed during installation"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(library).unwrap(), "concurrent edit");
+    assert!(!prefix.join("bin/added").exists());
+    assert!(!prefix.join(JOURNAL).exists());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn interrupted_upgrade_keeps_both_a_post_publication_edit_and_the_backup() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let library = prefix.join("lib/libapp.so");
+    let error = upgrade(prefix, owner, || {
+        if prefix.join("bin/added").exists() {
+            fs::write(&library, "user edit").unwrap();
+            return true;
+        }
+        false
+    })
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("changed after publication"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(&library).unwrap(), "user edit");
+    let backup = fs::read_dir(prefix.join("lib"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "backup"))
+        .unwrap();
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "previous build");
+    assert!(!prefix.join("bin/added").exists());
+    // Resolve the conflict and retry the interrupted cleanup.
+    fs::rename(backup, library).unwrap();
+    recover_pending(prefix).unwrap();
+    assert_rolled_back(prefix);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
 fn next_install_recovers_a_partially_published_transaction() {
     let (temp, owner) = fixture();
     let prefix = temp.path();
@@ -119,6 +174,14 @@ fn next_install_recovers_a_partially_published_transaction() {
     );
     assert!(added.is_file());
 
+    // Simulate recovery after upgrading from the device/inode-only journal.
+    let ready = prefix.join(JOURNAL).join("ready");
+    let mut entries: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&ready).unwrap()).unwrap();
+    for entry in &mut entries {
+        entry.as_object_mut().unwrap().remove("version");
+    }
+    fs::write(ready, serde_json::to_vec(&entries).unwrap()).unwrap();
     recover_pending(prefix).unwrap();
     assert_rolled_back(prefix);
 }

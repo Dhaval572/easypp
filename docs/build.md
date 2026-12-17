@@ -475,7 +475,8 @@ To select the settings from a separate file for one build, run
   can reuse host discovery through the user cache directory
   (`$XDG_CACHE_HOME/easypp/toolchains` when set). Cross-target settings, Conan
   metadata, and explicit compiler flags use project-local discovery.
-  Easypp refreshes discovery when the toolchain or its search paths change.
+  Easypp refreshes discovery when the toolchain, its search paths, or
+  pkg-config files change, including edits made in place.
   Named modules also cache Clang's dependency scan and track its source and
   header inputs. `--no-cache` bypasses discovery caches.
 
@@ -750,6 +751,12 @@ the backups. If an existing file is a symbolic link, only the link is
 replaced. A successful install removes its backups. If the installer is
 forcibly killed, the next install or uninstall in that prefix recovers the
 interrupted transaction before proceeding.
+
+If a destination changes while Easypp stages an upgrade, the install stops.
+If rollback detects an edit to a file Easypp just replaced, it preserves the
+edited file and reports the location of the backup. Save the edits elsewhere,
+move the backup back to the original path, then retry the command to finish
+recovery.
 
 Run `easypp uninstall` from the original checkout to remove its installed
 files without rebuilding. Each prefix records which checkout installed each
