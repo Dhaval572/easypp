@@ -37,6 +37,7 @@ pub fn exists(root: &Path) -> Result<bool, String> {
 
 #[derive(Debug, Default)]
 pub struct Generated {
+    pub(super) jobs_run: usize,
     components: BTreeMap<PathBuf, ComponentFiles>,
     metadata: Vec<PathBuf>,
     pub(crate) export: Option<GeneratorExport>,
@@ -372,7 +373,7 @@ pub(crate) fn generate(
             Err(error) => runner.fail(error),
         }
     });
-    runner.finish()?;
+    generated.jobs_run = runner.finish()?;
     if !completed {
         return Err(format!("{SCRIPT} could not schedule all jobs"));
     }

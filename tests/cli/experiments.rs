@@ -622,6 +622,7 @@ exec "$@"
     assert_eq!(data[0]["submission"]["build_job_id"], 101);
     let prepared = &data[0]["preparation"]["build"];
     assert_eq!(prepared["allocation"]["SLURM_JOB_ID"], "101");
+    assert_eq!(prepared["work"]["compiler_jobs"], 1);
     assert_eq!(prepared, &data[0]["tasks"][0]["build"]);
     assert_eq!(
         data[0]["tasks"][2]["build"]["allocation"]["SLURM_JOB_ID"],
@@ -639,6 +640,37 @@ exec "$@"
         data[0]["tasks"][1]["execution"]["allocation"]["SLURM_JOB_ID"],
         "103"
     );
+}
+
+#[test]
+fn experiment_build_work_distinguishes_compiling_reusing_and_relinking() {
+    let p = Project::temporary("batch-work");
+    p.write("src/libs/answer/answer.h", "int answer(void);");
+    p.write("src/libs/answer/answer.c", "int answer(void){return 42;}");
+    p.write(
+        "src/bin/check.c",
+        "#include <answer/answer.h>\nint main(void){return answer()!=42;}",
+    );
+    let run = || {
+        let id = submit(&p, &["--backend", "local", "--release"]);
+        wait(&p, &id, "COMPLETED");
+        wait_for_idle(&p);
+        let report: serde_json::Value =
+            serde_json::from_slice(&p.run(&["status", &id, "--json"]).stdout).unwrap();
+        report[0]["tasks"][0]["build"]["work"].clone()
+    };
+    let first = run();
+    assert_eq!(first["compiler_jobs"], 2);
+    assert_eq!(first["archives"], 1);
+    assert_eq!(first["executable_links"], 1);
+    let cached = run();
+    assert!(cached.as_object().unwrap().values().all(|n| n == 0));
+    let builds = cache_dirs(&p.dir.join(".easypp-experiments"));
+    fs::remove_file(builds[0].join("build/release/bin/check")).unwrap();
+    let relink = run();
+    assert_eq!(relink["compiler_jobs"], 0);
+    assert_eq!(relink["archives"], 0);
+    assert_eq!(relink["executable_links"], 1);
 }
 
 #[test]
@@ -675,6 +707,11 @@ fn submissions_share_frozen_executables_and_libraries_but_never_build_outputs() 
     };
     let first = run("one");
     let second = run("two");
+    for (bundle, links) in [(&first, 1), (&second, 0)] {
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(bundle.join("build.json")).unwrap()).unwrap();
+        assert_eq!(report["work"]["shared_library_links"], links);
+    }
     let build = cache_dirs(&history)
         .pop()
         .unwrap()

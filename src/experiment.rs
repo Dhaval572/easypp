@@ -312,6 +312,7 @@ pub fn record_build(
     opts: &crate::Options,
     target: &crate::Target,
     exe: &Path,
+    work: &easypp_build::builder::BuildWork,
 ) -> Result<(), String> {
     let root = &project.root;
     let mut report =
@@ -326,6 +327,7 @@ pub fn record_build(
             .map(|(_, v)| v.trim().to_owned())
     }));
     report["allocation"] = allocation();
+    report["work"] = json!(work);
     write(&bundle.join("build.json"), &report).map_err(|e| e.to_string())
 }
 

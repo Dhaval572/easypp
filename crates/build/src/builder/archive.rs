@@ -4,7 +4,7 @@ use super::{BuildPlan, Step, archive_path, object_path, path_str, run_step, up_t
 use easypp_core::{parallel, process, ui};
 use std::sync::Mutex;
 
-pub(super) fn build(plan: &BuildPlan<'_>, libraries: &[&str]) -> Result<(), String> {
+pub(super) fn build(plan: &BuildPlan<'_>, libraries: &[&str]) -> Result<usize, String> {
     let opts = plan.opts;
     let ar = if process::in_path("llvm-ar") {
         "llvm-ar"
@@ -29,6 +29,7 @@ pub(super) fn build(plan: &BuildPlan<'_>, libraries: &[&str]) -> Result<(), Stri
             (!up_to_date(opts, &output, &command, &objects)).then_some((name, output, command))
         })
         .collect();
+    let count = jobs.len();
     let failure = Mutex::new(None);
     parallel::for_each_while(
         jobs.into_iter(),
@@ -41,5 +42,5 @@ pub(super) fn build(plan: &BuildPlan<'_>, libraries: &[&str]) -> Result<(), Stri
             }
         },
     );
-    failure.into_inner().unwrap().map_or(Ok(()), Err)
+    failure.into_inner().unwrap().map_or(Ok(count), Err)
 }

@@ -201,6 +201,17 @@ stream. The first schema version provides these fields.
 | `tasks[].build` | Successful build report including compilers, flags, dependency metadata, loaded modules, CPU, Slurm allocation details when available and executable digest |
 | `tasks[].work`, `tasks[].log` | Working directory and output path for the task |
 
+The `work` object in each build report counts jobs easypp ran after
+checking the incremental cache. It records `generator_jobs`, `compiler_jobs`
+(including header unit precompilation), `archives`, `shared_library_links`,
+`device_links` and `executable_links`. All zeros mean easypp reused the
+build outputs. A missing `work` field in an older report means the counts
+are unknown. An external compiler cache can still satisfy a compiler job.
+
+Tasks using the same build key within one submission share one report.
+Count it once, including when it also appears under `preparation.build`.
+The same key in another submission has its own incremental build check.
+
 Slurm can assign the preparation job and the array tasks to different
 CPU models. Compare `preparation.execution.build_key` with
 `tasks[].execution.build_key`. If they differ, inspect `preparation.build.cpu`

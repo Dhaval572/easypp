@@ -612,11 +612,11 @@ fn build_project<'a>(
     opts: &'a Options,
     targets: &[&Target],
     libraries: builder::Libraries,
-) -> Result<builder::BuildPlan<'a>, String> {
-    let plan = builder::build(project, opts, targets, libraries)?;
+) -> Result<builder::BuildResult<'a>, String> {
+    let result = builder::build(project, opts, targets, libraries)?;
     #[cfg(target_os = "linux")]
     hpc::record(&project.root)?;
-    Ok(plan)
+    Ok(result)
 }
 
 fn build_with_report(
@@ -763,11 +763,11 @@ fn run_bin(
         );
     }
     let target = pick_target(project, args.name.as_deref(), debug)?;
-    let _plan = build_project(project, opts, &[target], builder::Libraries::Required)?;
+    let _built = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let exe = builder::exe_path(opts, target);
     #[cfg(target_os = "linux")]
     if !debug && let Some(bundle) = slurm::experiment_bundle(&project.root) {
-        experiment::record_build(&bundle, project, opts, target, &exe)?;
+        experiment::record_build(&bundle, project, opts, target, &exe, &_built.work)?;
     }
     if debug {
         opts.release_project();
@@ -782,7 +782,8 @@ fn run_bin(
         && slurm::save(
             &project.root,
             &exe,
-            _plan
+            _built
+                .plan
                 .linked_libraries(&target.build)
                 .filter(|_| opts.shared),
             target.build.system.iter().any(SysDep::is_mpi),
