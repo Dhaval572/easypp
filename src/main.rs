@@ -740,10 +740,8 @@ fn run_bin(
     let _plan = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let exe = builder::exe_path(opts, target);
     #[cfg(target_os = "linux")]
-    if !debug
-        && std::env::var_os("EASYPP_EXPERIMENT_ROOT").as_deref() == Some(project.root.as_os_str())
-    {
-        experiment::record_build(project, opts, target, &exe)?;
+    if !debug && let Some(work) = experiment::work(&project.root) {
+        experiment::record_build(&work, project, opts, target, &exe)?;
     }
     if debug {
         opts.release_project();
@@ -793,6 +791,12 @@ fn launch_program(
     slurm::prepare_command(root, &mut command)?;
     runtime_data(&mut command, root, &exe);
     command.args(&args.args).current_dir(invoked_from);
+    #[cfg(target_os = "linux")]
+    if let Some(work) = experiment::work(root) {
+        command
+            .current_dir(work.join(invoked_from.strip_prefix(root).map_err(|e| e.to_string())?))
+            .env_remove("EASYPP_EXPERIMENT_ROOT");
+    }
     let status = if qml {
         qt::run_qml(&mut command)
     } else {

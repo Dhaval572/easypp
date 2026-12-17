@@ -266,22 +266,24 @@ fn latest_log(root: &Path, id: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
+pub fn work(root: &Path) -> Option<PathBuf> {
+    let work = PathBuf::from(env::var_os("EASYPP_EXPERIMENT_ROOT")?);
+    let history = root.parent()?.parent()?;
+    (root.parent()?.ends_with("builds")
+        && history.ends_with(HISTORY)
+        && work.parent()?.parent()? == history
+        && work.extension()? == "work")
+        .then_some(work)
+}
+
 pub fn record_build(
+    work: &Path,
     project: &crate::Project,
     opts: &crate::Options,
     target: &crate::Target,
     exe: &Path,
 ) -> Result<(), String> {
     let root = &project.root;
-    if root.extension().is_none_or(|ext| ext != "work")
-        || root
-            .ancestors()
-            .nth(2)
-            .and_then(Path::file_name)
-            .is_none_or(|name| name != HISTORY)
-    {
-        return Ok(());
-    }
     let mut report =
         crate::report::snapshot(project, opts, &[target], crate::TargetKind::Programs)?;
     report["executable_sha256"] =
@@ -308,5 +310,5 @@ pub fn record_build(
             report["allocation"][name] = json!(value);
         }
     }
-    write(&root.with_extension("build.json"), &report).map_err(|e| e.to_string())
+    write(&work.with_extension("build.json"), &report).map_err(|e| e.to_string())
 }

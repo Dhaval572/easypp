@@ -1,4 +1,4 @@
-//! Copy the submitted tree once and check each task's private copy before executing it.
+//! Freeze inputs once. Share build products while keeping relative outputs private.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -15,12 +15,12 @@ fn excluded(name: &str) -> bool {
         || (name.starts_with("slurm-") && name.ends_with(".out"))
 }
 
-fn copy_file(from: &Path, to: &Path, frozen: bool) -> io::Result<(String, bool)> {
+fn copy_file(from: &Path, to: &Path) -> io::Result<(String, bool)> {
     let mut file = generated::open_regular(from)?;
     let executable = file.metadata()?.permissions().mode() & 0o111 != 0;
     let mut output = fs::File::create_new(to)?;
     io::copy(&mut file, &mut output)?;
-    let mode = if frozen { 0o400 } else { 0o600 };
+    let mode = 0o400;
     output.set_permissions(fs::Permissions::from_mode(if executable {
         mode | 0o100
     } else {
@@ -31,28 +31,41 @@ fn copy_file(from: &Path, to: &Path, frozen: bool) -> io::Result<(String, bool)>
 
 fn copy_tree(
     from: &Path,
-    to: &Path,
+    to: Option<&Path>,
     relative: &Path,
-    frozen: bool,
     files: &mut Manifest,
 ) -> io::Result<()> {
-    fs::create_dir(to.join(relative))?;
+    if let Some(to) = to {
+        fs::create_dir(to.join(relative))?;
+    }
     for entry in fs::read_dir(from.join(relative))? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name
             .to_str()
             .ok_or_else(|| io::Error::other("experiment paths must be UTF-8"))?;
-        if frozen && (name == ".git" || (relative.as_os_str().is_empty() && excluded(name))) {
+        if to.is_some() && (name == ".git" || (relative.as_os_str().is_empty() && excluded(name))) {
             continue;
         }
         let path = relative.join(name);
         let kind = entry.file_type()?;
         let item = if kind.is_dir() {
-            copy_tree(from, to, &path, frozen, files)?;
+            // A read-only file can still be replaced via a writable parent.
+            // Seal linked input directories before exposing them to a task.
+            if to.is_none() && !entry.metadata()?.permissions().readonly() {
+                fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o500))?;
+            }
+            copy_tree(from, to, &path, files)?;
             None
         } else if kind.is_file() {
-            Some(copy_file(&entry.path(), &to.join(&path), frozen)?)
+            Some(if let Some(to) = to {
+                copy_file(&entry.path(), &to.join(&path))?
+            } else {
+                (
+                    crate::report::digest(&entry.path())?,
+                    entry.metadata()?.permissions().mode() & 0o111 != 0,
+                )
+            })
         } else {
             return Err(io::Error::other(format!(
                 "cannot snapshot symlink or special file {}",
@@ -71,15 +84,99 @@ fn identity(files: &Manifest) -> io::Result<String> {
 pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<String> {
     let source = dir.join("source");
     let mut files = Manifest::new();
-    copy_tree(root, &source, Path::new(""), true, &mut files)?;
+    copy_tree(root, Some(&source), Path::new(""), &mut files)?;
     if let Some(path) = env {
         let path = path
             .canonicalize()
             .map_err(|e| io::Error::other(format!("cannot snapshot {}: {e}", path.display())))?;
-        files.insert(ENV.into(), Some(copy_file(&path, &source.join(ENV), true)?));
+        files.insert(ENV.into(), Some(copy_file(&path, &source.join(ENV))?));
     }
     write(&dir.join("files.json"), &files)?;
     identity(&files)
+}
+
+// Ignore runtime arguments and job IDs. The regular incremental builder checks
+// headers, discovered packages, compiler identities and generated inputs.
+fn build_key(job: &Job, files: &Manifest, base: &Path) -> String {
+    use easypp_core::toolchain;
+    let mut sha = Sha256::new();
+    for field in [
+        &job.sha256,
+        &job.backend,
+        &job.easypp_version,
+        &toolchain::cluster::cpu_directory(),
+        toolchain::environment_identity(),
+    ] {
+        sha.update(field.as_bytes());
+        sha.update([0]);
+    }
+    for key in [
+        "CC",
+        "CXX",
+        "NVCC",
+        "NVCC_CCBIN",
+        "PATH",
+        "EASYBUILD_PREFIX",
+    ] {
+        sha.update(format!("{key}={:?}\n", env::var_os(key)));
+    }
+    for arg in job.run_args.iter().take_while(|v| *v != "--") {
+        sha.update(arg.to_string());
+    }
+    if files
+        .keys()
+        .any(|p| p.extension().is_some_and(|ext| ext == "cu"))
+        || env::var_os("SLURM_JOB_GPUS").is_some()
+    {
+        match easypp_build::cuda::visible_gpu() {
+            Some(gpu) => sha.update(format!("{gpu:?}")),
+            None => sha.update(base.as_os_str().as_encoded_bytes()),
+        }
+    }
+    format!("{:x}", sha.finalize())
+}
+
+// All entries are on the same filesystem. Hard links keep a cached project's
+// inputs valid even after the original submission is archived.
+fn workspace(source: &Path, files: &Manifest, key: &str) -> io::Result<PathBuf> {
+    let cache = source.parent().unwrap().parent().unwrap().join("builds");
+    generated::ensure_directory(&cache)?;
+    let root = cache.join(key);
+    if !generated::directory_exists(&root)? {
+        let temp = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&cache)?;
+        for (path, item) in files {
+            if item.is_none() {
+                fs::create_dir(temp.path().join(path))?;
+            } else {
+                fs::hard_link(source.join(path), temp.path().join(path))?;
+            }
+        }
+        // Concurrent workers may have finished the identical tree first.
+        if let Err(e) = fs::rename(temp.path(), &root)
+            && !generated::directory_exists(&root)?
+        {
+            return Err(e);
+        }
+    }
+    Ok(root)
+}
+
+// Mirror only the directories on the path to the invocation directory. A
+// dataset containing a million files needs just one link in each task.
+fn inputs(source: &Path, work: &Path, cwd: &Path) -> io::Result<()> {
+    fs::create_dir(work)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let path = work.join(entry.file_name());
+        if let Ok(rest) = cwd.strip_prefix(entry.file_name()) {
+            inputs(&entry.path(), &path, rest)?;
+        } else {
+            std::os::unix::fs::symlink(entry.path(), path)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn prepare(
@@ -88,20 +185,23 @@ pub(super) fn prepare(
     args: &[OsString],
 ) -> io::Result<std::process::Command> {
     let dir = base.parent().unwrap();
+    let source = dir.join("source");
     let work = base.with_extension("work");
     let mut files = Manifest::new();
-    copy_tree(&dir.join("source"), &work, Path::new(""), false, &mut files)?;
+    copy_tree(&source, None, Path::new(""), &mut files)?;
     if identity(&files)? != job.sha256 {
         return Err(io::Error::other(
             "experiment source snapshot failed SHA-256 verification",
         ));
     }
+    let root = workspace(&source, &files, &build_key(job, &files, base))?;
+    inputs(&source, &work, &job.cwd)?;
     let mut cmd = std::process::Command::new(env::current_exe()?);
-    cmd.current_dir(work.join(&job.cwd))
+    cmd.current_dir(root.join(&job.cwd))
         .env("EASYPP_EXPERIMENT_ROOT", &work)
         .arg("run");
     if job.environment {
-        cmd.arg("--env").arg(work.join(ENV));
+        cmd.arg("--env").arg(root.join(ENV));
     }
     cmd.args(args);
     Ok(cmd)

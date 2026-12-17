@@ -341,3 +341,68 @@ fn ambiguous_sbatch_success_retains_the_queued_snapshot() {
             .is_file())
     );
 }
+
+#[test]
+fn arrays_share_inputs_and_builds_but_keep_private_output() {
+    use std::os::unix::fs::MetadataExt;
+    let p = Project::temporary("batch-sharing");
+    p.write(
+        "src/bin/check.c",
+        r#"#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+    FILE *f = fopen("data/input", "r");
+    FILE *out = fopen("result","wx");
+    if (!f || !out) return 2;
+    fprintf(out, "%c-%s",fgetc(f),getenv("SLURM_ARRAY_TASK_ID"));
+    return fclose(out);
+}"#,
+    );
+    p.write("data/input", "A");
+    let id = submit(&p, &["--backend", "local", "--array", "0-2%2", "--release"]);
+    let dir = p.dir.join(".easypp-experiments").join(&id);
+    let input = fs::metadata(dir.join("source/data/input")).unwrap();
+    for index in 0..3 {
+        wait(&p, &format!("{id}_{index}"), "COMPLETED");
+        let work = dir.join(format!("{index}.work"));
+        assert_eq!(
+            fs::read_to_string(work.join("result")).unwrap(),
+            format!("A-{index}")
+        );
+        assert_eq!(
+            input.ino(),
+            fs::metadata(work.join("data/input")).unwrap().ino()
+        );
+        assert!(
+            fs::metadata(work.join("data"))
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        assert!(!work.join("build").exists());
+    }
+    let builds = p.dir.join(".easypp-experiments/builds");
+    assert_eq!(fs::read_dir(&builds).unwrap().count(), 1);
+    let next = submit(
+        &p,
+        &[
+            "--backend",
+            "local",
+            "--array",
+            "0",
+            "--release",
+            "--",
+            "different parameter",
+        ],
+    );
+    wait(&p, &next, "COMPLETED");
+    assert_eq!(fs::read_dir(&builds).unwrap().count(), 1);
+    assert!(
+        !p.ok(&["logs", &format!("{next}_0")])
+            .contains("Compiling src/")
+    );
+    p.write("data/input", "B");
+    let changed = submit(&p, &["--backend", "local", "--array", "0", "--release"]);
+    wait(&p, &changed, "COMPLETED");
+    assert_eq!(fs::read_dir(builds).unwrap().count(), 2);
+}

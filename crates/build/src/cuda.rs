@@ -208,7 +208,7 @@ pub fn host_compiler_hint(diagnostics: &str) -> Option<&'static str> {
     )
 }
 
-fn visible_gpu() -> Option<(String, u16)> {
+pub fn visible_gpu() -> Option<(String, u16)> {
     let mut command = Command::new("nvidia-smi");
     command.args(["--query-gpu=name,compute_cap", "--format=csv,noheader"]);
     if let Ok(visible) = std::env::var("CUDA_VISIBLE_DEVICES") {
