@@ -65,7 +65,11 @@ set -eu
 for arg do
     if [ "$arg" = --dry-run ]; then
         echo dry-run >> easybuild-calls
-        if [ -f wrong-plan ]; then
+        if [ -f concurrently-installed ]; then
+            mkdir -p "$EASYBUILD_PREFIX/modules/all"
+            touch "$EASYBUILD_PREFIX/modules/all/provisioned"
+            echo ' * [x] /recipes/OpenMPI-3.eb (module: mpi/OpenMPI/3)'
+        elif [ -f wrong-plan ]; then
             echo ' * [ ] /recipes/Other.eb (module: lib/Other/1)'
         else
             echo ' * [ ] /recipes/OpenMPI-3.eb (module: mpi/OpenMPI/3)'
@@ -157,6 +161,17 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
     );
     p.remove("wrong-plan");
     p.remove("easybuild-calls");
+
+    p.write("concurrently-installed", "");
+    let concurrent = run(2, &[]);
+    assert!(concurrent.status.success(), "{}", text(&concurrent));
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easybuild-calls")).unwrap(),
+        "dry-run\n"
+    );
+    p.remove("easybuild-calls");
+    p.remove("concurrently-installed");
+    p.remove("prefix/modules/all/provisioned");
 
     let provisioned = run(2, &[]);
     assert!(provisioned.status.success(), "{}", text(&provisioned));
