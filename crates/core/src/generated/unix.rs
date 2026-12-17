@@ -3,7 +3,7 @@ use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path};
 
 const DIRECTORY: OFlags = OFlags::DIRECTORY
@@ -92,14 +92,22 @@ pub fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {
     publish_at(&directory, name, content.as_bytes(), true)
 }
 
-fn publish_at(
-    directory: &OwnedFd,
+/// Publish under an already opened parent, using a single filename.
+pub fn publish_at(
+    directory: &impl AsFd,
     destination: &OsStr,
     content: &[u8],
     replace: bool,
 ) -> io::Result<()> {
     use rustix::fs::{linkat, renameat, unlinkat};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    if Path::new(destination).file_name() != Some(destination) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a filename",
+        ));
+    }
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let (temporary, mut file) = loop {
@@ -148,7 +156,7 @@ pub fn create_output(path: &Path) -> io::Result<File> {
 
 /// Create a new file under an opened parent. The caller supplies a single filename.
 pub fn create_new_at(
-    dir: &OwnedFd,
+    dir: &impl AsFd,
     name: impl rustix::path::Arg,
     mode: Mode,
 ) -> rustix::io::Result<File> {
@@ -216,6 +224,17 @@ fn regular_file(fd: OwnedFd, error: &'static str) -> io::Result<File> {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn publication_requires_a_single_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = File::open(dir.path()).unwrap();
+        for name in ["../outside", "nested/file", ".", "/absolute", ""] {
+            let err = publish_at(&parent, OsStr::new(name), b"", false).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]

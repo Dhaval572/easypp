@@ -1,6 +1,8 @@
 //! Bounded storage for completed array task records.
 use super::*;
+use rustix::fs::{AtFlags, unlinkat};
 use std::collections::BTreeMap;
+use std::os::fd::AsFd;
 
 type Group = BTreeMap<u32, Task>;
 
@@ -17,10 +19,16 @@ fn saved(path: &Path) -> io::Result<Option<Group>> {
 
 // Publish the complete group before unlinking individual files. Readers
 // prefer the published group even if cleanup was interrupted.
-fn publish(dir: &Path, path: &Path, records: &Group) -> io::Result<()> {
-    generated::publish_bytes(path, &serde_json::to_vec(records)?, false)?;
+fn publish(dir: &impl AsFd, path: &Path, records: &Group) -> io::Result<()> {
+    // Keep publication and cleanup relative to the same verified directory.
+    generated::publish_at(
+        dir,
+        path.file_name().unwrap(),
+        &serde_json::to_vec(records)?,
+        false,
+    )?;
     for &i in records.keys() {
-        generated::remove_file(&task_path(dir, Some(i)).with_extension("json"))?;
+        unlinkat(dir, format!("{i}.json"), AtFlags::empty())?;
     }
     Ok(())
 }
@@ -38,6 +46,7 @@ fn collect(dir: &Path, indices: &[Option<u32>]) -> io::Result<Group> {
 
 // The local supervisor runs this after all workers have joined.
 pub(super) fn pack(dir: &Path, tasks: &[Option<u32>]) -> io::Result<()> {
+    let fd = generated::open_directory(dir, false)?;
     for group in tasks.chunk_by(|a, b| a.map(Array::group) == b.map(Array::group)) {
         if group.len() < 2 {
             continue;
@@ -46,7 +55,7 @@ pub(super) fn pack(dir: &Path, tasks: &[Option<u32>]) -> io::Result<()> {
         if records.values().any(|t| t.finished.is_none()) {
             return Err(io::Error::other("unfinished array task"));
         }
-        publish(dir, &group_path(dir, group[0].unwrap()), &records)?;
+        publish(&fd, &group_path(dir, group[0].unwrap()), &records)?;
     }
     Ok(())
 }
@@ -63,7 +72,7 @@ fn compact(dir: &Path, path: &Path, indices: &[Option<u32>]) -> io::Result<Optio
     }
     let records = collect(dir, indices)?;
     if records.values().all(|t| t.finished.is_some())
-        && let Err(e) = publish(dir, path, &records)
+        && let Err(e) = publish(&lock, path, &records)
     {
         easypp_core::ui::warn(&format!("could not compact {}: {e}", path.display()));
     }
@@ -150,4 +159,44 @@ pub(super) fn save(base: &Path, index: Option<u32>, task: &Task) -> io::Result<(
     }
     group.insert(i, task.clone());
     generated::publish_bytes(&packed, &serde_json::to_vec(&group)?, true)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn concurrent_restarts_preserve_other_indices() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let indices = [Some(0), Some(2), Some(5), Some(99)];
+    for i in indices.into_iter().flatten() {
+        fs::write(
+            dir.join(format!("{i}.json")),
+            r#"{"state":"COMPLETED","finished":1,"future":42}"#,
+        )
+        .unwrap();
+    }
+    let path = group_path(dir, 0);
+    let lock = fs::File::open(dir).unwrap();
+    lock.lock().unwrap();
+    assert!(compact(dir, &path, &indices).unwrap().is_none());
+    assert!(!path.exists());
+    drop(lock);
+    compact(dir, &path, &indices).unwrap().unwrap();
+    std::thread::scope(|scope| {
+        for i in [0, 2, 5] {
+            scope.spawn(move || {
+                let base = task_path(dir, Some(i));
+                let mut task = Records::load(&base, Some(i)).unwrap();
+                task.restart_count = 2;
+                save(&base, Some(i), &task).unwrap();
+                task.restart_count = 1;
+                assert!(save(&base, Some(i), &task).is_err());
+            });
+        }
+    });
+    let group = saved(&path).unwrap().unwrap();
+    assert_eq!(group.len(), 4);
+    for (index, task) in group {
+        assert_eq!(task.restart_count, if index == 99 { 0 } else { 2 });
+        assert_eq!(task.extra["future"], 42);
+    }
 }
