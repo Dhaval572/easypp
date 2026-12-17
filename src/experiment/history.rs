@@ -69,6 +69,62 @@ pub(super) fn state(base: &Path) -> io::Result<Task> {
     }
 }
 
+// A numeric ID can name a different job on another scheduler, or be reused
+// on the same one. Include preparation jobs even if array submission failed.
+pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
+    let (parent, index) = match id.split_once('_') {
+        Some((job, task)) => (job, Some(task.parse::<u32>().map_err(io::Error::other)?)),
+        None => (id, None),
+    };
+    let mut matched = false;
+    let mut expected = None;
+    for (dir, job, _) in records(root, None)? {
+        if job.backend != "slurm" {
+            continue;
+        }
+        let preparation = job.build_job_id.is_some_and(|n| n.to_string() == parent);
+        if !preparation && job.id != parent {
+            continue;
+        }
+        if matched {
+            return Err(io::Error::other(format!(
+                "ambiguous Slurm job {id} in project history. Check squeue on the intended cluster before cancelling."
+            )));
+        }
+        matched = true;
+        if index.is_some() && (preparation || !tasks(&job, None)?.contains(&index)) {
+            return Err(io::Error::other(format!(
+                "unknown task {id} for recorded Slurm job {parent}"
+            )));
+        }
+        expected = if preparation {
+            job.build_cluster
+        } else {
+            job.cluster
+        };
+        if expected.is_none() {
+            // Older records may only identify the cluster inside an allocation.
+            let base = if preparation || (index.is_none() && job.array.is_some()) {
+                dir.join("prepare")
+            } else {
+                task_path(&dir, index)
+            };
+            expected = accounting::cluster_of(&state(&base)?).map(str::to_owned);
+        }
+    }
+    if let Some(expected) = expected {
+        let current = slurm::cluster_name().ok_or_else(|| io::Error::other(format!(
+            "cannot verify the active Slurm cluster for job {id} on {expected}. Check scontrol show config and SLURM_CLUSTERS."
+        )))?;
+        if current != expected {
+            return Err(io::Error::other(format!(
+                "Slurm job {id} was recorded on {expected}. Refusing to cancel it on {current}."
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn status(id: Option<&str>, json: bool, builds: bool) -> Result<ExitCode, String> {
     if builds {
         list_builds(&project()?, id, json).map_err(|e| e.to_string())?;

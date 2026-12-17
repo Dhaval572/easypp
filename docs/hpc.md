@@ -193,11 +193,14 @@ requirements and the limits of reproducibility.
 
 - `easypp status` shows project history. With a numeric ID it queries
   `squeue` and falls back to `sacct` after the job leaves the queue.
-  Use `--json` to see build provenance and available per-step accounting.
+  Use `--json` to see build provenance and available per-step accounting
+  for all matching submissions, including IDs shared by different clusters.
 - `easypp logs 123` reads `slurm-123.out` in the project root once the
   job starts. Without an ID, easypp shows the most recently modified log.
 - `easypp cancel 123` asks Slurm to cancel job 123 if it is named `easypp`.
-  Check the ID first. The name is shared across projects.
+  In a project, easypp checks for duplicate IDs and verifies the recorded
+  cluster when known. [Check the ID first](experiments.md#arrays-and-cancellation).
+  The name is shared across projects.
 
 For a parameter sweep, `easypp submit --array 0-15%4 --release simulation`
 queues one preparation job followed by 16 tasks with at most four running

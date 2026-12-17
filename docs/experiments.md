@@ -67,6 +67,13 @@ the first worker builds and subsequent workers reuse that executable.
   Cancelling a Slurm array leaves the independent preparation job alone.
   You can cancel a pending or running preparation job by its own ID.
 
+In a project, easypp refuses to cancel a Slurm ID that matches multiple
+submissions or an index outside the recorded array. When the submission
+or its allocation identifies a cluster, easypp also requires a matching
+active cluster. Check `scontrol show config` and `SLURM_CLUSTERS` if they
+disagree. For jobs outside project history and old records without a
+cluster, the job name and numeric ID remain the only checks.
+
 The local supervisor runs without terminal input. It cannot resume after
 a reboot. An unfinished task whose supervisor has exited is reported as
 `INTERRUPTED`. If an application detaches into its own session, it can
@@ -192,15 +199,19 @@ preparation job or a task produced the report, work performed and CPU.
 `reused` means all job counts are zero. Older reports show `work unknown`.
 Pending builds without a report have no row.
 
-With `--json`, each row in the array contains `schema_version`, `job`, the
+With `--json`, each row contains `schema_version`, `job`, `cluster` (when known), the
 full `build_key`, a `preparation` boolean and the saved `build` report.
 Use this view to count compilation across an array without summing a
 shared report once per task.
 
 `easypp status` shows project history. For a numeric ID with Slurm available,
-`easypp status ID` queries the live queue and falls back to accounting.
+`easypp status ID` queries the active scheduler's queue and falls back to
+accounting. Use `easypp status ID --json` to see all matching submissions
+in a shared project, including ones from other clusters.
 `easypp logs` prints the most recently modified matching log in the project.
 The log may be unavailable until the task starts.
+Slurm output filenames use numeric IDs. Jobs with the same ID in a
+shared checkout can write to the same log.
 
 `easypp status ID --json` streams a JSON array with one record per matching
 submission. Omit the ID to include project history. For a large array,
@@ -213,6 +224,7 @@ stream. The first schema version provides these fields.
 | --- | --- |
 | `directory` | Experiment directory containing `source/`, `files.json` and `job.json` |
 | `submission` | Backend, job ID, target, array specification, relative working directory, run arguments, easypp version, Git HEAD when available, source digest and Unix submission time |
+| `submission.cluster`, `submission.build_cluster` | Slurm clusters for the job and its separate preparation job, when known |
 | `preparation` | Slurm array build job ID, log path, execution state and available accounting |
 | `preparation.build` | Build report from the Slurm preparation job, when available |
 | `tasks[].execution` | State, Unix start and finish times, exit code, build key, execution allocation and available resource usage |
@@ -244,5 +256,9 @@ with CPU times in microseconds and peak resident memory in KiB. Slurm
 usage comes from `sacct` and preserves the scheduler's time and memory
 units for each step. Run `status --json` on the submitting cluster after
 completion to save available accounting data before the site expires it.
+Easypp matches jobs and steps by cluster and ID. For older submissions,
+it looks for the cluster in the allocation or cached accounting. If the
+cluster is unknown and multiple clusters return the same ID, easypp
+skips the ambiguous live data.
 Fields can be absent while a task is queued, after a failed build or
 when accounting is unavailable.

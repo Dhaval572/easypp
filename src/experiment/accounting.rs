@@ -28,7 +28,7 @@ fn save_group(dir: &Path, path: &Path, updates: Records) -> io::Result<()> {
     generated::publish_bytes(path, &serde_json::to_vec(&saved)?, true)
 }
 
-fn cluster_of(task: &Task) -> Option<&str> {
+pub(super) fn cluster_of(task: &Task) -> Option<&str> {
     task.allocation.as_ref()?["SLURM_CLUSTER_NAME"].as_str()
 }
 

@@ -32,30 +32,34 @@ pub struct Submitted {
 pub fn cluster_name() -> Option<String> {
     static NAME: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
         if let Some(target) = env::var("SLURM_CLUSTERS").ok().filter(|s| !s.is_empty()) {
-            return (!target.contains(',') && target != "all").then_some(target);
+            return (!target.contains(',') && !target.eq_ignore_ascii_case("all"))
+                .then_some(target);
         }
-        if let Some(name) = env::var("SLURM_CLUSTER_NAME")
-            .ok()
-            .filter(|s| !s.is_empty())
-        {
-            return Some(name);
-        }
-        let out = Command::new("scontrol")
-            .args(["show", "config"])
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .find_map(|line| {
-                let (field, value) = line.split_once('=')?;
-                (field.trim() == "ClusterName" && !value.trim().is_empty())
-                    .then(|| value.trim().to_owned())
-            })
+        // An inherited allocation variable can describe a previous login.
+        controller_cluster().or_else(|| {
+            env::var("SLURM_CLUSTER_NAME")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
     });
     NAME.clone()
+}
+
+fn controller_cluster() -> Option<String> {
+    let out = Command::new("scontrol")
+        .args(["show", "config"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| {
+            let (field, value) = line.split_once('=')?;
+            (field.trim() == "ClusterName" && !value.trim().is_empty())
+                .then(|| value.trim().to_owned())
+        })
 }
 
 pub fn submit(

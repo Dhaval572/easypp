@@ -346,6 +346,55 @@ echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
 }
 
 #[test]
+fn slurm_cancel_checks_the_project_cluster_before_invoking_scancel() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("cancel-cluster");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write(
+        "tools/sbatch",
+        "#!/bin/sh\ncase $* in *--array=*) echo '89;iris';; *) echo '88;iris';; esac\n",
+    );
+    p.write("tools/scancel", "#!/bin/sh\necho \"$*\" >> cancelled\n");
+    for tool in ["sbatch", "scancel"] {
+        fs::set_permissions(
+            p.dir.join("tools").join(tool),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let run = |cluster: &str, args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("PATH", p.dir.join("tools"))
+            .env("SLURM_CLUSTERS", cluster)
+            .env_remove("SLURM_CLUSTER_NAME")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let submit = || assert!(run("iris", &["submit", "--array", "0-2"]).status.success());
+    submit();
+    for job in ["88", "89", "89_0"] {
+        let out = run("aion", &["cancel", job]);
+        assert!(!out.status.success());
+        assert!(text(&out).contains("iris") && text(&out).contains("aion"));
+    }
+    for target in ["", "iris,aion", "all"] {
+        assert!(!run(target, &["cancel", "89"]).status.success());
+    }
+    assert!(!run("iris", &["cancel", "89_3"]).status.success());
+    assert!(!p.exists("cancelled"));
+    assert!(run("iris", &["cancel", "89_0"]).status.success());
+    submit();
+    let out = run("iris", &["cancel", "89_0"]);
+    assert!(!out.status.success() && text(&out).contains("ambiguous"));
+    assert_eq!(
+        fs::read_to_string(p.dir.join("cancelled")).unwrap(),
+        "--name=easypp 89_0\n"
+    );
+}
+
+#[test]
 fn slurm_provenance_keeps_scheduler_accounting_after_the_queue_disappears() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-accounting");

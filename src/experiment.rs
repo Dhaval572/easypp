@@ -272,6 +272,9 @@ fn task_path(dir: &Path, index: Option<u32>) -> PathBuf {
 
 pub fn cancel(id: &str) -> Result<ExitCode, String> {
     if !id.starts_with(LOCAL) {
+        if let Ok(root) = project() {
+            history::check_cancel_target(&root, id).map_err(|e| e.to_string())?;
+        }
         return slurm::cancel(id).map(crate::exit_code);
     }
     local::cancel(&project()?, id).map_err(|e| e.to_string())?;
