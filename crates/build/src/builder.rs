@@ -2,7 +2,7 @@
 //!
 //! Every output (object, archive, executable) gets a stamp holding the
 //! command and output metadata. Rebuild when a product is missing or changed,
-//! when its command changed, or when any input is newer than it. For objects
+//! when its command changed, or when any input changed since the command started. For objects
 //! the inputs come from the depfile clang writes (`-MD`), so editing a
 //! header rebuilds everything that includes it.
 
@@ -32,7 +32,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const STAMPS_DIR: &str = ".easypp-stamps";
 
@@ -668,6 +668,7 @@ pub fn run_step(
     opts: &Options,
     step: Step<'_>,
 ) -> Result<(), String> {
+    let started = SystemTime::now();
     let out = run_command(
         output,
         additional_outputs,
@@ -693,7 +694,7 @@ pub fn run_step(
             output.display()
         ));
     }
-    record_outputs(output, additional_outputs, cmd)
+    record_outputs(output, additional_outputs, cmd, started)
 }
 
 /// Publish a byte-for-byte copy using the same output and stamp checks as other steps.
@@ -704,6 +705,7 @@ pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), S
     }
     ui::status("Copying", &output.display().to_string());
     prepare_outputs(output, &[])?;
+    let started = SystemTime::now();
     let bytes = fs::read(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
     generated::publish_bytes(output, &bytes, false).map_err(|e| {
         format!(
@@ -712,7 +714,7 @@ pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), S
             output.display()
         )
     })?;
-    record_outputs(output, &[], &cmd)
+    record_outputs(output, &[], &cmd, started)
 }
 
 fn print_diagnostics(out: &Output, capture_stdout: bool) {
@@ -870,13 +872,20 @@ fn record_outputs(
     output: &Path,
     additional_outputs: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
+    started: SystemTime,
 ) -> Result<(), String> {
     let (_, state) = output_state(output, additional_outputs)
         .map_err(|e| format!("`{}` {e}", cmd[0].as_ref().to_string_lossy()))?;
+    // An input edited after the compiler read it can still be older than
+    // the object. Use the start of the command as the cutoff on the next build.
+    let started = started
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
     let stamp = stamp_path(output);
     generated::publish(
         &stamp,
-        &format!("{state:016x}\n{}", command_stamp(cmd)),
+        &format!("{state:016x} {started}\n{}", command_stamp(cmd)),
         true,
     )
     .map_err(|e| format!("cannot record command stamp {}: {e}", stamp.display()))
@@ -951,7 +960,7 @@ pub fn up_to_date(
     cmd: &[impl AsRef<OsStr>],
     inputs: &[PathBuf],
 ) -> bool {
-    check_freshness(opts, output, additional, cmd, inputs, None)
+    check_freshness(opts, output, additional, cmd, inputs, None).is_some()
 }
 
 /// Reuse input observations while planning ordinary compilation. Code
@@ -969,22 +978,28 @@ fn check_freshness(
     cmd: &[impl AsRef<OsStr>],
     inputs: &[PathBuf],
     mut cache: Option<&mut Freshness>,
-) -> bool {
+) -> Option<SystemTime> {
     let Ok((built, state)) = output_state(output, additional) else {
         opts.explain_rebuild(output, "missing or inaccessible output");
-        return false;
+        return None;
     };
     let Ok(recorded) = generated::read_text(&stamp_path(output)) else {
         opts.explain_rebuild(output, "missing or unreadable command stamp");
-        return false;
+        return None;
     };
-    let Some((saved, recorded)) = recorded.split_once('\n') else {
+    let parse_stamp = || {
+        let (header, command) = recorded.split_once('\n')?;
+        let (state, nanos) = header.split_once(' ')?;
+        let started = UNIX_EPOCH.checked_add(Duration::from_nanos(nanos.parse().ok()?))?;
+        Some((state, started, command))
+    };
+    let Some((saved, started, recorded)) = parse_stamp() else {
         opts.explain_rebuild(output, "invalid command stamp");
-        return false;
+        return None;
     };
     if u64::from_str_radix(saved, 16) != Ok(state) {
         opts.explain_rebuild(output, "output or auxiliary file changed");
-        return false;
+        return None;
     }
     let stamp = match &mut cache {
         None => command_stamp(cmd),
@@ -1023,24 +1038,25 @@ fn check_freshness(
                 opts.explain_rebuild(output, reason);
             }
         }
-        return false;
+        return None;
     }
+    let cutoff = built.min(started);
     for path in inputs {
         let modified = match &mut cache {
             None => mtime(path),
             Some(cache) => cache.modified(path),
         };
         match modified {
-            Some(time) if time <= built => continue,
+            Some(time) if time <= cutoff => continue,
             Some(_) => opts.explain_rebuild(output, format_args!("newer input {}", path.display())),
             None => opts.explain_rebuild(
                 output,
                 format_args!("missing or inaccessible input {}", path.display()),
             ),
         }
-        return false;
+        return None;
     }
-    true
+    Some(cutoff)
 }
 
 impl Freshness {

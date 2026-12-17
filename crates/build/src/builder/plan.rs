@@ -436,10 +436,17 @@ pub(super) fn run_codegen(
 }
 
 fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
-    if super::up_to_date(opts, &s.output, &s.additional_outputs, &s.cmd, &s.inputs) {
+    if let Some(cutoff) = super::check_freshness(
+        opts,
+        &s.output,
+        &s.additional_outputs,
+        &s.cmd,
+        &s.inputs,
+        None,
+    ) {
         if s.depfile
             .as_ref()
-            .is_some_and(|path| depfile_stale(path, &s.output, s.tool))
+            .is_some_and(|path| depfile_stale(path, cutoff, s.tool))
             || (s.track_auxiliary
                 && auxiliary_outputs(&s.output)
                     .is_none_or(|paths| paths.iter().any(|path| !path.is_file())))
@@ -463,11 +470,11 @@ fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
     })
 }
 
-fn depfile_stale(path: &Path, output: &Path, tool: &str) -> bool {
-    let (Some(built), Ok(contents)) = (mtime(output), generated::read_text(path)) else {
+fn depfile_stale(path: &Path, cutoff: SystemTime, tool: &str) -> bool {
+    let Ok(contents) = generated::read_text(path) else {
         return true;
     };
-    let stale = |input: &Path| mtime(input).is_none_or(|modified| modified > built);
+    let stale = |input: &Path| mtime(input).is_none_or(|modified| modified > cutoff);
     match tool {
         "protoc" => protobuf::depfile_paths(&contents).is_none_or(|mut inputs| inputs.any(stale)),
         "qsb" => qt::shaders::depfile_paths(&contents).is_none_or(|mut inputs| inputs.any(stale)),

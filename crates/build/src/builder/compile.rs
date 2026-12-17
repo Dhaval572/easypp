@@ -93,7 +93,7 @@ fn compiler_job(
     additional_outputs.extend(bmi);
     if let Ok(mut inputs) = depfile::read(&additional_outputs[0]) {
         inputs.extend(module_inputs);
-        if check_freshness(opts, &output, &additional_outputs, &cmd, &inputs, freshness) {
+        if check_freshness(opts, &output, &additional_outputs, &cmd, &inputs, freshness).is_some() {
             return None;
         }
     } else {

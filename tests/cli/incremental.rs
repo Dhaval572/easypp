@@ -36,6 +36,47 @@ fn executable_names_cannot_collide_with_command_stamps() {
 }
 
 #[test]
+fn catches_a_header_edited_between_compilation_and_object_publication() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("edit-during-compile");
+    p.write("src/bin/value.h", "#define VALUE 11\n")
+        .write(
+            "src/bin/app.c",
+            "#include \"value.h\"\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+        )
+        .write("clang", r#"#!/bin/sh
+clang "$@" || exit 1
+case " $* " in
+    *" -c src/bin/app.c "*)
+        if [ ! -e changed ]; then
+            echo '#define VALUE 42' >src/bin/value.h
+            touch changed
+            touch build/release/obj/bin/app.c.o
+        fi ;;
+esac
+"#);
+    let compiler = p.dir.join("clang");
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = || {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .args(["run", "--release"])
+            .env("CC", &compiler)
+            .env("CCACHE_DISABLE", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    assert!(run().contains("11\n"));
+    assert!(p.exists("changed"));
+    let rebuilt = run();
+    assert!(rebuilt.contains("42\n"), "{rebuilt}");
+    assert!(!run().contains("Compiling"));
+}
+
+#[test]
 fn rebuilds_after_dependency_file_is_truncated() {
     let p = Project::temporary("short-depfile");
     p.write("src/bin/value.h", "#define VALUE 11\n");

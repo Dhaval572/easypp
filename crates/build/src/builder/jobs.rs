@@ -80,6 +80,7 @@ impl<'a> JobRunner<'a> {
         if job.track_auxiliary {
             prune_outputs(job.output.parent().unwrap(), &HashSet::new());
         }
+        let started = std::time::SystemTime::now();
         let out = run_command(
             &job.output,
             &job.additional_outputs,
@@ -111,7 +112,7 @@ impl<'a> JobRunner<'a> {
         if job.track_auxiliary {
             record_auxiliary(&job.output, &job.additional_outputs)?;
         }
-        record_outputs(&job.output, &job.additional_outputs, &job.cmd)?;
+        record_outputs(&job.output, &job.additional_outputs, &job.cmd, started)?;
         Ok(true)
     }
 
