@@ -1,9 +1,7 @@
 //! Compiler commands and incremental compilation of sources, modules, and header units.
 
 use super::jobs::{Job, JobRunner, run_jobs};
-use super::{
-    bmi_path, check_freshness, depfile_path, native_sanitizer_flags, object_path, path_str,
-};
+use super::{bmi_path, depfile_path, native_sanitizer_flags, object_path, path_str};
 use crate::project::Project;
 use easypp_core::{
     depfile, generated, layout::LIBS_DIR, options::Options, parallel, source::Lang, toolchain,
@@ -93,7 +91,10 @@ fn compiler_job(
     additional_outputs.extend(bmi);
     if let Ok(mut inputs) = depfile::read(&additional_outputs[0]) {
         inputs.extend(module_inputs);
-        if check_freshness(opts, &output, &additional_outputs, &cmd, &inputs, freshness).is_some() {
+        if freshness
+            .unwrap_or(&mut super::Freshness::default())
+            .compiler_up_to_date(opts, &output, &additional_outputs, &cmd, &inputs)
+        {
             return None;
         }
     } else {

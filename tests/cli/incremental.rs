@@ -77,6 +77,48 @@ esac
 }
 
 #[test]
+fn newly_visible_headers_change_optional_and_shadowed_includes() {
+    for (include, added) in [
+        ("#include \"value.h\"", "src/bin/value.h"),
+        ("#include <value.h>", "first/value.h"),
+        (
+            "#if __has_include(\"optional.h\")\n#include \"optional.h\"\n#else\n#define VALUE 11\n#endif",
+            "src/bin/optional.h",
+        ),
+    ] {
+        let p = Project::temporary("new-header");
+        p.write("fallback/value.h", "#define VALUE 11\n").write(
+            "src/bin/app.c",
+            &format!(
+                "{include}\n#include <stdio.h>\nint main(void) {{ printf(\"%d\\n\", VALUE); }}\n"
+            ),
+        );
+        let run = || {
+            let out = Command::new(easypp())
+                .current_dir(&p.dir)
+                .args(["run", "--release"])
+                .env("CPPFLAGS", "-Ifirst -Ifallback")
+                .env("CCACHE_DIR", p.dir.join("ccache"))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+            text(&out)
+        };
+        assert!(run().contains("11\n"));
+        if include.starts_with("#include") {
+            p.write("src/bin/CMakeLists.txt", "# unrelated sibling\n");
+            assert!(!run().contains("Compiling"));
+        }
+        p.write(added, "#define VALUE 42\n");
+        let changed = run();
+        assert!(changed.contains("42\n"), "{include}: {changed}");
+        assert!(!run().contains("Compiling"));
+        p.remove(added);
+        assert!(run().contains("11\n"));
+    }
+}
+
+#[test]
 fn rebuilds_after_dependency_file_is_truncated() {
     let p = Project::temporary("short-depfile");
     p.write("src/bin/value.h", "#define VALUE 11\n");

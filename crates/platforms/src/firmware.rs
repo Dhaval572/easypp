@@ -346,7 +346,10 @@ fn compile(
     }
     let additional = std::slice::from_ref(&depfile);
     match depfile::read(&depfile) {
-        Ok(inputs) if builder::up_to_date(opts, object, additional, &cmd, &inputs) => {
+        Ok(inputs)
+            if builder::Freshness::default()
+                .compiler_up_to_date(opts, object, additional, &cmd, &inputs) =>
+        {
             return Ok(inputs);
         }
         Err(_) => opts.explain_rebuild(object, "missing or unreadable dependency file"),

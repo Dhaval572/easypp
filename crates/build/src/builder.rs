@@ -2,9 +2,8 @@
 //!
 //! Every output (object, archive, executable) gets a stamp holding the
 //! command and output metadata. Rebuild when a product is missing or changed,
-//! when its command changed, or when any input changed since the command started. For objects
-//! the inputs come from the depfile clang writes (`-MD`), so editing a
-//! header rebuilds everything that includes it.
+//! when its command changed, or when inputs changed since the command
+//! started. For objects, track both Clang's depfile and header search paths.
 
 mod archive;
 mod compile;
@@ -966,7 +965,7 @@ pub fn up_to_date(
 /// Reuse input observations while planning ordinary compilation. Code
 /// generation has completed and compiler jobs have not started yet.
 #[derive(Default)]
-struct Freshness {
+pub struct Freshness {
     programs: HashMap<OsString, String>,
     inputs: HashMap<PathBuf, Option<SystemTime>>,
 }
@@ -1059,7 +1058,58 @@ fn check_freshness(
     Some(cutoff)
 }
 
+// A new local header can shadow a quoted include. Check the actual names
+// so e.g. exporting CMakeLists.txt beside a source doesn't invalidate it.
+fn local_header_may_have_changed(input: &Path, dir: &Path) -> bool {
+    use easypp_core::source::{MACRO_INCLUDE, include_tokens};
+    let Ok(text) = generated::open_regular(input).and_then(std::io::read_to_string) else {
+        return true;
+    };
+    text.contains("__has_include")
+        || include_tokens(&text).iter().any(|token| {
+            token == MACRO_INCLUDE
+                || token
+                    .strip_prefix('"')
+                    .is_some_and(|name| dir.join(name).is_file())
+        })
+}
+
 impl Freshness {
+    pub fn compiler_up_to_date(
+        &mut self,
+        opts: &Options,
+        output: &Path,
+        additional: &[PathBuf],
+        cmd: &[String],
+        inputs: &[PathBuf],
+    ) -> bool {
+        let Some(cutoff) = check_freshness(opts, output, additional, cmd, inputs, Some(self))
+        else {
+            return false;
+        };
+        // A depfile cannot name a header that did not exist last time.
+        // Quoted includes also search the including file's own directory.
+        let mut changed = |dir: &Path| self.modified(dir).is_some_and(|time| time > cutoff);
+        let explicit = crate::cache::include_dirs(cmd).find(|dir| changed(dir));
+        let local = || {
+            inputs.iter().find_map(|input| {
+                let dir = input.parent()?;
+                (dir.starts_with("src")
+                    && changed(dir)
+                    && local_header_may_have_changed(input, dir))
+                .then_some(dir)
+            })
+        };
+        if let Some(dir) = explicit.or_else(local) {
+            opts.explain_rebuild(
+                output,
+                format_args!("header search directory changed: {}", dir.display()),
+            );
+            return false;
+        }
+        true
+    }
+
     fn modified(&mut self, path: &Path) -> Option<SystemTime> {
         if let Some(time) = self.inputs.get(path) {
             return *time;

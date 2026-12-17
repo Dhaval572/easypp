@@ -445,9 +445,26 @@ To select the settings from a separate file for one build, run
   a new `ui_form.h` exists as soon as `form.ui` is saved.
   Commands that update one project take turns, including builds, watch
   refreshes, and cleanup.
+- Before reusing a result, Easypp checks the recorded command and metadata
+  for its outputs, including dependency files. If an input changes while
+  a command runs, **run the build again**. The next build compares input
+  times with the start of that command. On Unix, Easypp also checks inode
+  change times for ordinary source files, so restoring their modification
+  times usually still triggers a rebuild.
+- Adding a header beside the source that includes it or directly inside an
+  explicit include directory can change which header the compiler selects.
+  Easypp checks those directories even if the previous depfile omitted the
+  new header. The linker also tracks explicit object and library paths and
+  library candidates in directories supplied through `-L`.
+- Use `easypp clean` after changing implicit toolchain search paths, replacing
+  a sysroot, or adding headers deep inside an existing include tree if you
+  suspect a stale result. The checks use filesystem metadata. Keep the build
+  directory private and discard it if you cannot trust its contents.
 - easypp uses a **compiler cache** automatically when `ccache` or `sccache`
   is on `PATH`. With both installed, easypp uses `ccache` for ordinary compilation
-  and `sccache` for C++ modules and header units. Module cache entries are
+  and `sccache` for C++ modules and header units. Easypp disables `ccache`
+  direct mode so preprocessing can detect newly visible headers on cache hits.
+  Module cache entries are
   scoped to a checkout because compiled interfaces can embed absolute paths.
   When neither is available,
   the first compilation prints `Missing cached build, building from scratch`.
