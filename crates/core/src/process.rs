@@ -99,6 +99,28 @@ pub fn executable_in_path(program: &str) -> Option<PathBuf> {
         .and_then(|path| std::path::absolute(path).ok())
 }
 
+/// Resolve a compiler driver without picking a ccache or sccache masquerade.
+/// Some distributions put compiler-named cache symlinks earlier on PATH.
+pub fn compiler_in_path(program: &str) -> Option<PathBuf> {
+    if Path::new(program).components().count() > 1 {
+        return Path::new(program).is_file().then(|| PathBuf::from(program));
+    }
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths).find_map(|dir| {
+        let path = executable_file(&dir.join(program))?;
+        let path = std::path::absolute(path).ok()?;
+        let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if matches!(
+            canonical.file_name().and_then(OsStr::to_str),
+            Some("ccache" | "sccache")
+        ) {
+            None
+        } else {
+            Some(path)
+        }
+    })
+}
+
 #[cfg(unix)]
 fn executable_file(path: &Path) -> Option<PathBuf> {
     (path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok())
