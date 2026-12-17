@@ -15,6 +15,13 @@ pub const BIN_DIR: &str = "src/bin";
 pub const TESTS_DIR: &str = "src/tests";
 pub const THIRDPARTY_DIR: &str = "src/thirdparty";
 
+pub(crate) const LOCKED_PROJECTS: &str = "EASYPP_LOCKED_PROJECTS";
+
+pub(crate) struct ProjectLock {
+    pub file: File,
+    pub ancestors: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ExecutableSelection {
     pub binaries: bool,
@@ -63,20 +70,49 @@ impl ExecutableSelection {
 /// Keep generated state consistent across commands. The root directory lock
 /// survives `easypp clean` and covers the compilation database shared by profiles.
 pub fn lock(root: &Path) -> Result<File, String> {
+    Ok(lock_project(root)?.file)
+}
+
+pub(crate) fn lock_project(root: &Path) -> Result<ProjectLock, String> {
     let error = |e| format!("cannot lock project {}: {e}", root.display());
     #[cfg(unix)]
     let file = File::open(root).map_err(error)?;
     #[cfg(windows)]
     let file = crate::generated::open_lockfile(&root.join(".easypp.lock")).map_err(error)?;
+    // A hook can close inherited descriptors and still be waiting for its
+    // child. Pass the chain of locked projects through its environment too.
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().map_err(error)?;
+        format!("{}:{}", meta.dev(), meta.ino())
+    };
+    #[cfg(windows)]
+    let id = {
+        let mut hash = std::hash::DefaultHasher::new();
+        root.canonicalize().map_err(error)?.hash(&mut hash);
+        hash.finish().to_string()
+    };
+    let mut ancestors = std::env::var(LOCKED_PROJECTS).unwrap_or_default();
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
+            if ancestors.split(',').any(|entry| entry == id) {
+                return Err(format!(
+                    "recursive easypp command in {} would wait for its parent. Build host tools in a separate project.",
+                    root.display()
+                ));
+            }
             ui::status("Waiting", "for another easypp operation in this project");
             file.lock().map_err(error)?;
         }
         Err(TryLockError::Error(e)) => return Err(error(e)),
     }
-    Ok(file)
+    if !ancestors.is_empty() {
+        ancestors.push(',');
+    }
+    ancestors.push_str(&id);
+    Ok(ProjectLock { file, ancestors })
 }
 
 /// Walks up from `start` to the first folder that looks like a project.

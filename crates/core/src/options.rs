@@ -26,7 +26,7 @@ pub struct Options {
     pub cross: Option<cross::Target>,
     pub kernel_build: Option<PathBuf>,
     pub board: Option<String>,
-    project_lock: Option<Arc<File>>,
+    project_lock: Option<Arc<layout::ProjectLock>>,
     compiler_caches: OnceLock<CompilerCaches>,
 }
 
@@ -58,12 +58,12 @@ impl Options {
     }
 
     pub fn lock_project(&mut self, root: &Path) -> Result<(), String> {
-        self.project_lock = Some(Arc::new(layout::lock(root)?));
+        self.project_lock = Some(Arc::new(layout::lock_project(root)?));
         Ok(())
     }
 
     pub fn project_lock(&self) -> Option<&File> {
-        self.project_lock.as_deref()
+        self.project_lock.as_ref().map(|lock| &lock.file)
     }
 
     pub fn release_project(&mut self) {
@@ -78,16 +78,19 @@ impl Options {
 
     /// A writer must hold the project lock until it exits, even if easypp dies.
     pub fn build_command(&self, program: impl AsRef<OsStr>) -> Command {
-        #[allow(unused_mut)]
         let mut command = Command::new(program);
+        let Some(lock) = &self.project_lock else {
+            return command;
+        };
+        command.env(layout::LOCKED_PROJECTS, &lock.ancestors);
         #[cfg(unix)]
-        if let Some(lock) = &self.project_lock {
+        {
             let lock = Arc::clone(lock);
             // SAFETY: The child only calls fcntl on the live lock descriptor.
             // Changing its close-on-exec flag here leaves the parent's flag intact.
             unsafe {
                 command.pre_exec(move || {
-                    rustix::io::fcntl_setfd(&*lock, rustix::io::FdFlags::empty())
+                    rustix::io::fcntl_setfd(&lock.file, rustix::io::FdFlags::empty())
                         .map_err(Into::into)
                 });
             }

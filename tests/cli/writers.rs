@@ -27,6 +27,33 @@ fn clean_never_descends_through_a_linked_build_directory() {
 }
 
 #[test]
+fn generator_can_build_a_host_tool_but_cannot_wait_on_its_parent_project() {
+    if !have("python3") {
+        return;
+    }
+    let p = Project::temporary("recursive-generator");
+    let main = "int main(void) { return 0; }\n";
+    p.write("src/bin/demo.c", main)
+        .write("tool/src/bin/host.c", main)
+        .write(
+            "easypp/generate.py",
+            r#"import json, subprocess, sys
+from pathlib import Path
+if sys.argv[1] == "plan":
+    print(json.dumps([dict(name="host", component="src/bin/demo.c", outputs=["demo.h"])]))
+else:
+    subprocess.run([sys.argv[4], "build", "--release"], cwd="tool", check=True, timeout=15)
+    subprocess.run([sys.argv[4], "clean"], cwd="src/bin", check=True, timeout=4)
+"#,
+        );
+    let error = p.fails(&["build", "--release"]);
+    assert!(p.exists("tool/build/release/bin/host"), "{error}");
+    assert!(error.contains("recursive easypp"), "{error}");
+    assert!(!error.contains("TimeoutExpired"), "{error}");
+    p.ok(&["clean"]);
+}
+
+#[test]
 fn clean_waits_for_the_project_writer_lock() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
