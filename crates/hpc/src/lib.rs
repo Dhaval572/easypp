@@ -7,6 +7,7 @@ mod discovery;
 mod easybuild;
 mod environment;
 mod hpc;
+pub mod objects;
 mod progress;
 pub mod slurm;
 

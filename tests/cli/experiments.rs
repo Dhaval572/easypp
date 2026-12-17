@@ -565,6 +565,70 @@ exec "$@"
 }
 
 #[test]
+fn submissions_share_frozen_executables_and_libraries_but_never_build_outputs() {
+    use std::os::unix::fs::MetadataExt;
+    let p = Project::temporary("launch-sharing");
+    p.write("src/libs/answer/answer.h", "int answer(void);");
+    p.write("src/libs/answer/answer.c", "int answer(void){return 42;}");
+    p.write(
+        "src/bin/check.c",
+        "#include <answer/answer.h>\nint main(void){return answer()!=42;}",
+    );
+    let history = p.dir.join(".easypp-experiments");
+    let run = |arg: &str| {
+        let id = submit(
+            &p,
+            &[
+                "--backend",
+                "local",
+                "--release",
+                "--linkage",
+                "shared",
+                "--",
+                arg,
+            ],
+        );
+        wait(&p, &id, "COMPLETED");
+        fs::read_dir(history.join(id).join("launches"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+    };
+    let first = run("one");
+    let second = run("two");
+    let build = cache_dirs(&history)
+        .pop()
+        .unwrap()
+        .join("build/shared/release");
+    for file in ["bin/check", "lib/libanswer.so"] {
+        let frozen = first.join(file).metadata().unwrap();
+        assert!(frozen.permissions().readonly());
+        assert_eq!(
+            frozen.ino(),
+            second.join(file).metadata().unwrap().ino(),
+            "{file}"
+        );
+        assert_ne!(
+            frozen.ino(),
+            build.join(file).metadata().unwrap().ino(),
+            "{file}"
+        );
+    }
+    wait_for_idle(&p);
+    p.ok(&["clean", "--unused"]);
+    assert!(!build.exists());
+    assert!(
+        Command::new(first.join("bin/check"))
+            .env("LD_LIBRARY_PATH", first.join("lib"))
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
 fn submissions_share_unchanged_files_without_linking_the_checkout() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let p = Project::temporary("batch-content");
@@ -685,7 +749,7 @@ int main(void) {
     p.fails(&["clean", "--dry-run"]);
     assert!(
         p.ok(&["clean", "--unused", "--dry-run"])
-            .contains("Would remove 1 build cache and 1 unreferenced input")
+            .contains("Would remove 1 build cache and 1 unreferenced file")
     );
     assert!(cache.exists() && orphan.exists());
     p.ok(&["clean", "--unused"]);

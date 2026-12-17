@@ -1,75 +1,7 @@
-//! Private per-user files within a project's experiment history.
+//! Storage accounting and cleanup for project-local experiments.
 use super::*;
-use sha2::{Digest, Sha256};
-use std::io::Seek;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-
-pub(super) fn objects(history: &Path) -> PathBuf {
-    history.join(format!("objects-{}", rustix::process::geteuid().as_raw()))
-}
-
-pub(super) fn store(history: &Path) -> io::Result<PathBuf> {
-    let path = objects(history);
-    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&path)
-        && e.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(e);
-    }
-    let metadata = path.symlink_metadata()?;
-    if !metadata.is_dir()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o077 != 0
-    {
-        return Err(io::Error::other(format!(
-            "expected a private experiment store at {}",
-            path.display()
-        )));
-    }
-    Ok(path)
-}
-
-// Hash before copying: an existing dataset should need no additional data
-// blocks even when a project has almost exhausted its disk quota.
-pub(super) fn freeze_file(store: &Path, from: &Path, to: &Path) -> io::Result<(String, bool)> {
-    let mut file = generated::open_regular(from)?;
-    let executable = file.metadata()?.mode() & 0o111 != 0;
-    let mode = if executable { 0o500 } else { 0o400 };
-    let mut digest = Sha256::new();
-    io::copy(&mut file, &mut digest)?;
-    let hash = format!("{:x}", digest.finalize());
-    let object = store.join(format!("{hash}.{mode:o}"));
-    if !object.try_exists()? {
-        file.rewind()?;
-        let mut temp = tempfile::NamedTempFile::new_in(to.parent().unwrap())?;
-        io::copy(&mut file, &mut temp)?;
-        temp.as_file()
-            .set_permissions(fs::Permissions::from_mode(mode))?;
-        if generated::digest(temp.path())? != hash {
-            return Err(io::Error::other(format!(
-                "{} changed during submission",
-                from.display()
-            )));
-        }
-        // Only publish complete objects. Racing submissions use the winner.
-        match fs::hard_link(temp.path(), &object) {
-            Ok(()) => {
-                fs::hard_link(&object, to)?;
-                return Ok((hash, executable));
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(e),
-        }
-    }
-    let meta = object.symlink_metadata()?;
-    if !meta.is_file() || meta.mode() & 0o7777 != mode || generated::digest(&object)? != hash {
-        return Err(io::Error::other(format!(
-            "invalid experiment object {}",
-            object.display()
-        )));
-    }
-    fs::hard_link(&object, to)?;
-    Ok((hash, executable))
-}
+use easypp_hpc::objects;
+use std::os::unix::fs::MetadataExt;
 
 // Submissions and workers can overlap. Collection must never race publication
 // or remove a workspace between preparation and launching a running task.
@@ -111,7 +43,7 @@ fn exclusive(path: &Path) -> io::Result<Option<fs::File>> {
 }
 
 pub(super) fn collect_if_due(history: &Path) {
-    if !recent(&objects(history).join(".collected"), DAY)
+    if !recent(&objects::directory(history).join(".collected"), DAY)
         && let Err(error) = remove_unused(history, false, true)
     {
         easypp_core::ui::warn(&format!("experiment cache cleanup skipped: {error}"));
@@ -252,8 +184,8 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
             builds += 1;
         }
     }
-    if generated::directory_exists(&objects(history))? {
-        for entry in fs::read_dir(store(history)?)? {
+    if generated::directory_exists(&objects::directory(history))? {
+        for entry in fs::read_dir(objects::open(history)?)? {
             let entry = entry?;
             let name = entry.file_name();
             let Some((hash, "400" | "500")) = name.to_str().and_then(|s| s.split_once('.')) else {
@@ -274,12 +206,12 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
         }
     }
     if !dry_run {
-        generated::publish(&store(history)?.join(".collected"), "", true)?;
+        generated::publish(&objects::open(history)?.join(".collected"), "", true)?;
     }
     if !automatic || builds + unused > 0 {
         let verb = if dry_run { "Would remove" } else { "Removed" };
         eprintln!(
-            "{verb} {builds} build cache{} and {unused} unreferenced input{}",
+            "{verb} {builds} build cache{} and {unused} unreferenced file{}",
             if builds == 1 { "" } else { "s" },
             if unused == 1 { "" } else { "s" }
         );

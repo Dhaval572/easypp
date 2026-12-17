@@ -8,6 +8,7 @@ description = "Environment modules and Slurm launchers for easypp"
 [dependencies]
 easypp-core.workspace = true
 easypp-deps.workspace = true
+rustix = { workspace = true, features = ["process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.10"

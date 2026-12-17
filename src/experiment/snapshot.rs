@@ -1,5 +1,6 @@
 //! Freeze inputs once. Share build products while keeping relative outputs private.
 use super::*;
+use easypp_hpc::objects;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -82,7 +83,7 @@ fn copy_tree(
             None
         } else if kind.is_file() {
             Some(if let Some((to, store)) = to {
-                storage::freeze_file(store, &entry.path(), &to.join(&path))?
+                objects::freeze(store, &entry.path(), &to.join(&path))?
             } else {
                 verified.digest(&entry, &path)?
             })
@@ -103,7 +104,7 @@ fn identity(files: &Manifest) -> io::Result<String> {
 
 pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<String> {
     let source = dir.join("source");
-    let store = storage::store(dir.parent().unwrap())?;
+    let store = objects::open(dir.parent().unwrap())?;
     let mut files = Manifest::new();
     copy_tree(
         root,
@@ -118,7 +119,7 @@ pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<
             .map_err(|e| io::Error::other(format!("cannot snapshot {}: {e}", path.display())))?;
         files.insert(
             ENV.into(),
-            Some(storage::freeze_file(&store, &path, &source.join(ENV))?),
+            Some(objects::freeze(&store, &path, &source.join(ENV))?),
         );
     }
     write(&dir.join("files.json"), &files)?;

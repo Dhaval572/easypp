@@ -1,7 +1,7 @@
 //! Build on one compute task, then launch the chosen program with Slurm.
 use crate::config::{Config, Profile};
 use crate::hpc::replay_stack;
-use crate::progress;
+use crate::{objects, progress};
 use easypp_core::{generated, ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -116,11 +116,12 @@ impl Prepared {
     }
 }
 
-// Copy under the build lock. A hard link would still change if a later
-// linker rewrote the inode. Keep bin/ and lib/ together for $ORIGIN.
+// Freeze under the build lock. Never link to mutable linker outputs.
+// Keep bin/ and lib/ together for $ORIGIN.
 fn snapshot(
     base: &Path,
     staging: &Path,
+    store: Option<&Path>,
     source: &Path,
     hashes: &mut BTreeMap<PathBuf, String>,
 ) -> io::Result<()> {
@@ -129,7 +130,7 @@ fn snapshot(
     let meta = fs::symlink_metadata(source)?;
     if meta.is_dir() {
         for entry in fs::read_dir(source)? {
-            snapshot(base, staging, &entry?.path(), hashes)?;
+            snapshot(base, staging, store, &entry?.path(), hashes)?;
         }
     } else if meta.is_file() {
         fs::create_dir_all(dest.parent().unwrap())?;
@@ -137,12 +138,17 @@ fn snapshot(
         if dest.try_exists()? {
             fs::remove_file(&dest)?;
         }
-        fs::copy(source, &dest)?;
-        fs::set_permissions(
-            &dest,
-            fs::Permissions::from_mode(meta.permissions().mode() & 0o500),
-        )?;
-        hashes.insert(relative.to_owned(), generated::digest(&dest)?);
+        let hash = if let Some(store) = store {
+            objects::freeze(store, source, &dest)?.0
+        } else {
+            fs::copy(source, &dest)?;
+            fs::set_permissions(
+                &dest,
+                fs::Permissions::from_mode(meta.permissions().mode() & 0o500),
+            )?;
+            generated::digest(&dest)?
+        };
+        hashes.insert(relative.to_owned(), hash);
     } else {
         return Err(io::Error::other(format!(
             "unexpected file type: {}",
@@ -163,6 +169,10 @@ pub fn save(
         return Ok(false);
     };
     let staging = path.parent().unwrap();
+    let store = experiment_paths(root)
+        .map(|(history, _)| objects::open(history))
+        .transpose()
+        .map_err(|e| format!("cannot open the experiment file store: {e}"))?;
     let base = executable
         .parent()
         .and_then(Path::parent)
@@ -173,7 +183,7 @@ pub fn save(
         .chain(libraries)
         .chain(share.is_dir().then_some(share))
     {
-        snapshot(base, staging, &file, &mut sha256)
+        snapshot(base, staging, store.as_deref(), &file, &mut sha256)
             .map_err(|e| format!("cannot stage {} for Slurm: {e}", file.display()))?;
     }
     let plan = Prepared {
@@ -264,14 +274,18 @@ fn job_id() -> Option<std::ffi::OsString> {
     env::var_os("SLURM_JOB_ID").filter(|job| !job.is_empty())
 }
 
-pub fn experiment_work(root: &Path) -> Option<PathBuf> {
+fn experiment_paths(root: &Path) -> Option<(&Path, PathBuf)> {
     let work = PathBuf::from(env::var_os("EASYPP_EXPERIMENT_ROOT")?);
     let history = root.parent()?.parent()?;
     (root.parent()?.ends_with("builds")
         && history.ends_with(".easypp-experiments")
         && work.parent()?.parent()? == history
         && work.extension()? == "work")
-        .then_some(work)
+        .then_some((history, work))
+}
+
+pub fn experiment_work(root: &Path) -> Option<PathBuf> {
+    experiment_paths(root).map(|(_, work)| work)
 }
 
 pub fn build_only(root: &Path) -> bool {

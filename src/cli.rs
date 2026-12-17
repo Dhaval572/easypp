@@ -290,7 +290,7 @@ pub enum Actions {
     Watch,
     /// Remove build artifacts and generated dependency metadata.
     Clean {
-        /// Reclaim idle experiment build caches and unreferenced inputs only.
+        /// Reclaim idle experiment build caches and unreferenced frozen files only.
         #[cfg(target_os = "linux")]
         #[arg(long)]
         unused: bool,
