@@ -238,3 +238,51 @@ fn provenance_tracks_actual_build_and_source_changes() {
         serde_json::from_slice(&p.run(&["status", "--json"]).stdout).unwrap();
     assert_eq!(history.as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn slurm_provenance_keeps_scheduler_accounting_after_the_queue_disappears() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("batch-accounting");
+    p.write("src/bin/check.c", "#error no login-node build");
+    p.write("tools/sbatch", "#!/bin/sh\necho 321\n");
+    p.write(
+        "tools/sacct",
+        r#"#!/bin/sh
+echo '321_0|COMPLETED|0:0|10|00:09.034||4|easypp|iris'
+echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
+echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
+"#,
+    );
+    for tool in ["sbatch", "sacct"] {
+        fs::set_permissions(
+            p.dir.join("tools").join(tool),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let run = |args: &[&str]| {
+        let result = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("PATH", p.dir.join("tools"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", text(&result));
+        String::from_utf8(result.stdout).unwrap()
+    };
+    assert_eq!(run(&["submit", "--array", "0-1"]), "321\n");
+    for _ in 0..2 {
+        let data: serde_json::Value =
+            serde_json::from_str(&run(&["status", "321", "--json"])).unwrap();
+        let tasks = &data[0]["tasks"];
+        assert_eq!(
+            tasks[0]["execution"]["usage"]["steps"]["0"]["max_rss"],
+            "92172K"
+        );
+        assert_eq!(tasks[1]["execution"]["state"], "CANCELLED");
+        assert_eq!(data[0]["submission"]["target"], "check");
+        if p.exists("tools/sacct") {
+            p.remove("tools/sacct");
+        }
+    }
+}

@@ -114,7 +114,15 @@ pub fn submit(
                 .into_owned(),
             submitted: now(),
             backend: if cluster { "slurm" } else { "local" }.into(),
-            target,
+            target: target.or_else(|| {
+                let entries =
+                    layout::sorted_entries(&dir.path().join("source").join(layout::BIN_DIR));
+                let mut names = entries
+                    .iter()
+                    .filter_map(|path| easypp_core::source::executable_name(path));
+                let name = names.next()?;
+                names.next().is_none().then_some(name)
+            }),
             easypp_version: env!("CARGO_PKG_VERSION").into(),
             run_args: args
                 .iter()

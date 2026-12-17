@@ -169,3 +169,39 @@ pub fn logs(root: &Path, job: Option<&str>) -> Result<(), String> {
     std::io::copy(&mut log, &mut std::io::stdout().lock()).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// Query project jobs together. Preserve per-step MaxRSS in Slurm's own units.
+pub fn accounting(ids: &[&str]) -> std::collections::BTreeMap<String, serde_json::Value> {
+    use serde_json::json;
+    let mut records = std::collections::BTreeMap::new();
+    for chunk in ids.chunks(500) {
+        if !chunk.iter().all(|id| valid_job(id)) {
+            continue;
+        }
+        let Ok(out) = Command::new("sacct")
+            .args(["--noheader","--parsable2","--array","--format=JobID,State,ExitCode,ElapsedRaw,TotalCPU,MaxRSS,AllocCPUS,JobName,Cluster"])
+            .arg(format!("--jobs={}",chunk.join(","))).output() else { break; };
+        if !out.status.success() {
+            break;
+        }
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let fields = line.split('|').collect::<Vec<_>>();
+            let [id, state, exit, elapsed, cpu, rss, cpus, name, cluster] = fields.as_slice()
+            else {
+                continue;
+            };
+            let data = json!({"cluster":cluster,"state":state.split_whitespace().next(),"exit_code":exit,
+                "elapsed_seconds":elapsed.parse::<u64>().ok(),"total_cpu":cpu,
+                "max_rss":(!rss.is_empty()).then_some(rss),"allocated_cpus":cpus.parse::<u32>().ok()});
+            if let Some((parent, step)) = id.split_once('.') {
+                if let Some(record) = records.get_mut(parent) {
+                    let record: &mut serde_json::Value = record;
+                    record["steps"][step] = data;
+                }
+            } else if *name == "easypp" {
+                records.insert((*id).to_owned(), data);
+            }
+        }
+    }
+    records
+}

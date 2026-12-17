@@ -83,17 +83,55 @@ pub fn status(id: Option<&str>, json: bool) -> Result<ExitCode, String> {
 
 fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
     let jobs = records(root, id)?;
+    let ids = jobs
+        .iter()
+        .filter(|(_, job, _)| job.backend == "slurm")
+        .map(|(_, job, _)| job.id.as_str())
+        .collect::<Vec<_>>();
+    let accounting = slurm::accounting(&ids);
     let mut output = Vec::new();
     for (dir, job, index) in &jobs {
         let mut rows = Vec::new();
         for i in tasks(job, *index)? {
             let base = task_path(dir, i);
-            let task = state(&base)?;
+            let mut task = state(&base)?;
             let suffix = i.map(|n| format!("_{n}")).unwrap_or_default();
             let task_id = format!("{}{suffix}", job.id);
+            if job.backend == "slurm" {
+                let path = base.with_extension("slurm.json");
+                if let Some(record) = accounting.get(&task_id) {
+                    if record["state"].as_str().is_some_and(|s| {
+                        matches!(
+                            s,
+                            "COMPLETED"
+                                | "FAILED"
+                                | "CANCELLED"
+                                | "TIMEOUT"
+                                | "OUT_OF_MEMORY"
+                                | "NODE_FAIL"
+                        )
+                    }) && !path.exists()
+                    {
+                        let _ = write(&path, record);
+                    }
+                    task.usage = Some(record.clone());
+                } else if path.exists() {
+                    task.usage = Some(read(&path)?);
+                }
+                if let Some(usage) = &task.usage
+                    && let Some(s) = usage["state"].as_str()
+                {
+                    task.state = s.to_owned();
+                }
+            }
             let elapsed = task
                 .started
                 .map_or(0, |s| task.finished.unwrap_or_else(now).saturating_sub(s));
+            let elapsed = task
+                .usage
+                .as_ref()
+                .and_then(|u| u["elapsed_seconds"].as_u64())
+                .unwrap_or(elapsed);
             if json {
                 let build: Option<Value> = match read(&base.with_extension("build.json")) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => None,
