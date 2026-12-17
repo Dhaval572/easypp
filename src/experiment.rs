@@ -1,6 +1,9 @@
 //! Project-local batch jobs. Only the supervisor that spawned a process may signal it.
 mod array;
+mod history;
 mod local;
+pub use history::status;
+use serde_json::{Value, json};
 mod snapshot;
 use std::os::unix::fs::PermissionsExt;
 
@@ -22,6 +25,11 @@ const LOCAL: &str = "local-";
 #[derive(Serialize, Deserialize)]
 struct Job {
     id: String,
+    backend: String,
+    git_commit: Option<String>,
+    target: Option<String>,
+    run_args: Vec<Value>,
+    easypp_version: String,
     sha256: String,
     environment: bool,
     submitted: u64,
@@ -61,6 +69,7 @@ pub fn submit(
     array: Option<String>,
     mut args: Vec<OsString>,
     env_file: Option<PathBuf>,
+    target: Option<String>,
 ) -> Result<String, String> {
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
     let root = layout::find_root(&cwd)?;
@@ -102,6 +111,23 @@ pub fn submit(
                 .to_string_lossy()
                 .into_owned(),
             submitted: now(),
+            backend: if cluster { "slurm" } else { "local" }.into(),
+            target,
+            easypp_version: env!("CARGO_PKG_VERSION").into(),
+            run_args: args
+                .iter()
+                .map(|s| {
+                    s.to_str()
+                        .map_or_else(|| json!({"bytes":s.as_encoded_bytes()}), |s| json!(s))
+                })
+                .collect(),
+            git_commit: std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["rev-parse", "--verify", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()),
             cwd,
             array,
             sha256,
@@ -174,69 +200,6 @@ fn task_path(dir: &Path, index: Option<u32>) -> PathBuf {
     dir.join(index.map_or_else(|| "main".into(), |n| n.to_string()))
 }
 
-fn records(root: &Path, filter: Option<&str>) -> io::Result<Vec<(PathBuf, Job, Option<u32>)>> {
-    let history = root.join(HISTORY);
-    let mut jobs = Vec::new();
-    if generated::directory_exists(&history)? {
-        for dir in layout::sorted_entries(&history) {
-            let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if !name.starts_with(LOCAL) {
-                continue;
-            }
-            let index = match filter {
-                Some(id) if id != name => {
-                    let Some(task) = id
-                        .strip_prefix(name)
-                        .and_then(|rest| rest.strip_prefix('_'))
-                    else {
-                        continue;
-                    };
-                    Some(task.parse::<u32>().map_err(io::Error::other)?)
-                }
-                _ => None,
-            };
-            let job: Job = match read(&dir.join("job.json")) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                other => other?,
-            };
-            if index.is_some() && !Array::parse(job.array.as_deref())?.tasks.contains(&index) {
-                continue;
-            }
-            jobs.push((dir, job, index));
-        }
-    }
-    if jobs.is_empty() && filter.is_some() {
-        return Err(io::Error::other(
-            "unknown local job or array task in this project",
-        ));
-    }
-    jobs.sort_by_key(|(_, job, _)| job.submitted);
-    Ok(jobs)
-}
-
-fn tasks(job: &Job, index: Option<u32>) -> io::Result<Vec<Option<u32>>> {
-    if index.is_some() {
-        Ok(vec![index])
-    } else {
-        Ok(Array::parse(job.array.as_deref())?.tasks)
-    }
-}
-
-pub fn status(id: Option<&str>) -> Result<ExitCode, String> {
-    if id.is_none_or(|s| s.starts_with(LOCAL))
-        && let Ok(root) = project()
-    {
-        local::status(&root, id).map_err(|e| e.to_string())?;
-        if id.is_some() || !process::in_path("squeue") {
-            return Ok(ExitCode::SUCCESS);
-        }
-    }
-    slurm::status(id)?;
-    Ok(ExitCode::SUCCESS)
-}
-
 pub fn cancel(id: &str) -> Result<ExitCode, String> {
     if !id.starts_with(LOCAL) {
         return slurm::cancel(id).map(crate::exit_code);
@@ -262,8 +225,11 @@ fn latest_log(root: &Path, id: Option<&str>) -> io::Result<()> {
     {
         files.push(path);
     }
-    for (dir, job, index) in records(root, id)? {
-        for task in tasks(&job, index)? {
+    for (dir, job, index) in history::records(root, id)? {
+        if job.backend != "local" {
+            continue;
+        }
+        for task in history::tasks(&job, index)? {
             let path = task_path(&dir, task).with_extension("out");
             if path.is_file() {
                 files.push(path);
@@ -279,4 +245,49 @@ fn latest_log(root: &Path, id: Option<&str>) -> io::Result<()> {
         &mut io::stdout().lock(),
     )?;
     Ok(())
+}
+
+pub fn record_build(
+    project: &crate::Project,
+    opts: &crate::Options,
+    target: &crate::Target,
+    exe: &Path,
+) -> Result<(), String> {
+    let root = &project.root;
+    if root.extension().is_none_or(|ext| ext != "work")
+        || root
+            .ancestors()
+            .nth(2)
+            .and_then(Path::file_name)
+            .is_none_or(|name| name != HISTORY)
+    {
+        return Ok(());
+    }
+    let mut report =
+        crate::report::snapshot(project, opts, &[target], crate::TargetKind::Programs)?;
+    report["executable_sha256"] =
+        json!(crate::report::digest(&root.join(exe)).map_err(|e| e.to_string())?);
+    report["available_cpus"] = json!(std::thread::available_parallelism().ok());
+    report["cpu"] = json!(fs::read_to_string("/proc/cpuinfo").ok().and_then(|info| {
+        info.lines()
+            .filter_map(|s| s.split_once(':'))
+            .find(|(k, _)| k.trim() == "model name")
+            .map(|(_, v)| v.trim().to_owned())
+    }));
+    for name in [
+        "SLURM_CLUSTER_NAME",
+        "SLURM_JOB_ID",
+        "SLURM_ARRAY_JOB_ID",
+        "SLURM_ARRAY_TASK_ID",
+        "SLURM_JOB_NODELIST",
+        "SLURM_NTASKS",
+        "SLURM_CPUS_PER_TASK",
+        "SLURM_JOB_GPUS",
+        "SLURM_MEM_PER_NODE",
+    ] {
+        if let Ok(value) = env::var(name) {
+            report["allocation"][name] = json!(value);
+        }
+    }
+    write(&root.with_extension("build.json"), &report).map_err(|e| e.to_string())
 }

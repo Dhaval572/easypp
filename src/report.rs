@@ -159,7 +159,7 @@ pub fn write(
     Ok(())
 }
 
-fn snapshot(
+pub(crate) fn snapshot(
     project: &Project,
     opts: &Options,
     targets: &[&Target],
@@ -269,14 +269,14 @@ fn test_files(root: &Path) -> Result<BTreeMap<String, String>, String> {
         let name = relative
             .to_str()
             .ok_or_else(|| format!("test file {} has a non-UTF-8 path", relative.display()))?;
-        let digest = hash_test_file(&path)
+        let digest = digest(&path)
             .map_err(|error| format!("cannot hash test file {}: {error}", relative.display()))?;
         files.insert(name.to_owned(), digest);
     }
     Ok(files)
 }
 
-fn hash_test_file(path: &Path) -> io::Result<String> {
+pub(crate) fn digest(path: &Path) -> io::Result<String> {
     let mut file = generated::open_regular(path)?;
     let mut hasher = Sha256::new();
     io::copy(&mut file, &mut hasher)?;

@@ -15,12 +15,6 @@ fn excluded(name: &str) -> bool {
         || (name.starts_with("slurm-") && name.ends_with(".out"))
 }
 
-pub(super) fn digest(path: &Path) -> io::Result<String> {
-    let mut sha = Sha256::new();
-    io::copy(&mut generated::open_regular(path)?, &mut sha)?;
-    Ok(format!("{:x}", sha.finalize()))
-}
-
 fn copy_file(from: &Path, to: &Path, frozen: bool) -> io::Result<(String, bool)> {
     let mut file = generated::open_regular(from)?;
     let executable = file.metadata()?.permissions().mode() & 0o111 != 0;
@@ -32,7 +26,7 @@ fn copy_file(from: &Path, to: &Path, frozen: bool) -> io::Result<(String, bool)>
     } else {
         mode
     }))?;
-    Ok((digest(to)?, executable))
+    Ok((crate::report::digest(to)?, executable))
 }
 
 fn copy_tree(
@@ -103,7 +97,9 @@ pub(super) fn prepare(
         ));
     }
     let mut cmd = std::process::Command::new(env::current_exe()?);
-    cmd.current_dir(work.join(&job.cwd)).arg("run");
+    cmd.current_dir(work.join(&job.cwd))
+        .env("EASYPP_EXPERIMENT_ROOT", &work)
+        .arg("run");
     if job.environment {
         cmd.arg("--env").arg(work.join(ENV));
     }

@@ -1,0 +1,138 @@
+use super::*;
+pub(super) fn records(
+    root: &Path,
+    filter: Option<&str>,
+) -> io::Result<Vec<(PathBuf, Job, Option<u32>)>> {
+    let history = root.join(HISTORY);
+    let mut jobs = Vec::new();
+    if generated::directory_exists(&history)? {
+        for dir in layout::sorted_entries(&history) {
+            let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !name.starts_with(LOCAL) && !name.starts_with("slurm-") {
+                continue;
+            }
+            let job: Job = match read(&dir.join("job.json")) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                other => other?,
+            };
+            let index = match filter {
+                Some(id) if id != job.id => {
+                    let Some(task) = id
+                        .strip_prefix(&job.id)
+                        .and_then(|rest| rest.strip_prefix('_'))
+                    else {
+                        continue;
+                    };
+                    Some(task.parse::<u32>().map_err(io::Error::other)?)
+                }
+                _ => None,
+            };
+            if index.is_some() && !Array::parse(job.array.as_deref())?.tasks.contains(&index) {
+                continue;
+            }
+            jobs.push((dir, job, index));
+        }
+    }
+    if jobs.is_empty() && filter.is_some() {
+        return Err(io::Error::other(
+            "unknown job or array task in this project",
+        ));
+    }
+    jobs.sort_by_key(|(_, job, _)| job.submitted);
+    Ok(jobs)
+}
+
+pub(super) fn tasks(job: &Job, index: Option<u32>) -> io::Result<Vec<Option<u32>>> {
+    if index.is_some() {
+        Ok(vec![index])
+    } else {
+        Ok(Array::parse(job.array.as_deref())?.tasks)
+    }
+}
+
+pub(super) fn state(base: &Path) -> io::Result<Task> {
+    match read(&base.with_extension("json")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Task {
+            state: "PENDING".into(),
+            ..Task::default()
+        }),
+        other => other,
+    }
+}
+
+pub fn status(id: Option<&str>, json: bool) -> Result<ExitCode, String> {
+    let local = id.is_some_and(|s| s.starts_with(LOCAL));
+    if !json && !local && id.is_some() && process::in_path("squeue") {
+        slurm::status(id)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let root = project();
+    if let Ok(root) = root {
+        let listed = list(&root, id, json).map_err(|e| e.to_string())?;
+        if listed || json || !process::in_path("squeue") {
+            return Ok(ExitCode::SUCCESS);
+        }
+    } else if json || local {
+        return Err(root.unwrap_err());
+    }
+    slurm::status(id)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
+    let jobs = records(root, id)?;
+    let mut output = Vec::new();
+    for (dir, job, index) in &jobs {
+        let mut rows = Vec::new();
+        for i in tasks(job, *index)? {
+            let base = task_path(dir, i);
+            let task = state(&base)?;
+            let suffix = i.map(|n| format!("_{n}")).unwrap_or_default();
+            let task_id = format!("{}{suffix}", job.id);
+            let elapsed = task
+                .started
+                .map_or(0, |s| task.finished.unwrap_or_else(now).saturating_sub(s));
+            if json {
+                let build: Option<Value> = match read(&base.with_extension("build.json")) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    other => Some(other?),
+                };
+                let log = if job.backend == "local" {
+                    base.with_extension("out")
+                } else {
+                    root.join(format!("slurm-{task_id}.out"))
+                };
+                rows.push(
+                    json!({"id":task_id,"execution":task,"elapsed_seconds":elapsed,
+                    "work":base.with_extension("work"),"log":log,"build":build}),
+                );
+            } else {
+                let exit = task
+                    .exit
+                    .map_or_else(|| "-".into(), |code| code.to_string());
+                let target = job.target.as_deref().unwrap_or("(auto)");
+                let commit = job
+                    .git_commit
+                    .as_deref()
+                    .and_then(|c| c.get(..8))
+                    .unwrap_or("-");
+                println!(
+                    "{task_id} {} {target} {} {elapsed}s exit={exit} git={commit} source={}",
+                    job.backend,
+                    task.state,
+                    job.sha256.chars().take(12).collect::<String>()
+                );
+            }
+        }
+        if json {
+            output
+                .push(json!({"schema_version":1,"submission":job, "directory":dir, "tasks":rows}));
+        }
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    }
+    Ok(!jobs.is_empty())
+}

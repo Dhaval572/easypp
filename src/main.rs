@@ -117,12 +117,13 @@ fn run() -> Result<ExitCode, String> {
             array,
             program,
         } => {
+            let target = program.name.clone();
             let args = build.batch_args(program)?;
-            let id = experiment::submit(backend, array, args, env)?;
+            let id = experiment::submit(backend, array, args, env, target)?;
             println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }
-        Actions::Status { job } => return experiment::status(job.as_deref()),
+        Actions::Status { job, json } => return experiment::status(job.as_deref(), json),
         Actions::Logs { job } => return experiment::logs(job.as_deref()),
         Actions::Cancel { job } => return experiment::cancel(&job),
         _ => {}
@@ -738,6 +739,12 @@ fn run_bin(
     let target = pick_target(project, args.name.as_deref(), debug)?;
     let _plan = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let exe = builder::exe_path(opts, target);
+    #[cfg(target_os = "linux")]
+    if !debug
+        && std::env::var_os("EASYPP_EXPERIMENT_ROOT").as_deref() == Some(project.root.as_os_str())
+    {
+        experiment::record_build(project, opts, target, &exe)?;
+    }
     if debug {
         opts.release_project();
         return debug_bin(&project.root, &exe, args, invoked_from);

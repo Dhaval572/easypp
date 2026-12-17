@@ -188,3 +188,52 @@ fn broken_source_links_fail_before_queueing() {
             .contains("symlink")
     );
 }
+
+#[test]
+fn provenance_tracks_actual_build_and_source_changes() {
+    let p = Project::temporary("provenance");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    let inspect = || {
+        let id = submit(
+            &p,
+            &[
+                "--backend",
+                "local",
+                "--release",
+                "check",
+                "--",
+                "two words",
+            ],
+        );
+        wait(&p, &id, "COMPLETED");
+        let out = p.run(&["status", &id, "--json"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let job = &data[0]["submission"];
+        let task = &data[0]["tasks"][0];
+        assert_eq!(job["backend"], "local");
+        assert_eq!(job["target"], "check");
+        assert_eq!(
+            job["run_args"].as_array().unwrap().last().unwrap(),
+            "two words"
+        );
+        assert_eq!(task["execution"]["exit"], 0);
+        assert!(
+            task["build"]["compilers"]["c"]["version"].is_string(),
+            "{task}"
+        );
+        assert_eq!(
+            task["build"]["executable_sha256"].as_str().unwrap().len(),
+            64
+        );
+        job["sha256"].clone()
+    };
+    let original = inspect();
+    assert_eq!(original, inspect());
+    p.write("src/bin/check.c", "int main(void){return 0;} // update");
+    assert_ne!(original, inspect());
+    p.ok(&["clean"]);
+    let history: serde_json::Value =
+        serde_json::from_slice(&p.run(&["status", "--json"]).stdout).unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 3);
+}

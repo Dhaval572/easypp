@@ -219,7 +219,12 @@ pub enum Actions {
     },
     /// List experiments or inspect a job or array task.
     #[cfg(target_os = "linux")]
-    Status { job: Option<String> },
+    Status {
+        job: Option<String>,
+        /// Include recorded build, execution and source provenance as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print the project's latest log or a specific job's log.
     #[cfg(target_os = "linux")]
     Logs { job: Option<String> },

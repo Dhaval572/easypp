@@ -101,38 +101,11 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
     write(&path, &task)
 }
 
-fn state(base: &Path) -> io::Result<Task> {
-    match read(&base.with_extension("json")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Task {
-            state: "PENDING".into(),
-            ..Task::default()
-        }),
-        other => other,
-    }
-}
-
-pub(super) fn status(root: &Path, id: Option<&str>) -> io::Result<()> {
-    for (dir, job, index) in records(root, id)? {
-        for i in tasks(&job, index)? {
-            let task = state(&task_path(&dir, i))?;
-            let suffix = i.map(|n| format!("_{n}")).unwrap_or_default();
-            let elapsed = task
-                .started
-                .map_or(0, |s| task.finished.unwrap_or_else(now).saturating_sub(s));
-            let exit = task
-                .exit
-                .map_or_else(|| "-".into(), |code| code.to_string());
-            println!("{}{suffix} {} {elapsed}s exit={exit}", job.id, task.state);
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn cancel(root: &Path, id: &str) -> io::Result<()> {
-    for (dir, job, index) in records(root, Some(id))? {
+    for (dir, job, index) in history::records(root, Some(id))? {
         let base = task_path(&dir, index);
         if index.is_some() || job.array.is_none() {
-            if state(&base)?.finished.is_some() {
+            if history::state(&base)?.finished.is_some() {
                 return Err(io::Error::other("job has already finished"));
             }
             generated::publish(&base.with_extension("cancel"), "", true)?;
