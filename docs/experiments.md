@@ -147,7 +147,8 @@ following symlinks. **Allocated** counts filesystem blocks once per file.
 **Unique data** counts the length of each file once. **Logical size** adds
 the lengths of all paths, including repeated hard links. Directories,
 Slurm logs in the project root and external EasyBuild installations are
-outside these totals. A large history can take time to scan.
+outside these totals. A large history can take time to scan. Treat the
+totals as estimates while workers are creating or consolidating files.
 
 `clean --unused` removes idle, marked experiment build caches and frozen
 files with no remaining links from snapshots, launches or other directories.

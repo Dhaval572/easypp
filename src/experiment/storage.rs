@@ -57,9 +57,18 @@ pub fn clean(dry_run: bool) -> Result<ExitCode, String> {
 }
 
 fn visit_files(dir: &Path, visit: &mut impl FnMut(fs::Metadata)) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
+    // A worker can publish a temporary file or compact task state between
+    // readdir and stat. Count the entries still present on this scan.
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    for entry in entries {
         let entry = entry?;
-        let meta = entry.metadata()?;
+        let meta = match entry.metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
         if meta.is_dir() {
             visit_files(&entry.path(), visit)?;
         } else if meta.is_file() {
@@ -67,6 +76,24 @@ fn visit_files(dir: &Path, visit: &mut impl FnMut(fs::Metadata)) -> io::Result<(
         }
     }
     Ok(())
+}
+
+#[test]
+fn storage_scan_tolerates_disappearing_task_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = ["0.json", "1.json"].map(|name| dir.path().join(name));
+    for path in &files {
+        fs::write(path, "{}").unwrap();
+    }
+    let mut count = 0;
+    visit_files(dir.path(), &mut |_| {
+        count += 1;
+        for path in &files {
+            fs::remove_file(path).unwrap();
+        }
+    })
+    .unwrap();
+    assert_eq!(count, 1);
 }
 
 #[derive(Default, Serialize)]
