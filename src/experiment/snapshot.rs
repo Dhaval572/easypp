@@ -181,6 +181,7 @@ fn inputs(source: &Path, work: &Path, cwd: &Path) -> io::Result<()> {
 pub(super) fn prepare(
     job: &Job,
     base: &Path,
+    index: Option<u32>,
     args: &[OsString],
     task: &mut Task,
 ) -> io::Result<std::process::Command> {
@@ -200,7 +201,7 @@ pub(super) fn prepare(
     let root = workspace(&source, &files, &key)?;
     generated::ensure_directory(&dir.join("launches").join(&key))?;
     task.build_key = Some(key);
-    write(&base.with_extension("json"), task)?;
+    records::save(base, index, task)?;
     inputs(&source, &work, &job.cwd)?;
     let mut cmd = std::process::Command::new("/proc/self/exe");
     cmd.current_dir(root.join(&job.cwd))

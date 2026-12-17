@@ -87,7 +87,7 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
         task.state = "RUNNING".into();
         write(&path, &task)?;
         let log = fs::File::create_new(base.with_extension("out"))?;
-        let mut cmd = snapshot::prepare(job, base, args, &mut task)?;
+        let mut cmd = snapshot::prepare(job, base, index, args, &mut task)?;
         cmd.process_group(0)
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -133,11 +133,7 @@ pub(super) fn cancel(root: &Path, id: &str) -> io::Result<()> {
         }
         let base = task_path(&dir, index);
         if index.is_some() || job.array.is_none() {
-            if records::Records::default()
-                .state(&dir, index)?
-                .finished
-                .is_some()
-            {
+            if records::Records::load(&base, index)?.finished.is_some() {
                 return Err(io::Error::other("job has already finished"));
             }
             generated::publish(&base.with_extension("cancel"), "", true)?;

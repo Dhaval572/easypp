@@ -113,6 +113,6 @@ pub(super) fn begin(job: &Job, dir: &Path, base: &Path, index: Option<u32>) -> i
         return Err(io::Error::other("duplicate or stale Slurm restart"));
     }
     task.remember(base, &id, previous);
-    write(&path, &task)?;
+    records::save(base, index, &task)?;
     Ok(task)
 }

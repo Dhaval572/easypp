@@ -795,6 +795,66 @@ echo "123;$SITE"
 }
 
 #[test]
+fn slurm_groups_finished_ranges_without_touching_live_tasks_or_older_jobs() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("batch-records");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write(
+        "tools/sbatch",
+        "#!/bin/sh\ncase $* in *--array=*) echo '89;iris';; *) echo '88;iris';; esac\n",
+    );
+    fs::set_permissions(
+        p.dir.join("tools/sbatch"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("PATH", p.dir.join("tools"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        out.stdout
+    };
+    run(&["submit", "--array", "1,5,256-257,600"]);
+    let history = || -> serde_json::Value {
+        serde_json::from_slice(&run(&["status", "89", "--json"])).unwrap()
+    };
+    let submitted = history();
+    let dir = Path::new(submitted[0]["directory"].as_str().unwrap());
+    let finished = r#"{"state":"COMPLETED","started":1,"finished":2,"exit":0}"#;
+    for i in [1, 5, 256, 600] {
+        fs::write(dir.join(format!("{i}.json")), finished).unwrap();
+    }
+    fs::write(dir.join("257.json"), r#"{"state":"RUNNING","started":1}"#).unwrap();
+    run(&["status", "89_1", "--json"]);
+    assert!(dir.join("1.json").exists());
+    let first = history();
+    assert!(dir.join("tasks-0.json").is_file());
+    assert!(!dir.join("1.json").exists() && !dir.join("5.json").exists());
+    assert!(dir.join("256.json").is_file() && dir.join("257.json").is_file());
+    assert!(dir.join("600.json").is_file());
+    assert_eq!(first, history());
+    let single: serde_json::Value =
+        serde_json::from_slice(&run(&["status", "89_5", "--json"])).unwrap();
+    assert_eq!(single[0]["tasks"][0], first[0]["tasks"][1]);
+    fs::write(dir.join("257.json"), finished).unwrap();
+    // Frozen workers predating grouped storage must still find their files.
+    let mut legacy = submitted[0]["submission"].clone();
+    legacy.as_object_mut().unwrap().remove("grouped_tasks");
+    fs::write(dir.join("job.json"), legacy.to_string()).unwrap();
+    history();
+    assert!(dir.join("257.json").is_file());
+    fs::write(dir.join("job.json"), submitted[0]["submission"].to_string()).unwrap();
+    let last = history();
+    assert_eq!(last[0]["tasks"][3]["execution"]["state"], "COMPLETED");
+    assert!(dir.join("tasks-1.json").is_file());
+    assert!(!dir.join("257.json").exists());
+}
+
+#[test]
 fn slurm_build_precedes_array_and_reuses_only_compatible_outputs() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-dependency");
@@ -984,7 +1044,18 @@ exec "$@"
     interrupted["state"] = "RUNNING".into();
     interrupted["finished"] = serde_json::Value::Null;
     interrupted["exit"] = serde_json::Value::Null;
-    fs::write(dir.join("1.json"), interrupted.to_string()).unwrap();
+    let path_group = dir.join("tasks-0.json");
+    let mut group: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path_group).unwrap()).unwrap();
+    group["1"] = interrupted;
+    fs::write(&path_group, group.to_string()).unwrap();
+    // Simulate cleanup interrupted after publication. A leftover individual
+    // record must never take precedence over a later attempt in the group.
+    fs::write(
+        dir.join("1.json"),
+        data[0]["tasks"][1]["execution"].to_string(),
+    )
+    .unwrap();
     fs::write(
         dir.join("prepare.slurm.json"),
         r#"{"state":"FAILED","elapsed_seconds":14}"#,
@@ -1013,6 +1084,10 @@ exec "$@"
     assert_eq!(prior["execution"]["state"], "INTERRUPTED");
     assert_eq!(current["execution"]["state"], "COMPLETED");
     assert_eq!(current["execution"]["restart_count"], 1);
+    let after: serde_json::Value = serde_json::from_slice(&fs::read(&path_group).unwrap()).unwrap();
+    assert_eq!(after["0"], group["0"]);
+    assert_eq!(after["2"], group["2"]);
+    assert_eq!(after["1"], current["execution"]);
     assert_eq!(prior["log"], data[0]["tasks"][1]["log"]);
     assert_ne!(prior["log"], current["log"]);
     for (record, n) in [(prior, "0"), (current, "1")] {

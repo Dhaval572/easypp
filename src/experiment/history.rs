@@ -250,7 +250,7 @@ fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
     let mut rows = json.then(|| serializer.serialize_seq(None)).transpose()?;
     for (dir, job, index) in jobs {
         let selected = if index.is_some() {
-            let task = Records::default().state(&dir, index)?;
+            let task = Records::load(&task_path(&dir, index), index)?;
             let Some(key) = task.build_key else { continue };
             Some(key)
         } else {
@@ -374,7 +374,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
         let indices = tasks(job, *index)?;
         for (row, &i) in indices.iter().enumerate() {
             let base = task_path(dir, i);
-            let mut task = packed.state(dir, i)?;
+            let mut task = packed.next(dir, &indices[row..], job.grouped_tasks)?;
             if stopped && task.finished.is_none() {
                 task.state = "INTERRUPTED".into();
             }

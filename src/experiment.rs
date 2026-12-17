@@ -34,6 +34,9 @@ struct Job {
     // Older sbatch scripts write to the checkout, even if they start after an upgrade.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     submission_logs: bool,
+    // Frozen workers from older submissions can only restart from loose files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    grouped_tasks: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     cluster: Option<String>,
     build_job_id: Option<u64>,
@@ -66,12 +69,15 @@ impl Job {
     }
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct Task {
     #[serde(default)]
     restart_count: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     previous_attempts: Vec<Value>,
+    // Compaction must round-trip fields from newer workers.
+    #[serde(flatten)]
+    extra: std::collections::BTreeMap<String, Value>,
     state: String,
     started: Option<u64>,
     finished: Option<u64>,
@@ -154,6 +160,7 @@ pub fn submit(
                 .into_owned(),
             cluster: None,
             submission_logs: cluster,
+            grouped_tasks: cluster && array.is_some(),
             build_job_id: None,
             build_cluster: None,
             submitted: now(),
@@ -276,10 +283,10 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
         (task_path(&dir, index), index, args.as_slice())
     };
     let mut task = attempts::begin(&job, &dir, &base, index)?;
-    let path = base.with_extension("json");
-    let result = snapshot::prepare(&job, &base, args, &mut task).and_then(|mut cmd| cmd.status());
+    let result =
+        snapshot::prepare(&job, &base, index, args, &mut task).and_then(|mut cmd| cmd.status());
     task.finish(result.as_ref().ok());
-    write(&path, &task)?;
+    records::save(&base, index, &task)?;
     result.map(crate::exit_code)
 }
 

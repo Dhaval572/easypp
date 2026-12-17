@@ -2,65 +2,152 @@
 use super::*;
 use std::collections::BTreeMap;
 
-// Only the local supervisor knows that all writers have finished. Publish
-// each group before unlinking originals so interrupted cleanup is harmless.
-pub(super) fn pack(dir: &Path, tasks: &[Option<u32>]) -> io::Result<()> {
-    for group in tasks.chunk_by(|a, b| a.map(Array::group) == b.map(Array::group)) {
-        if group.len() < 2 {
-            continue;
-        }
-        let mut records = BTreeMap::new();
-        for &i in group.iter().flatten() {
-            let task: Task = read(&task_path(dir, Some(i)).with_extension("json"))?;
-            if task.finished.is_none() {
-                return Err(io::Error::other("unfinished array task"));
-            }
-            records.insert(i, task);
-        }
-        let path = group_path(dir, group[0].unwrap());
-        generated::publish_bytes(&path, &serde_json::to_vec(&records)?, false)?;
-        for &index in group {
-            generated::remove_file(&task_path(dir, index).with_extension("json"))?;
-        }
-    }
-    Ok(())
-}
+type Group = BTreeMap<u32, Task>;
 
 fn group_path(dir: &Path, index: u32) -> PathBuf {
     dir.join(format!("tasks-{}.json", Array::group(index)))
 }
 
-// Tasks are listed in index order. Keep at most one group in memory.
+fn saved(path: &Path) -> io::Result<Option<Group>> {
+    match read(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+// Publish the complete group before unlinking individual files. Readers
+// prefer the published group even if cleanup was interrupted.
+fn publish(dir: &Path, path: &Path, records: &Group) -> io::Result<()> {
+    generated::publish_bytes(path, &serde_json::to_vec(records)?, false)?;
+    for &i in records.keys() {
+        generated::remove_file(&task_path(dir, Some(i)).with_extension("json"))?;
+    }
+    Ok(())
+}
+
+fn collect(dir: &Path, indices: &[Option<u32>]) -> io::Result<Group> {
+    indices
+        .iter()
+        .flatten()
+        .map(|&i| {
+            let task = Task::load(&task_path(dir, Some(i)))?;
+            Ok((i, task))
+        })
+        .collect()
+}
+
+// The local supervisor runs this after all workers have joined.
+pub(super) fn pack(dir: &Path, tasks: &[Option<u32>]) -> io::Result<()> {
+    for group in tasks.chunk_by(|a, b| a.map(Array::group) == b.map(Array::group)) {
+        if group.len() < 2 {
+            continue;
+        }
+        let records = collect(dir, group)?;
+        if records.values().any(|t| t.finished.is_none()) {
+            return Err(io::Error::other("unfinished array task"));
+        }
+        publish(dir, &group_path(dir, group[0].unwrap()), &records)?;
+    }
+    Ok(())
+}
+
+// Slurm tasks finish independently. Serialize the transition with requeues,
+// and release the lock before writing a single byte to the status consumer.
+fn compact(dir: &Path, path: &Path, indices: &[Option<u32>]) -> io::Result<Option<Group>> {
+    let lock = fs::File::from(generated::open_directory(dir, false)?);
+    if lock.try_lock().is_err() {
+        return Ok(None);
+    }
+    if let Some(group) = saved(path)? {
+        return Ok(Some(group));
+    }
+    let records = collect(dir, indices)?;
+    if records.values().all(|t| t.finished.is_some())
+        && let Err(e) = publish(dir, path, &records)
+    {
+        easypp_core::ui::warn(&format!("could not compact {}: {e}", path.display()));
+    }
+    Ok(Some(records))
+}
+
+// Keep only the current group in memory while streaming a full array.
 #[derive(Default)]
-pub(super) struct Records(BTreeMap<u32, Task>);
+pub(super) struct Records {
+    group: Option<u32>,
+    tasks: Option<Group>,
+}
 
 impl Records {
     pub(super) fn load(base: &Path, index: Option<u32>) -> io::Result<Task> {
         match index {
-            Some(_) => Self::default().state(base.parent().unwrap(), index),
+            Some(_) => Self::default().next(base.parent().unwrap(), &[index], false),
             None => Task::load(base),
         }
     }
 
-    pub(super) fn state(&mut self, dir: &Path, index: Option<u32>) -> io::Result<Task> {
-        if let Some(i) = index
-            && let Some(task) = self.0.remove(&i)
-        {
-            return Ok(task);
-        }
-        let task = Task::load(&task_path(dir, index))?;
-        if let Some(i) = index
-            && task.state == "PENDING"
-        {
-            match read(&group_path(dir, i)) {
-                Ok(records) => {
-                    self.0 = records;
-                    return Ok(self.0.remove(&i).unwrap_or(task));
+    pub(super) fn next(
+        &mut self,
+        dir: &Path,
+        rest: &[Option<u32>],
+        allow_pack: bool,
+    ) -> io::Result<Task> {
+        let Some(i) = rest[0] else {
+            return Task::load(&task_path(dir, None));
+        };
+        let group = Array::group(i);
+        if self.group != Some(group) {
+            self.group = Some(group);
+            let path = group_path(dir, i);
+            let mut records = saved(&path)?;
+            if records.is_none() && allow_pack {
+                let count = rest
+                    .iter()
+                    .take_while(|n| n.map(Array::group) == Some(group))
+                    .count();
+                if count > 1 {
+                    records = compact(dir, &path, &rest[..count])?;
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e),
             }
+            self.tasks = records;
+        }
+        if let Some(records) = &mut self.tasks {
+            return take(records, i);
+        }
+        let task = Task::load(&task_path(dir, Some(i)))?;
+        // Compaction can publish the group and remove the loose file between opens.
+        if task.state == "PENDING"
+            && let Some(group) = saved(&group_path(dir, i))?
+        {
+            return take(self.tasks.insert(group), i);
         }
         Ok(task)
     }
+}
+
+fn take(tasks: &mut Group, index: u32) -> io::Result<Task> {
+    tasks
+        .remove(&index)
+        .ok_or_else(|| io::Error::other(format!("missing array task {index} in packed records")))
+}
+
+// Only requeues can update a completed group. Reload under the same lock
+// as compaction so two restarts cannot overwrite each other's changes.
+pub(super) fn save(base: &Path, index: Option<u32>, task: &Task) -> io::Result<()> {
+    let path = base.with_extension("json");
+    let Some(i) = index.filter(|_| task.restart_count > 0) else {
+        return write(&path, task);
+    };
+    let dir = base.parent().unwrap();
+    let lock = fs::File::from(generated::open_directory(dir, false)?);
+    lock.lock()?;
+    let packed = group_path(dir, i);
+    let Some(mut group) = saved(&packed)? else {
+        return write(&path, task);
+    };
+    let previous = take(&mut group, i)?;
+    if previous.restart_count > task.restart_count {
+        return Err(io::Error::other("stale Slurm attempt"));
+    }
+    group.insert(i, task.clone());
+    generated::publish_bytes(&packed, &serde_json::to_vec(&group)?, true)
 }
