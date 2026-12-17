@@ -124,6 +124,14 @@ easypp info --check       # check the toolchain and project dependencies
 easypp clean
 ```
 
+Commands accept unambiguous prefixes, so `easypp r` runs the default program and
+`easypp deps i` installs dependencies. Enable shell completion with your shell's
+completion directory, for example in Bash:
+
+```sh
+easypp completions bash > ~/.local/share/bash-completion/completions/easypp
+```
+
 Run `easypp --help` to list commands. Use `easypp help run` for a command's
 options or `easypp help deps add` for a nested command.
 
