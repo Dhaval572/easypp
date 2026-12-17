@@ -105,14 +105,14 @@ fn run() -> Result<ExitCode, String> {
         }
     };
     #[cfg(target_os = "linux")]
-    if let Actions::Submit(program) = action {
+    if let Actions::Submit { array, program } = action {
         let args = build.batch_args(program, env)?;
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let root = layout::find_root(&cwd)?;
         if !root.join(BIN_DIR).is_dir() {
             return Err("submit requires a native executable under src/bin".into());
         }
-        println!("{}", slurm::submit(&root, &cwd, &args)?);
+        println!("{}", slurm::submit(&root, &cwd, &args, array.as_deref())?);
         return Ok(ExitCode::SUCCESS);
     }
     #[cfg(target_os = "linux")]

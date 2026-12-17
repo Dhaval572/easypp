@@ -207,7 +207,13 @@ pub enum Actions {
     Run(ProgramArgs),
     /// Queue a Slurm batch job that builds and runs a native executable.
     #[cfg(target_os = "linux")]
-    Submit(ProgramArgs),
+    Submit {
+        /// Slurm array indices, for example 0-15%4 for up to four concurrent tasks.
+        #[arg(long, value_name = "INDICES")]
+        array: Option<String>,
+        #[command(flatten)]
+        program: ProgramArgs,
+    },
     /// List your queued easypp jobs or inspect a specific Slurm job.
     #[cfg(target_os = "linux")]
     Status { job: Option<String> },

@@ -340,7 +340,7 @@ shift
 # Use a stand-in for the compute-node easypp to inspect its exact arguments.
 work=$1
 shift 2
-SLURM_JOB_ID=123 bash "$script" "$work" /usr/bin/printf '%s\n' "$@" > arguments
+SLURM_JOB_ID=123 /bin/bash "$script" "$work" /usr/bin/printf '%s\n' "$@" > arguments
 echo '123;test-cluster'
 "#,
     );
@@ -349,16 +349,16 @@ echo '123;test-cluster'
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
-    let output = Command::new(easypp())
-        .current_dir(p.dir.join("src"))
-        .env(
-            "PATH",
-            std::env::join_paths(
-                std::iter::once(p.dir.join("tools"))
-                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-            )
-            .unwrap(),
+    let mut sbatch = Command::new(easypp());
+    sbatch.current_dir(p.dir.join("src")).env(
+        "PATH",
+        std::env::join_paths(
+            std::iter::once(p.dir.join("tools"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
+        .unwrap(),
+    );
+    let output = sbatch
         .args([
             "--env",
             "submit",
@@ -396,6 +396,17 @@ echo '123;test-cluster'
         "run\n--release\n--no-provision\n--jobs\n3\n--linkage\nshared\n--env\nsubmit\nsubmit\n--\ntwo words\n$(touch injected)\n--release\n\n"
     );
     assert!(!p.exists("src/injected") && !p.exists("build"));
+    let array = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("PATH", p.dir.join("tools"))
+        .args(["submit", "--array", "1-9:2%3"])
+        .output()
+        .unwrap();
+    assert!(array.status.success(), "{}", text(&array));
+    let flags = fs::read_to_string(p.dir.join("options")).unwrap();
+    assert!(flags.contains("--array=1-9:2%3\n"), "{flags}");
+    assert!(flags.contains("--output=slurm-%A_%a.out\n"), "{flags}");
+    assert!(!flags.contains("slurm-%j.out"));
 }
 
 #[test]

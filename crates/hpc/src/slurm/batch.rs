@@ -14,24 +14,37 @@ shift
 exec "$@"
 "#;
 
-pub fn submit(root: &Path, cwd: &Path, args: &[OsString]) -> Result<u64, String> {
+pub fn submit(
+    root: &Path,
+    cwd: &Path,
+    args: &[OsString],
+    array: Option<&str>,
+) -> Result<u64, String> {
     let profile = Config::read(root)?
         .and_then(|config| config.slurm)
         .unwrap_or_default();
     let mut command = Command::new("sbatch");
     profile.resources(&mut command)?;
+    if let Some(indices) = array {
+        if indices.is_empty()
+            || !indices
+                .bytes()
+                .all(|c| c.is_ascii_digit() || b"-:,%".contains(&c))
+        {
+            return Err("invalid --array indices. Use a Slurm range such as 0-15%4".into());
+        }
+        command
+            .arg(format!("--array={indices}"))
+            .arg("--output=slurm-%A_%a.out");
+    } else {
+        command.arg("--output=slurm-%j.out");
+    }
     let mut script = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
     script
         .write_all(SCRIPT.as_bytes())
         .map_err(|e| e.to_string())?;
     let output = command
-        .args([
-            "--parsable",
-            "--export=ALL",
-            "--job-name=easypp",
-            "--output=slurm-%j.out",
-            "--chdir",
-        ])
+        .args(["--parsable", "--export=ALL", "--job-name=easypp", "--chdir"])
         .arg(root)
         .arg(script.path())
         .arg(cwd)
