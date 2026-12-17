@@ -197,6 +197,8 @@ requirements and the limits of reproducibility.
 
 - `easypp status` shows project history. With a numeric ID it queries
   `squeue` and falls back to `sacct` after the job leaves the queue.
+  If all matches are restored submissions, it reads the saved records
+  offline. This also applies to a restored array's preparation job ID.
   Use `--json` to see build provenance and available per-step accounting
   for all matching submissions, including IDs shared by different clusters.
 - `easypp logs 123` reads `slurm-123.out` in the submission directory.
@@ -207,6 +209,10 @@ requirements and the limits of reproducibility.
   In a project, easypp checks for duplicate IDs and verifies the recorded
   cluster when known. [Check the ID first](experiments.md#arrays-and-cancellation).
   The name is shared across projects.
+- [`easypp archive 123`](experiments.md#archiving-finished-experiments)
+  saves a finished submission in a private compressed file. Use the
+  array ID for all tasks and their preparation job. The original stays
+  in place unless you pass `--remove`.
 
 For a parameter sweep, `easypp submit --array 0-15%4 --release simulation`
 queues one preparation job followed by 16 tasks with at most four running

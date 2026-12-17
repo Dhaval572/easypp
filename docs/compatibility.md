@@ -76,6 +76,34 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Archive and restore on December 17, 2026
+
+We ran the [offline benchmark](../tests/benchmarks/slurm-history.py) with
+the packaged binary from `51fb23a` on local tmpfs on an Intel Core
+i7-1360P. A stand-in for `sbatch` supplied job IDs. The fixture used
+grouped task records, one synthetic launch plan with a checksummed
+executable, a short repeated log and a result containing each task index.
+The archive also included the actual static Easypp worker.
+
+| Tasks | Submission entries | Archive bytes | Archive with removal | Restore |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 3,023 | 10,884,454 | 217 ms | 96 ms |
+| 10,000 | 30,095 | 11,037,499 | 486 ms | 419 ms |
+| 100,000 | 300,797 | 12,401,645 | 4,148 ms | 3,148 ms |
+
+Each time is a single observation. Archive time includes verification
+and removal. Each submission became one file. Shared objects and caches
+outside the submission directory were excluded from the entry counts.
+After restore, the driver checked every result and log and compared the
+last task's provenance with the original, allowing for the restored flag.
+The checks ran outside the timed operations. Real datasets may compress
+very differently, and shared filesystem performance remains unmeasured.
+
+```sh
+python3 tests/benchmarks/slurm-history.py /path/to/easypp \
+  --directory /tmp --archive --tasks 1000 10000 100000
+```
+
 #### Offline Slurm history on December 17, 2026
 
 We tested the Linux release build from `c1f4dcb` on an Intel Core i7-1360P
@@ -370,6 +398,55 @@ to check whether students
 can build and run a project, diagnose a missing dependency, and share test
 feedback. The instructor exercise checks that a submission can be graded
 from a separate checkout with the recorded environment.
+
+### Linux rehearsal on December 17, 2026
+
+The x86-64 Linux development package from `51fb23a` reports version
+`0.1.0`. It uses example catalog `2c3b92a`. Packaging the same static
+binary twice produced byte-identical archives.
+The packaging script rejected a mismatched `v1.0.0` tag, and the smoke
+script rejected a truncated copy before extraction.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `easypp-0.1.0-linux-x86_64.tar.gz` | `7b1c9a9f922a8b0a8b616beed131161fb823e16aa23be73cdbf63ee1b772bd14` |
+| Extracted `bin/easypp` | `86e708a4b6b6e5081eed2790bd1e1798207b7da6233510494d9cc27093d79d80` |
+
+The same archive passed the student, staging and grading scripts in
+Ubuntu 24.04 with Clang 18.1.3 and Arch Linux with Clang 23.1.7. Each
+container ran with networking disabled. Both compiled separate clients
+against the staged static and shared libraries. On the Arch host, the
+candidate upgraded and uninstalled projects built by development binaries
+from `48e39bc` and `48a2b99`. A published predecessor was unavailable.
+In a separate networked Arch container, the Conan example passed with
+an empty cache. It built and tested against zlib, nlohmann/json and
+GoogleTest from Conan.
+
+On the Arch host, formatting and release Clippy with warnings denied
+passed. The locked release workspace suite passed all 279 tests, including
+84 unit tests, 194 CLI tests and the native Linux smoke test. The run
+included normally ignored tests, the pinned LLVM-MOS toolchain, the
+libgba installation and the example catalog. Native macOS and Windows
+checks remain separate from this Linux rehearsal.
+
+#### Review of experiment integrity and offline history
+
+Two regressions were reproduced with disposable projects.
+
+- A replaced executable survived export and import with a stale hash in
+  the build report. `6d2847c` shares launch verification between execution
+  and archival. Archive and restore rehash the staged files without relying
+  on the compute node's cache. The packaged binary rejected the old
+  inconsistent archive. Replacing a shared library also blocked
+  `archive --remove` and preserved the original submission.
+- A restored array's preparation ID could display a live scheduler job
+  with the same number. `f005f3c` resolves that lookup from saved history.
+  The regression test checks that no scheduler command runs and that the
+  preparation ID cannot select the array for removal.
+
+These checks assume the project and its recorded manifests are trusted.
+An archive contains private inputs and can consume substantial space on
+extraction. The rehearsal did not exercise a live cluster or preemption.
 
 ### Linux rehearsal on December 16, 2026
 
