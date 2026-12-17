@@ -7,11 +7,13 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-pub(super) fn submit(dir: &Path, args: Vec<OsString>) -> io::Result<()> {
+pub(super) fn submit(dir: &Path, job: &Job, args: Vec<OsString>) -> io::Result<()> {
     let log = fs::File::create_new(dir.join("worker.log"))?;
     // The supervisor inherits this open file description through stdout/stderr.
     // The kernel releases its lock even when the supervisor is killed.
     log.lock()?;
+    // History readers discover a job through job.json and immediately test this lock.
+    write(&dir.join("job.json"), job)?;
     Command::new(dir.join("easypp"))
         .args(args)
         .current_dir(dir)

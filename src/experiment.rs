@@ -204,7 +204,9 @@ pub fn submit(
             sha256,
             environment: env_file.is_some(),
         };
-        write(&dir.path().join("job.json"), &job)?;
+        if cluster {
+            write(&dir.path().join("job.json"), &job)?;
+        }
         Ok((dir, job))
     })()
     .map_err(|e| format!("cannot snapshot project: {e}"))?;
@@ -259,7 +261,8 @@ pub fn submit(
             eprintln!("Slurm accepted job {id}, but saving the job ID failed: {e}");
         }
     } else {
-        local::submit(dir.path(), args).map_err(|e| format!("cannot submit local job: {e}"))?;
+        local::submit(dir.path(), &job, args)
+            .map_err(|e| format!("cannot submit local job: {e}"))?;
         let _ = dir.keep();
     }
     Ok(job.id)

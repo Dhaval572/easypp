@@ -528,6 +528,27 @@ fn automatic_local_selection_and_interrupted_worker_history() {
     );
     wait(&p, &id, "INTERRUPTED");
     p.fails(&["cancel", &id]);
+
+    // Older submitters could be killed after publishing job.json but before
+    // creating worker.log. Other submissions must still be readable.
+    let history = p.dir.join(".easypp-experiments");
+    let mut job: serde_json::Value =
+        serde_json::from_slice(&fs::read(history.join(&id).join("job.json")).unwrap()).unwrap();
+    job["id"] = "local-unstarted".into();
+    p.write(
+        ".easypp-experiments/local-unstarted/job.json",
+        &job.to_string(),
+    );
+    let report = p.run(&["status", "--json"]);
+    assert!(report.status.success(), "{}", text(&report));
+    let jobs: Vec<serde_json::Value> = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert!(
+        jobs.iter()
+            .all(|job| job["tasks"][0]["execution"]["state"] == "INTERRUPTED")
+    );
+    p.fails(&["cancel", "local-unstarted"]);
+    p.fails(&["archive", "local-unstarted", "--remove"]);
 }
 
 #[test]

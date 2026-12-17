@@ -411,7 +411,13 @@ fn list(
                 );
             }
         }
-        let stopped = job.backend == "local" && !local::active(dir)?;
+        let stopped = job.backend == "local"
+            && match local::active(dir) {
+                Ok(active) => !active,
+                // Older versions published job.json before creating worker.log.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                Err(e) => return Err(e),
+            };
         if json {
             if n > 0 {
                 write!(out, ",")?;
