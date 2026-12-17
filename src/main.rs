@@ -154,6 +154,11 @@ fn run_action(
     build: BuildArgs,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
+    if let Actions::Completions { shell } = &action {
+        let mut command = Cli::command();
+        clap_complete::generate(*shell, &mut command, "easypp", &mut std::io::stdout());
+        return Ok(ExitCode::SUCCESS);
+    }
     #[cfg(not(target_os = "linux"))]
     if matches!(action, Actions::Uninstall { .. }) {
         return Err("this command currently requires Linux".into());
