@@ -126,8 +126,14 @@ impl Drop for Project {
                 }
             }
         }
-        writable(&self.dir.join(".easypp-experiments"));
-        let _ = fs::remove_dir_all(self.dir.parent().unwrap());
+        let parent = self.dir.parent().unwrap();
+        // A test may have moved a sealed snapshot outside the history.
+        if let Err(e) = fs::remove_dir_all(parent)
+            && e.kind() == std::io::ErrorKind::PermissionDenied
+        {
+            writable(parent);
+            let _ = fs::remove_dir_all(parent);
+        }
     }
 }
 
