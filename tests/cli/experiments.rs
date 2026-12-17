@@ -556,27 +556,55 @@ fn ambiguous_sbatch_success_retains_the_queued_snapshot() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-wrapper");
     p.write("src/bin/check.c", "int main(void){}");
-    p.write("tools/sbatch", "#!/bin/sh\necho 'site banner'\necho 123\n");
+    p.write(
+        "tools/sbatch",
+        "#!/bin/sh\necho called >> ../calls\nprintf '%s\\n' \"$RESPONSE\"\n",
+    );
     fs::set_permissions(
         p.dir.join("tools/sbatch"),
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
-    let out = Command::new(easypp())
-        .current_dir(&p.dir)
-        .env("PATH", p.dir.join("tools"))
-        .arg("submit")
-        .output()
-        .unwrap();
-    assert!(!out.status.success() && text(&out).contains("Check squeue"));
     let history = p.dir.join(".easypp-experiments");
-    assert!(
-        fs::read_dir(history).unwrap().any(|e| e
-            .unwrap()
-            .path()
-            .join("source/src/bin/check.c")
-            .is_file())
-    );
+    for (n, response) in [
+        "site banner\n123",
+        "123;iris\n124;iris",
+        "123;iris;extra",
+        "0123",
+        "4294967295",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("PATH", p.dir.join("tools"))
+            .env("RESPONSE", response)
+            .args(["submit", "--array", "0-1"])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && text(&out).contains("Check squeue"),
+            "{response:?} {}",
+            text(&out)
+        );
+        // Never submit an array against an ambiguous preparation ID.
+        assert_eq!(
+            fs::read_to_string(p.dir.join("../calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            n + 1
+        );
+        assert_eq!(
+            fs::read_dir(&history)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().join("source/src/bin/check.c").is_file())
+                .count(),
+            n + 1
+        );
+    }
 }
 
 #[test]

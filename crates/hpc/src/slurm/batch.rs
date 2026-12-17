@@ -162,29 +162,39 @@ pub fn submit(
     }
     // A site wrapper may print unexpected output after accepting a job.
     // The caller must retain the snapshot even in that case.
-    let response = String::from_utf8_lossy(&output.stdout);
+    let Ok(response) = std::str::from_utf8(&output.stdout) else {
+        return Ok(None);
+    };
     let mut fields = response.trim().split(';');
-    let id = fields
-        .next()
-        .and_then(|s| s.parse().ok())
-        .filter(|id| *id != 0);
-    Ok(id.map(|id| Submitted {
-        id,
-        cluster: fields
-            .next()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(cluster_name),
-    }))
+    let Some(id) = fields.next().and_then(job_number) else {
+        return Ok(None);
+    };
+    let cluster = match fields.next() {
+        None => cluster_name(),
+        Some(name)
+            if !name.is_empty()
+                && fields.next().is_none()
+                && !name.chars().any(|c| c.is_whitespace() || c.is_control()) =>
+        {
+            Some(name.to_owned())
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(Submitted { id, cluster }))
+}
+
+// Keep submission, dependency and history IDs canonical and exclude Slurm's
+// reserved high unsigned values.
+fn job_number(s: &str) -> Option<u64> {
+    if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i32>().ok().map(|n| n as u64)
 }
 
 fn valid_job(id: &str) -> bool {
     let (job, task) = id.split_once('_').map_or((id, None), |(j, t)| (j, Some(t)));
-    // Keep IDs canonical and exclude Slurm's reserved high unsigned values.
-    let number = |s: &str| {
-        !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<i32>().is_ok()
-    };
-    number(job) && task.is_none_or(|t| t == "0" || number(t))
+    job_number(job).is_some() && task.is_none_or(|t| t == "0" || job_number(t).is_some())
 }
 
 pub fn check_job(id: &str) -> Result<(), String> {

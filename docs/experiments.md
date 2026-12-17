@@ -17,6 +17,11 @@ can still have a failed build or program. Check the exit code in the record.
 For projects with several executables, name one and pass arguments after
 `--`, as in `easypp submit --release simulation -- "case one"`.
 
+If `sbatch` succeeds but its output is ambiguous, easypp keeps the frozen
+snapshot and reports its path. Check `squeue` before resubmitting. For an
+array, easypp needs one unambiguous preparation job ID before it can
+submit the dependent tasks.
+
 ## Choosing where to run
 
 | Command | Behaviour |
