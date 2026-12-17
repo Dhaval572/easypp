@@ -417,3 +417,100 @@ int main(void) {
     wait(&p, &changed, "COMPLETED");
     assert_eq!(fs::read_dir(builds).unwrap().count(), 2);
 }
+
+#[test]
+fn slurm_build_precedes_array_and_reuses_only_compatible_outputs() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("batch-dependency");
+    p.write(
+        "src/bin/check.c",
+        r#"#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+    const char *task=getenv("SLURM_ARRAY_TASK_ID");
+    if (!task) return 7;
+    printf("simulation %s\n",task);
+}"#,
+    );
+    p.write(
+        "tools/sbatch",
+        r#"#!/bin/bash
+set -eu
+array=no
+while [[ $1 == --* ]]; do
+    case "$1" in
+        --array=*) array=yes ;;
+        --dependency=afterok:101) afterok=yes ;;
+        --chdir) shift ;;
+    esac
+    shift
+done
+export SLURM_CLUSTER_NAME=one SLURM_CPUS_PER_TASK=1 LMOD_CMD=/bin/true
+if [[ $array == no ]]; then
+    SLURM_JOB_ID=101 bash "$@" >slurm-101.out 2>&1
+    echo 101
+else
+    [[ $afterok == yes ]]
+    for i in 0 1 2; do
+        if [[ $i == 2 ]]; then export SLURM_CLUSTER_NAME=two; fi
+        SLURM_JOB_ID=$((102+i)) SLURM_ARRAY_TASK_ID=$i bash "$@" >"slurm-102_$i.out" 2>&1
+    done
+    echo 102
+fi
+"#,
+    );
+    p.write(
+        "tools/srun",
+        r#"#!/bin/bash
+if [[ $1 == --mpi=list ]]; then echo pmix; exit; fi
+while [[ $1 == --* ]]; do shift; done
+exec "$@"
+"#,
+    );
+    for f in ["sbatch", "srun"] {
+        fs::set_permissions(
+            p.dir.join("tools").join(f),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let result = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("PATH", path)
+        .args(["submit", "--release", "--array", "0-2"])
+        .output()
+        .unwrap();
+    let log =
+        |id: &str| fs::read_to_string(p.dir.join(format!("slurm-{id}.out"))).unwrap_or_default();
+    assert!(
+        result.status.success(),
+        "{} {} {}",
+        text(&result),
+        log("101"),
+        log("102_0")
+    );
+    assert_eq!(result.stdout, b"102\n");
+    assert!(log("101").contains("Compiling src/"));
+    assert!(!log("101").contains("simulation"));
+    for i in 0..3 {
+        let log = log(&format!("102_{i}"));
+        assert!(log.contains(&format!("simulation {i}")), "{log}");
+        assert_eq!(log.contains("Compiling src/"), i == 2, "{log}");
+    }
+    let out = p.run(&["status", "102", "--json"]);
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(data[0]["submission"]["build_job_id"], 101);
+    assert_eq!(
+        data[0]["tasks"][0]["build"]["allocation"]["SLURM_JOB_ID"],
+        "101"
+    );
+    assert_eq!(
+        data[0]["tasks"][1]["execution"]["allocation"]["SLURM_JOB_ID"],
+        "103"
+    );
+}

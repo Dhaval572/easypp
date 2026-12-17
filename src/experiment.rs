@@ -26,6 +26,7 @@ const LOCAL: &str = "local-";
 #[derive(Serialize, Deserialize)]
 struct Job {
     id: String,
+    build_job_id: Option<u64>,
     backend: String,
     git_commit: Option<String>,
     target: Option<String>,
@@ -117,6 +118,7 @@ pub fn submit(
                 .unwrap()
                 .to_string_lossy()
                 .into_owned(),
+            build_job_id: None,
             submitted: now(),
             backend: if cluster { "slurm" } else { "local" }.into(),
             target: target.or_else(|| {
@@ -154,14 +156,36 @@ pub fn submit(
     .map_err(|e| format!("cannot snapshot project: {e}"))?;
     args.insert(0, WORKER.into());
     if cluster {
-        let id = slurm::submit(&root, dir.path(), &args, job.array.as_deref())?;
-        let dir = dir.keep();
-        let Some(id) = id else {
-            return Err(format!(
-                "sbatch succeeded but returned an unexpected job ID. Snapshot retained at {}. Check squeue before resubmitting.",
-                dir.display()
-            ));
+        use slurm::Submission;
+        let kind = if job.array.is_some() {
+            Submission::Build
+        } else {
+            Submission::Single
         };
+        if job.array.is_some() {
+            args.insert(1, "--build-only".into());
+        }
+        let first = slurm::submit(&root, dir.path(), &args, kind)?;
+        // Once the first request succeeds the scheduler owns a reference to
+        // this snapshot, even if the second submission is rejected.
+        let dir = dir.keep();
+        let accepted = |id: Option<u64>| {
+            id.ok_or_else(|| format!(
+            "sbatch succeeded but returned an unexpected job ID. Snapshot retained at {}. Check squeue before resubmitting.",dir.display()))
+        };
+        let mut id = accepted(first)?;
+        if let Some(indices) = job.array.as_deref() {
+            job.build_job_id = Some(id);
+            eprintln!("Slurm build job {id}, log slurm-{id}.out");
+            write(&dir.join("job.json"), &job)
+                .map_err(|e| format!("build job {id} submitted but cannot record it: {e}"))?;
+            args.remove(1);
+            id = accepted(
+                slurm::submit(&root, &dir, &args, Submission::Array(indices, id)).map_err(|e| {
+                    format!("build job {id} was accepted, array submission failed: {e}")
+                })?,
+            )?;
+        }
         job.id = id.to_string();
         if let Err(e) = write(&dir.join("job.json"), &job) {
             eprintln!("Slurm accepted job {id}, but saving the job ID failed: {e}");
@@ -180,17 +204,21 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
         local::worker(&dir, &job, &args)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let index = job
-        .array
-        .as_ref()
-        .map(|_| {
-            env::var("SLURM_ARRAY_TASK_ID")
-                .map_err(io::Error::other)?
-                .parse::<u32>()
-                .map_err(io::Error::other)
-        })
-        .transpose()?;
-    let base = task_path(&dir, index);
+    let (base, args) = if args.first().is_some_and(|arg| arg == "--build-only") {
+        (dir.join("prepare"), &args[1..])
+    } else {
+        let index = job
+            .array
+            .as_ref()
+            .map(|_| {
+                env::var("SLURM_ARRAY_TASK_ID")
+                    .map_err(io::Error::other)?
+                    .parse::<u32>()
+                    .map_err(io::Error::other)
+            })
+            .transpose()?;
+        (task_path(&dir, index), args.as_slice())
+    };
     let mut task = Task {
         started: Some(now()),
         allocation: Some(allocation()),
@@ -199,7 +227,7 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
     };
     let path = base.with_extension("json");
     write(&path, &task)?;
-    let result = snapshot::prepare(&job, &base, &args, &mut task).and_then(|mut cmd| cmd.status());
+    let result = snapshot::prepare(&job, &base, args, &mut task).and_then(|mut cmd| cmd.status());
     task.finish(result.as_ref().ok());
     write(&path, &task)?;
     result.map(crate::exit_code)

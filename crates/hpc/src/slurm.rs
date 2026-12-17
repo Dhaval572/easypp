@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 mod batch;
-pub use batch::{accounting, cancel, latest_log, logs, status, submit};
+pub use batch::{Submission, accounting, cancel, latest_log, logs, status, submit};
 
 const LAUNCHER: &str = "run.slurm";
 const SCRIPT: &str = include_str!("run.slurm");
@@ -249,6 +249,10 @@ pub fn experiment_work(root: &Path) -> Option<PathBuf> {
         .then_some(work)
 }
 
+pub fn build_only(root: &Path) -> bool {
+    experiment_work(root).is_some_and(|path| path.ends_with("prepare.work"))
+}
+
 pub fn experiment_bundle(root: &Path) -> Option<PathBuf> {
     Some(
         experiment_work(root)?
@@ -419,6 +423,10 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         }
     }
     let plan = Prepared::read(&plan_path)?;
+    if build_only(root) {
+        use std::os::unix::process::ExitStatusExt;
+        return Ok(Some(ExitStatus::from_raw(0)));
+    }
 
     let path = launcher(root)?;
     let mode = if plan.mpi { "mpi" } else { "single" };

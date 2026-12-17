@@ -14,18 +14,28 @@ shift
 exec "$@"
 "#;
 
+pub enum Submission<'a> {
+    Build,
+    Array(&'a str, u64),
+    Single,
+}
+
 pub fn submit(
     root: &Path,
     cwd: &Path,
     args: &[OsString],
-    array: Option<&str>,
+    submission: Submission,
 ) -> Result<Option<u64>, String> {
-    let profile = Config::read(&cwd.join("source"))?
+    let mut profile = Config::read(&cwd.join("source"))?
         .and_then(|config| config.slurm)
         .unwrap_or_default();
     let mut command = Command::new("sbatch");
+    if matches!(submission, Submission::Build) {
+        profile.nodes = 1;
+        profile.tasks_per_node = 1;
+    }
     profile.resources(&mut command)?;
-    if let Some(indices) = array {
+    if let Submission::Array(indices, build) = submission {
         if indices.is_empty()
             || !indices
                 .bytes()
@@ -34,6 +44,8 @@ pub fn submit(
             return Err("invalid --array indices. Use a Slurm range such as 0-15%4".into());
         }
         command
+            .arg(format!("--dependency=afterok:{build}"))
+            .arg("--kill-on-invalid-dep=yes")
             .arg(format!("--array={indices}"))
             .arg("--output=slurm-%A_%a.out");
     } else {

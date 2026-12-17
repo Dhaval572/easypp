@@ -407,7 +407,13 @@ echo '123;test-cluster'
     let flags = fs::read_to_string(p.dir.join("options")).unwrap();
     assert!(flags.contains("--array=1-9:2%3\n"), "{flags}");
     assert!(flags.contains("--output=slurm-%A_%a.out\n"), "{flags}");
-    assert!(!flags.contains("slurm-%j.out"));
+    let (build, execute) = flags.split_once("--chdir\n").unwrap();
+    assert!(build.contains("--nodes=1\n") && build.contains("--ntasks=1\n"));
+    assert!(build.contains("--output=slurm-%j.out") && !build.contains("--array="));
+    assert!(execute.contains("--nodes=2\n") && execute.contains("--ntasks=6\n"));
+    assert!(execute.contains("--dependency=afterok:123\n"));
+    assert!(execute.contains("--kill-on-invalid-dep=yes\n"));
+    assert!(!execute.contains("slurm-%j.out"));
 }
 
 #[test]

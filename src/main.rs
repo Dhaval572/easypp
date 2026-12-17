@@ -812,6 +812,10 @@ fn launch_program(
     args: &ProgramArgs,
     invoked_from: &Path,
 ) -> Result<ExitCode, String> {
+    #[cfg(target_os = "linux")]
+    if slurm::build_only(root) {
+        return Err("Slurm build step did not prepare a launch plan".into());
+    }
     ui::status("Running", &exe.display().to_string());
     let exe = root.join(exe);
     let mut command = cross::command(target, &exe)?;
