@@ -1,0 +1,350 @@
+//! Portable copies of finished submissions. Shared object files are ordinary
+//! files in the tar, so restoration needs neither the cache nor the scheduler.
+use super::*;
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use std::io::{Seek, Write};
+use std::path::Component;
+
+fn validate(dir: &Path, job: &Job) -> io::Result<()> {
+    let name = dir.file_name().unwrap().to_string_lossy();
+    let valid = match job.backend.as_str() {
+        "local" => name == job.id && name.starts_with(LOCAL) && !local::active(dir)?,
+        "slurm" => {
+            name.starts_with("slurm-")
+                && job.submission_logs
+                && !job.id.contains('_')
+                && slurm::check_job(&job.id).is_ok()
+        }
+        _ => false,
+    };
+    if !valid
+        || !name.split_once('-').is_some_and(|(_, suffix)| {
+            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    {
+        return Err(io::Error::other(
+            "expected an idle submission with its own logs",
+        ));
+    }
+    let indices = history::tasks(job, None)?;
+    let mut records = records::Records::default();
+    if job.build_job_id.is_some() && Task::load(&dir.join("prepare"))?.finished.is_none() {
+        return Err(io::Error::other("preparation job has no finish record"));
+    }
+    for (row, &index) in indices.iter().enumerate() {
+        if records
+            .next(dir, &indices[row..], false)?
+            .finished
+            .is_none()
+        {
+            return Err(io::Error::other(format!(
+                "{} has no finish record",
+                job.task_id(index)
+            )));
+        }
+    }
+    snapshot::verify_archive(job, dir)
+}
+
+// Only leading '..' components are safe. A later one could walk back through
+// another symlink and end up outside the submission.
+fn check_link(path: &Path, target: &Path) -> io::Result<()> {
+    let mut depth = path.components().count().saturating_sub(2);
+    if path
+        .iter()
+        .nth(1)
+        .is_some_and(|p| Path::new(p).extension().is_some_and(|s| s == "work"))
+        && !target.as_os_str().is_empty()
+        && target.components().all(|part| match part {
+            Component::ParentDir if depth > 0 => {
+                depth -= 1;
+                true
+            }
+            Component::Normal(_) => {
+                depth = 0;
+                true
+            }
+            Component::CurDir => true,
+            _ => false,
+        })
+    {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "unsafe experiment link {}",
+        path.display()
+    )))
+}
+
+fn pack(tar: &mut tar::Builder<impl Write>, dir: &Path, path: &Path) -> io::Result<()> {
+    let relative = path.strip_prefix(dir.parent().unwrap()).unwrap();
+    tar.append_dir(relative, path)?;
+    for item in fs::read_dir(path)? {
+        let item = item?;
+        let file = item.path();
+        let name = relative.join(item.file_name());
+        let kind = item.file_type()?;
+        if kind.is_dir() {
+            pack(tar, dir, &file)?;
+        } else if kind.is_file() {
+            tar.append_file(name, &mut generated::open_generated(&file)?)?;
+        } else if kind.is_symlink() {
+            let mut target = fs::read_link(&file)?;
+            if let Ok(local) = target.strip_prefix(dir) {
+                let mut up = PathBuf::new();
+                for _ in path.strip_prefix(dir).unwrap() {
+                    up.push("..");
+                }
+                target = up.join(local);
+            }
+            check_link(&name, &target)?;
+            let mut header = tar::Header::new_gnu();
+            header.set_metadata(&item.metadata()?);
+            header.set_size(0);
+            tar.append_link(&mut header, name, target)?;
+        } else {
+            return Err(io::Error::other(format!(
+                "cannot archive special file {}",
+                file.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn exclusive(path: &Path) -> io::Result<fs::File> {
+    storage::exclusive(path)?.ok_or_else(|| io::Error::other("experiment history is busy"))
+}
+
+// Snapshots seal input directories. Never chmod regular files, which may
+// still be linked into other submissions and the shared object store.
+fn unseal(dir: &Path) -> io::Result<()> {
+    let handle = fs::File::from(generated::open_directory(dir, false)?);
+    if handle.metadata()?.permissions().readonly() {
+        handle.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        if item.file_type()?.is_dir() {
+            unseal(&item.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn staging(history: &Path) -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(history)
+}
+
+// Avoid compressing or extracting a large dataset for a known collision.
+// Publication still uses no-replace operations to handle concurrent writers.
+fn require_new(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", path.display()),
+        )),
+    }
+}
+
+pub fn archive(
+    id: &str,
+    submission: Option<&str>,
+    output: Option<PathBuf>,
+    remove: bool,
+) -> io::Result<PathBuf> {
+    let root = project().map_err(io::Error::other)?;
+    let history = root.join(HISTORY);
+    let _lease = if remove {
+        exclusive(&history)?
+    } else {
+        storage::lease(&history)?
+    };
+    let mut matches = history::records(&root, Some(id))?;
+    if let Some(name) = submission {
+        matches.retain(|(dir, _, _)| dir.file_name().is_some_and(|s| s == name));
+    }
+    let [(dir, job, None)] = matches.as_slice() else {
+        return Err(io::Error::other(
+            "specify one whole job, using --submission NAME for reused IDs",
+        ));
+    };
+    let _lock = exclusive(dir)?;
+    let name = dir.file_name().unwrap().to_string_lossy();
+    let archives = history.join("archives");
+    let output = if let Some(file) = output {
+        let file = env::current_dir()?.join(file);
+        let parent = file
+            .parent()
+            .ok_or_else(|| io::Error::other("expected output file"))?
+            .canonicalize()?;
+        if parent.starts_with(&history) && parent != archives {
+            return Err(io::Error::other(
+                "use the archives directory or a location outside experiment history",
+            ));
+        }
+        parent.join(
+            file.file_name()
+                .ok_or_else(|| io::Error::other("expected output file"))?,
+        )
+    } else {
+        generated::ensure_directory(&archives)?;
+        archives.join(format!("{name}.tar.zst"))
+    };
+    require_new(&output)?;
+    validate(dir, job)?;
+    let parent = output.parent().unwrap();
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut encoder = zstd::Encoder::new(temp.as_file_mut(), 3)?;
+    encoder.include_checksum(true)?;
+    let mut tar = tar::Builder::new(encoder);
+    tar.sparse(false);
+    pack(&mut tar, dir, dir)?;
+    tar.into_inner()?.finish()?.sync_all()?;
+    temp.as_file_mut().rewind()?;
+    unpack(temp.as_file(), None)?;
+    temp.persist_noclobber(&output).map_err(|e| e.error)?;
+    fs::File::open(parent)?.sync_all()?;
+    if remove {
+        let retired = staging(&history)?;
+        fs::rename(dir, retired.path().join(name.as_ref()))?;
+        unseal(retired.path())
+            .and_then(|_| retired.close())
+            .map_err(|e| {
+                io::Error::other(format!(
+                    "archive saved at {}, cleanup failed: {e}",
+                    output.display()
+                ))
+            })?;
+    }
+    Ok(output)
+}
+
+// Reuse the same streaming parser for read-back verification and import.
+// Never extract through a link, create a device, or accept a second root.
+fn unpack(file: &fs::File, destination: Option<&Path>) -> io::Result<PathBuf> {
+    let mut tar = tar::Archive::new(zstd::Decoder::new(file)?);
+    let mut root = PathBuf::new();
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        let kind = entry.header().entry_type();
+        if !path.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(io::Error::other("invalid experiment archive path"));
+        }
+        if root.as_os_str().is_empty() {
+            if !kind.is_dir() || path.components().count() != 1 {
+                return Err(io::Error::other("expected an experiment directory"));
+            }
+            root = path.clone();
+            if let Some(stage) = destination {
+                require_new(&stage.parent().unwrap().join(&root))?;
+            }
+        } else if !path.starts_with(&root) {
+            return Err(io::Error::other("multiple experiment directories"));
+        }
+        let out = destination.map(|dir| dir.join(&path));
+        if let Some(out) = &out {
+            generated::open_directory(out.parent().unwrap(), false)?;
+        }
+        if kind.is_file() {
+            let size = entry.size();
+            let written = if let Some(out) = out {
+                let mut file = fs::File::create_new(out)?;
+                let written = io::copy(&mut entry, &mut file)?;
+                file.set_permissions(fs::Permissions::from_mode(entry.header().mode()? & 0o700))?;
+                written
+            } else {
+                io::copy(&mut entry, &mut io::sink())?
+            };
+            if written != size {
+                return Err(io::Error::other("truncated experiment file"));
+            }
+        } else if kind.is_dir() {
+            if let Some(out) = out {
+                fs::create_dir(out)?;
+            }
+        } else if kind.is_symlink() {
+            let target = entry
+                .link_name()?
+                .ok_or_else(|| io::Error::other("missing link target"))?;
+            check_link(&path, &target)?;
+            if let Some(out) = out {
+                std::os::unix::fs::symlink(target, out)?;
+            }
+        } else {
+            return Err(io::Error::other("unsupported experiment archive entry"));
+        }
+    }
+    // tar stops at the end marker, before zstd has checked the frame trailer.
+    io::copy(&mut tar.into_inner(), &mut io::sink())?;
+    if root.as_os_str().is_empty() {
+        return Err(io::Error::other("empty experiment archive"));
+    }
+    Ok(root)
+}
+
+pub fn restore(archive: &Path) -> io::Result<PathBuf> {
+    let history = project().map_err(io::Error::other)?.join(HISTORY);
+    let file = generated::open_regular(archive)?;
+    ensure_history(&history)?;
+    let _lease = storage::lease(&history)?;
+    let temp = staging(&history)?;
+    let name = unpack(&file, Some(temp.path()))?;
+    let dir = temp.path().join(&name);
+    let output = history.join(name);
+    let result = (|| -> io::Result<()> {
+        let path = dir.join("job.json");
+        let mut record: Value = read(&path)?;
+        let job: Job = serde_json::from_value(record.clone())?;
+        validate(&dir, &job)?;
+        record["restored"] = json!(true);
+        write(&path, &record)?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        renameat_with(CWD, &dir, CWD, &output, RenameFlags::NOREPLACE)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = unseal(&dir);
+    }
+    result?;
+    Ok(output)
+}
+
+#[test]
+fn restore_rejects_escaping_links_and_writes_through_internal_links() {
+    let history = tempfile::tempdir().unwrap();
+    for target in ["../../outside", "/tmp", "../source", "nested/../../outside"] {
+        let temp = staging(history.path()).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        let mut tar = tar::Builder::new(zstd::Encoder::new(&mut file, 1).unwrap());
+        for path in ["local-test", "local-test/source", "local-test/main.work"] {
+            tar.append_dir(path, temp.path()).unwrap();
+        }
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        tar.append_link(&mut header, "local-test/main.work/link", target)
+            .unwrap();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_mode(0o600);
+        tar.append_data(&mut header, "local-test/main.work/link/file", io::empty())
+            .unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+        file.rewind().unwrap();
+        assert!(unpack(&file, Some(temp.path())).is_err());
+        assert!(!temp.path().join("local-test/source/file").exists());
+        if target != "../source" {
+            assert!(
+                temp.path()
+                    .join("local-test/main.work/link")
+                    .symlink_metadata()
+                    .is_err()
+            );
+        }
+    }
+}

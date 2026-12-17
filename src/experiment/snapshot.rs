@@ -178,6 +178,31 @@ fn inputs(source: &Path, work: &Path, cwd: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn checked_inputs(job: &Job, source: &Path, verified: &mut Verified) -> io::Result<Manifest> {
+    let mut files = Manifest::new();
+    copy_tree(source, None, Path::new(""), &mut files, verified)?;
+    if identity(&files)? != job.sha256 {
+        return Err(io::Error::other(
+            "experiment source snapshot failed SHA-256 verification",
+        ));
+    }
+    Ok(files)
+}
+
+pub(super) fn verify_archive(job: &Job, dir: &Path) -> io::Result<()> {
+    let source = dir.join("source");
+    generated::open_directory(&source, false)?;
+    let files = checked_inputs(job, &source, &mut Verified::default())?;
+    if files != read::<Manifest>(&dir.join("files.json"))?
+        || generated::digest(&dir.join("easypp"))? != job.easypp_sha256
+    {
+        return Err(io::Error::other(
+            "experiment manifest or worker digest mismatch",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     job: &Job,
     base: &Path,
@@ -188,14 +213,8 @@ pub(super) fn prepare(
     let dir = base.parent().unwrap();
     let source = dir.join("source");
     let work = task.work(base);
-    let mut files = Manifest::new();
     let mut verified = Verified::load(dir);
-    copy_tree(&source, None, Path::new(""), &mut files, &mut verified)?;
-    if identity(&files)? != job.sha256 {
-        return Err(io::Error::other(
-            "experiment source snapshot failed SHA-256 verification",
-        ));
-    }
+    let files = checked_inputs(job, &source, &mut verified)?;
     verified.save(dir)?;
     let key = build_key(job, &files, base);
     let root = workspace(&source, &files, &key)?;

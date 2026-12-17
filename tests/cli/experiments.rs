@@ -75,6 +75,7 @@ int main(void){
     let first = format!("{id}_0");
     let last = format!("{id}_4");
     wait(&p, &first, "RUNNING");
+    p.fails(&["archive", &id, "--remove"]);
     assert!(p.ok(&["status", &last]).contains("PENDING"));
     p.fails(&["cancel", &format!("{id}_1")]);
     p.ok(&["cancel", &last]);
@@ -1049,6 +1050,10 @@ exec "$@"
         serde_json::from_slice(&fs::read(&path_group).unwrap()).unwrap();
     group["1"] = interrupted;
     fs::write(&path_group, group.to_string()).unwrap();
+    assert!(
+        p.fails(&["archive", "102", "--remove"])
+            .contains("102_1 has no finish record")
+    );
     // Simulate cleanup interrupted after publication. A leftover individual
     // record must never take precedence over a later attempt in the group.
     fs::write(
@@ -1103,6 +1108,30 @@ exec "$@"
         p.ok(&["logs", "102_1"]),
         fs::read_to_string(current["log"].as_str().unwrap()).unwrap()
     );
+    let archive = p.ok(&["archive", "102"]);
+    let restored = Project::temporary("archive-slurm");
+    restored.write("src/bin/check.c", "int main(void){}");
+    let imported = restored.ok(&["restore", archive.trim()]);
+    assert_eq!(restored.ok(&["logs", "102_1"]), log("102_1"));
+    assert!(restored.fails(&["cancel", "102"]).contains("restored"));
+    for name in ["squeue", "sacct"] {
+        let path = format!("tools/{name}");
+        restored.write(&path, "#!/bin/sh\necho called > contacted\nexit 1\n");
+        fs::set_permissions(restored.dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let report = Command::new(easypp())
+        .current_dir(&restored.dir)
+        .env("PATH", restored.dir.join("tools"))
+        .args(["status", "102_1", "--json"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert!(!restored.exists("contacted"));
+    let previous = &report[0]["tasks"][0]["execution"]["previous_attempts"][0];
+    for key in ["work", "log"] {
+        let path = Path::new(previous[key].as_str().unwrap());
+        assert!(path.starts_with(imported.trim()) && path.exists());
+    }
     fs::remove_file(&worker).unwrap();
     fs::write(&worker, "#!/bin/sh\ntouch hijacked\n").unwrap();
     fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1409,4 +1438,86 @@ fn automatic_collection_expires_only_old_disposable_builds() {
                 .contains("executable_sha256")
         );
     }
+}
+
+#[test]
+fn archive_round_trip_preserves_array_results_in_another_checkout() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let p = Project::temporary("archive");
+    p.write("inputs/data", "frozen");
+    p.write(
+        "src/bin/check.c",
+        r#"#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+    char *i = getenv("SLURM_ARRAY_TASK_ID");
+    puts(i);
+    fprintf(fopen("result", "w"), "task %s", i);
+}"#,
+    );
+    let id = submit(&p, &["--backend", "local", "--array", "0-1%1", "--release"]);
+    let last = format!("{id}_1");
+    wait(&p, &last, "COMPLETED");
+    wait_for_idle(&p);
+    let dir = p.dir.join(".easypp-experiments").join(&id);
+    let posted = p.ok(&["status", &id, "--json"]);
+    let log = p.ok(&["logs", &last]);
+    p.fails(&["archive", &last, "--remove"]);
+    let link = dir.join("1.work/outside");
+    symlink(&p.dir, &link).unwrap();
+    assert!(
+        p.fails(&["archive", &id, "--remove"])
+            .contains("unsafe experiment link")
+    );
+    fs::remove_file(link).unwrap();
+    p.fails(&[
+        "archive",
+        &id,
+        "--remove",
+        "-o",
+        dir.join("self").to_str().unwrap(),
+    ]);
+    let saved = p.ok(&["archive", &id]);
+    let archive = saved.trim();
+    assert_eq!(
+        fs::metadata(archive).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    assert!(dir.is_dir());
+    p.fails(&["archive", &id, "--remove"]);
+    p.fails(&["restore", archive]);
+    assert_eq!(posted, p.ok(&["status", &id, "--json"]));
+    p.ok(&["archive", &id, "-o", "../export.tar.zst", "--remove"]);
+    assert!(!dir.exists());
+    p.ok(&["clean", "--unused"]);
+    let other = Project::temporary("restored");
+    other.write("src/bin/other.c", "int main(void){}");
+    let mut broken = fs::read(archive).unwrap();
+    broken.pop();
+    fs::write(other.dir.join("broken"), broken).unwrap();
+    other.fails(&["restore", "broken"]);
+    assert!(!other.dir.join(".easypp-experiments").join(&id).exists());
+    let restored = other.ok(&["restore", archive]);
+    let base = Path::new(restored.trim());
+    assert_eq!(
+        fs::read_to_string(base.join("1.work/result")).unwrap(),
+        "task 1"
+    );
+    assert_eq!(
+        fs::read_to_string(base.join("0.work/inputs/data")).unwrap(),
+        "frozen"
+    );
+    assert_eq!(other.ok(&["logs", &last]), log);
+    let original: serde_json::Value = serde_json::from_str(&posted).unwrap();
+    let data: serde_json::Value =
+        serde_json::from_str(&other.ok(&["status", &id, "--json"])).unwrap();
+    assert_eq!(data[0]["submission"]["restored"], true);
+    assert_eq!(
+        data[0]["submission"]["sha256"],
+        original[0]["submission"]["sha256"]
+    );
+    assert_eq!(
+        data[0]["tasks"][1]["build"],
+        original[0]["tasks"][1]["build"]
+    );
 }

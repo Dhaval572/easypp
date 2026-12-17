@@ -23,7 +23,7 @@ pub(super) fn query(jobs: &[(PathBuf, Job, Option<u32>)]) -> BTreeMap<String, Re
         sites.push(cluster);
     };
     for (_, job, index) in jobs {
-        if job.backend != "slurm" {
+        if job.backend != "slurm" || job.restored {
             continue;
         }
         if job.id.bytes().all(|c| c.is_ascii_digit()) {

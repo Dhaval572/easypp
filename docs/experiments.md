@@ -177,7 +177,7 @@ project. Older caches without an easypp marker are left alone.
 Both cleanup modes preserve submissions, launch files, logs and results.
 Budget space for those files, manifests and directory entries as the number
 of jobs grows. Use `directory` and `tasks[].work` in the job's JSON record to
-locate results. Archive the whole submission with its links intact.
+locate results.
 
 Array workers start with individual state files. A local array's supervisor
 groups them after the workers finish. For new Slurm arrays, run
@@ -197,6 +197,56 @@ remain separate per task. Completed `sacct` records have their own cache.
 **Treat experiment files as private.** Copies of environment files, program
 arguments, logs and compiler flags can contain secrets. Review them before
 sharing a record or archiving a project.
+
+### Archiving finished experiments
+
+Run `easypp archive ID` to keep the original and print the path to a private
+`.tar.zst` file under `.easypp-experiments/archives/`. The archive contains
+the whole submission, including the frozen source, environment file if used,
+worker, launch files, logs, task outputs and recorded provenance. It stores
+shared files independently and makes links to frozen inputs relative.
+Each archive needs space for its own copy of those files. Shared build caches,
+external packages and files written outside the submission stay on the host.
+
+To reclaim directory entries, archive directly to a new file on storage
+outside the project and explicitly remove the original in the same command.
+For example, after checking that Slurm job 123 will not be requeued, run
+
+```sh
+easypp status 123 --json > /dev/null
+easypp archive 123 --remove -o ../experiment-123.tar.zst
+easypp clean --unused --dry-run
+```
+
+Reading status first caches available Slurm accounting. Archive and restore
+work offline. Use the whole job ID, including for arrays. For a reused ID,
+pass `--submission NAME` with the directory name shown by `status --json`.
+Every task and any preparation job must have a worker finish record. Older
+Slurm jobs that wrote logs in the checkout cannot be archived this way.
+Easypp rejects special files and links outside the submission.
+
+`--remove` requires an idle project history and locks it for the operation.
+Easypp checks the frozen inputs and worker, writes the archive, then reads
+it back through the zstd checksum before removing the submission. Run
+`easypp clean --unused` to reclaim unused cache files after reviewing the
+preview. Keeping archives in the default directory counts toward
+`status --storage`. A custom path inside the source tree can become part
+of the next snapshot.
+
+From an Easypp checkout, restore a trusted archive and inspect the results.
+
+```sh
+easypp restore ../experiment-123.tar.zst
+easypp status 123 --json
+easypp logs 123_2
+```
+
+Neither command overwrites an existing destination. Restore checks the
+input and worker hashes before publishing the directory. It leaves the
+archive intact and marks the record with `submission.restored = true`.
+Restored records use saved accounting and cannot be cancelled. Restore
+does not run the archived code. Checksums detect corruption but do not
+authenticate the sender or encrypt the contents.
 
 ## Reading logs
 
@@ -258,7 +308,8 @@ shared report once per task.
 
 `easypp status` shows project history. For a numeric ID with Slurm available,
 `easypp status ID` queries the active scheduler's queue and falls back to
-accounting. Use `easypp status ID --json` to see all matching submissions
+accounting unless all matching submissions are restored. Use
+`easypp status ID --json` to see all matching submissions
 in a shared project, including ones from other clusters.
 
 `easypp status ID --json` streams a JSON array with one record per matching

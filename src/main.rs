@@ -127,6 +127,23 @@ fn run() -> Result<ExitCode, String> {
             println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }
+        Actions::Archive {
+            job,
+            submission,
+            output,
+            remove,
+        } => {
+            let path = experiment::archive(&job, submission.as_deref(), output, remove)
+                .map_err(|e| format!("cannot archive experiment: {e}"))?;
+            println!("{}", path.display());
+            return Ok(ExitCode::SUCCESS);
+        }
+        Actions::Restore { archive } => {
+            let path = experiment::restore(&archive)
+                .map_err(|e| format!("cannot restore experiment: {e}"))?;
+            println!("{}", path.display());
+            return Ok(ExitCode::SUCCESS);
+        }
         Actions::Status {
             storage: true,
             json,

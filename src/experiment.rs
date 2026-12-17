@@ -1,5 +1,6 @@
 //! Project-local batch jobs. Only the supervisor that spawned a process may signal it.
 mod accounting;
+mod archive;
 mod array;
 mod attempts;
 mod history;
@@ -8,6 +9,7 @@ mod records;
 mod snapshot;
 mod storage;
 
+pub use archive::{archive, restore};
 pub use history::status;
 pub use storage::{clean, usage};
 
@@ -31,6 +33,8 @@ const LOCAL: &str = "local-";
 #[derive(Serialize, Deserialize)]
 struct Job {
     id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    restored: bool,
     // Older sbatch scripts write to the checkout, even if they start after an upgrade.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     submission_logs: bool,
@@ -108,6 +112,16 @@ fn project() -> Result<PathBuf, String> {
     layout::find_root(&env::current_dir().map_err(|e| e.to_string())?)
 }
 
+fn ensure_history(history: &Path) -> io::Result<()> {
+    generated::ensure_directory(history)?;
+    if let Err(e) = generated::publish(&history.join(".gitignore"), "*\n", false)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub fn submit(
     backend: Option<Backend>,
     array: Option<String>,
@@ -136,15 +150,9 @@ pub fn submit(
     let history = root.join(HISTORY);
     let cwd = cwd.strip_prefix(&root).unwrap().to_path_buf();
     let (dir, mut job) = (|| -> io::Result<_> {
-        generated::ensure_directory(&history)?;
+        ensure_history(&history)?;
         storage::collect_if_due(&history);
         let _lease = storage::lease(&history)?;
-        let ignore = history.join(".gitignore");
-        if let Err(e) = generated::publish(&ignore, "*\n", false)
-            && e.kind() != io::ErrorKind::AlreadyExists
-        {
-            return Err(e);
-        }
         let dir = tempfile::Builder::new()
             .prefix(if cluster { "slurm-" } else { LOCAL })
             .rand_bytes(12)
@@ -152,6 +160,7 @@ pub fn submit(
             .tempdir_in(&history)?;
         let (sha256, easypp_sha256) = snapshot::freeze(&root, dir.path(), env_file.as_deref())?;
         let job = Job {
+            restored: false,
             id: dir
                 .path()
                 .file_name()
@@ -263,6 +272,9 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
             .ok_or_else(|| io::Error::other("missing experiment history"))?,
     )?;
     let job: Job = read(&dir.join("job.json"))?;
+    if job.restored {
+        return Err(io::Error::other("restored experiments are offline"));
+    }
     if job.id.starts_with(LOCAL) {
         local::worker(&dir, &job, &args)?;
         return Ok(ExitCode::SUCCESS);

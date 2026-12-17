@@ -46,6 +46,9 @@ to inspect the inputs, toolchain, results and resource usage.
 Identical inputs, executables and project libraries are shared across submissions. Run
 [`easypp status --storage`](docs/experiments.md#measuring-and-reclaiming-space)
 to measure disk use and `easypp clean --unused --dry-run` to preview cleanup.
+Use [`easypp archive ID`](docs/experiments.md#archiving-finished-experiments)
+to save a finished submission in one compressed file and `easypp restore FILE`
+to inspect it in another checkout.
 
 ## On a cluster
 

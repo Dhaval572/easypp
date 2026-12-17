@@ -33,7 +33,7 @@ pub(super) fn hex_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-fn exclusive(path: &Path) -> io::Result<Option<fs::File>> {
+pub(super) fn exclusive(path: &Path) -> io::Result<Option<fs::File>> {
     let file = fs::File::from(generated::open_directory(path, false)?);
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),

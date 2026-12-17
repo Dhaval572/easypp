@@ -144,6 +144,9 @@ pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
             "ambiguous Slurm job {id} in project history. Check squeue on the intended cluster before cancelling."
         )));
     }
+    if job.restored {
+        return Err(io::Error::other("cannot cancel a restored experiment"));
+    }
     if index.is_some() && (preparation || tasks(&job, None)?.binary_search(&index).is_err()) {
         return Err(io::Error::other(format!(
             "unknown task {id} for recorded Slurm job {parent}"
@@ -182,11 +185,18 @@ pub fn status(id: Option<&str>, json: bool, builds: bool) -> Result<ExitCode, St
         return Ok(ExitCode::SUCCESS);
     }
     let local = id.is_some_and(|s| s.starts_with(LOCAL));
-    if !json && !local && id.is_some() && process::in_path("squeue") {
+    let root = project();
+    if !json
+        && !local
+        && id.is_some()
+        && process::in_path("squeue")
+        && !root.as_ref().is_ok_and(|root| {
+            records(root, id).is_ok_and(|jobs| jobs.iter().all(|(_, job, _)| job.restored))
+        })
+    {
         slurm::status(id)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let root = project();
     if let Ok(root) = root {
         let listed = list(&root, id, json).map_err(|e| e.to_string())?;
         if listed || json || !process::in_path("squeue") {
@@ -319,16 +329,28 @@ fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
     Ok(())
 }
 
+// Earlier attempts store absolute paths from the original checkout.
+fn relocate_attempts(dir: &Path, task: &mut Task) {
+    for attempt in &mut task.previous_attempts {
+        for key in ["log", "work"] {
+            if let Some(name) = attempt[key].as_str().and_then(|s| Path::new(s).file_name()) {
+                attempt[key] = json!(dir.join(name));
+            }
+        }
+    }
+}
+
 fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
     let jobs = records(root, id)?;
     let live = accounting::query(&jobs);
+    let offline = Default::default();
     let mut out = io::BufWriter::new(io::stdout());
     if json {
         write!(out, "[")?;
     }
     let mut build = BuildReport::default();
     for (n, (dir, job, index)) in jobs.iter().enumerate() {
-        let mut accounting = Accounting::new(dir, &live);
+        let mut accounting = Accounting::new(dir, if job.restored { &offline } else { &live });
         let failures = if job.submission_logs {
             attempts::Failures::read(dir)?
         } else {
@@ -338,6 +360,9 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
         if let Some(id) = job.build_job_id {
             let base = dir.join("prepare");
             let mut task = Task::load(&base)?;
+            if job.restored {
+                relocate_attempts(dir, &mut task);
+            }
             failures.apply(&base, &id.to_string(), &mut task);
             accounting.apply(
                 &base,
@@ -380,6 +405,9 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
         for (row, &i) in indices.iter().enumerate() {
             let base = task_path(dir, i);
             let mut task = packed.next(dir, &indices[row..], job.grouped_tasks)?;
+            if job.restored {
+                relocate_attempts(dir, &mut task);
+            }
             if stopped && task.finished.is_none() {
                 task.state = "INTERRUPTED".into();
             }
