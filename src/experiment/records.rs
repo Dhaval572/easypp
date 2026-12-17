@@ -139,26 +139,78 @@ fn take(tasks: &mut Group, index: u32) -> io::Result<Task> {
         .ok_or_else(|| io::Error::other(format!("missing array task {index} in packed records")))
 }
 
-// Only requeues can update a completed group. Reload under the same lock
-// as compaction so two restarts cannot overwrite each other's changes.
-pub(super) fn save(base: &Path, index: Option<u32>, task: &Task) -> io::Result<()> {
-    let path = base.with_extension("json");
-    let Some(i) = index.filter(|_| task.restart_count > 0) else {
-        return write(&path, task);
-    };
+// First attempts write independent files in parallel. Requeues must exclude
+// both those writes and compaction from reading the old state through commit.
+pub(super) fn update(
+    base: &Path,
+    index: Option<u32>,
+    restart: u32,
+    change: impl FnOnce(Task) -> io::Result<Task>,
+) -> io::Result<Task> {
     let dir = base.parent().unwrap();
     let lock = fs::File::from(generated::open_directory(dir, false)?);
-    lock.lock()?;
-    let packed = group_path(dir, i);
-    let Some(mut group) = saved(&packed)? else {
-        return write(&path, task);
-    };
-    let previous = take(&mut group, i)?;
-    if previous.restart_count > task.restart_count {
-        return Err(io::Error::other("stale Slurm attempt"));
+    if restart == 0 {
+        lock.lock_shared()?;
+    } else {
+        lock.lock()?;
     }
-    group.insert(i, task.clone());
-    generated::publish_bytes(&packed, &serde_json::to_vec(&group)?, true)
+    if let Some(i) = index {
+        let packed = group_path(dir, i);
+        if let Some(mut group) = saved(&packed)? {
+            if restart == 0 {
+                return Err(io::Error::other("duplicate or stale Slurm attempt"));
+            }
+            let task = change(take(&mut group, i)?)?;
+            group.insert(i, task.clone());
+            generated::publish_bytes(&packed, &serde_json::to_vec(&group)?, true)?;
+            return Ok(task);
+        }
+    }
+    let previous = Task::load(base)?;
+    let replace = previous.state != "PENDING";
+    let task = change(previous)?;
+    generated::publish(
+        &base.with_extension("json"),
+        &serde_json::to_string(&task)?,
+        replace,
+    )?;
+    Ok(task)
+}
+
+pub(super) fn save(base: &Path, index: Option<u32>, task: &Task) -> io::Result<()> {
+    update(base, index, task.restart_count, |current| {
+        if current.restart_count != task.restart_count || current.finished.is_some() {
+            return Err(io::Error::other("stale Slurm attempt"));
+        }
+        Ok(task.clone())
+    })?;
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn late_workers_cannot_overwrite_a_requeued_task() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for (name, index) in [("main", None), ("prepare", None), ("1", Some(1))] {
+        let base = dir.join(name);
+        let current = Task {
+            restart_count: 2,
+            state: "COMPLETED".into(),
+            finished: Some(5),
+            ..Task::default()
+        };
+        write(&base.with_extension("json"), &current).unwrap();
+        for restart_count in [0, 1] {
+            let stale = Task {
+                restart_count,
+                state: "FAILED".into(),
+                ..Task::default()
+            };
+            assert!(save(&base, index, &stale).is_err(), "{name}");
+            assert_eq!(Records::load(&base, index).unwrap().restart_count, 2);
+        }
+    }
 }
 
 #[test]
@@ -185,8 +237,13 @@ fn concurrent_restarts_preserve_other_indices() {
         for i in [0, 2, 5] {
             scope.spawn(move || {
                 let base = task_path(dir, Some(i));
-                let mut task = Records::load(&base, Some(i)).unwrap();
-                task.restart_count = 2;
+                let mut task = update(&base, Some(i), 2, |mut previous| {
+                    previous.restart_count = 2;
+                    previous.finished = None;
+                    Ok(previous)
+                })
+                .unwrap();
+                task.finished = Some(3);
                 save(&base, Some(i), &task).unwrap();
                 task.restart_count = 1;
                 assert!(save(&base, Some(i), &task).is_err());

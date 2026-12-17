@@ -835,6 +835,16 @@ fn slurm_groups_finished_ranges_without_touching_live_tasks_or_older_jobs() {
     let first = history();
     assert!(dir.join("tasks-0.json").is_file());
     assert!(!dir.join("1.json").exists() && !dir.join("5.json").exists());
+    // Compaction removed the loose file, but the original attempt is still taken.
+    let duplicate = Command::new(dir.join("easypp"))
+        .current_dir(dir)
+        .env("SLURM_ARRAY_TASK_ID", "1")
+        .env_remove("SLURM_RESTART_COUNT")
+        .arg("--easypp-worker")
+        .output()
+        .unwrap();
+    assert!(text(&duplicate).contains("duplicate or stale Slurm attempt"));
+    assert!(!dir.join("1.json").exists());
     assert!(dir.join("256.json").is_file() && dir.join("257.json").is_file());
     assert!(dir.join("600.json").is_file());
     assert_eq!(first, history());

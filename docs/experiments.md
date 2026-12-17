@@ -291,7 +291,9 @@ the frozen inputs. Application checkpoints require application support.
 `execution.restart_count` and `execution.previous_attempts` on the task
 or preparation job. Each earlier attempt records its execution, work
 directory and log. An unfinished worker is marked `INTERRUPTED` when the
-next attempt starts. Usage for earlier attempts is available if it was
+next attempt starts. If the earlier worker finishes late, easypp rejects
+its update and keeps the newer attempt's record. Usage for earlier attempts is
+available if it was
 cached before the restart. When `sacct` cannot report restart counts,
 easypp leaves usage unknown for retries.
 

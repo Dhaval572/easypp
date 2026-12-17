@@ -70,7 +70,7 @@ impl Task {
 }
 
 pub(super) fn begin(job: &Job, dir: &Path, base: &Path, index: Option<u32>) -> io::Result<Task> {
-    let mut task = Task {
+    let task = Task {
         started: Some(now()),
         allocation: Some(allocation()),
         state: "RUNNING".into(),
@@ -80,15 +80,25 @@ pub(super) fn begin(job: &Job, dir: &Path, base: &Path, index: Option<u32>) -> i
             .map_err(io::Error::other)?,
         ..Task::default()
     };
-    let path = base.with_extension("json");
-    if task.restart_count == 0 {
-        generated::publish(&path, &serde_json::to_string(&task)?, false)?;
-        return Ok(task);
-    }
+    records::update(base, index, task.restart_count, |previous| {
+        if task.restart_count == 0 {
+            if previous.state != "PENDING" {
+                return Err(io::Error::other("duplicate or stale Slurm attempt"));
+            }
+            return Ok(task);
+        }
+        restart(job, dir, base, index, task, previous)
+    })
+}
 
-    // Keep an interrupted worker's last published state. Never reuse its
-    // partially written outputs or attribute cached usage to the new run.
-    let mut previous = records::Records::load(base, index)?;
+fn restart(
+    job: &Job,
+    dir: &Path,
+    base: &Path,
+    index: Option<u32>,
+    mut task: Task,
+    mut previous: Task,
+) -> io::Result<Task> {
     let (id, cluster) = if base.ends_with("prepare") {
         (
             job.build_job_id
@@ -113,6 +123,5 @@ pub(super) fn begin(job: &Job, dir: &Path, base: &Path, index: Option<u32>) -> i
         return Err(io::Error::other("duplicate or stale Slurm restart"));
     }
     task.remember(base, &id, previous);
-    records::save(base, index, &task)?;
     Ok(task)
 }

@@ -272,7 +272,11 @@ pub(super) fn prepare(
     let root = workspace(&source, &files, &key)?;
     generated::ensure_directory(&dir.join("launches").join(&key))?;
     task.build_key = Some(key);
-    records::save(base, index, task)?;
+    if job.backend == "local" {
+        write(&base.with_extension("json"), task)?;
+    } else {
+        records::save(base, index, task)?;
+    }
     inputs(&source, &work, &job.cwd)?;
     let mut cmd = std::process::Command::new("/proc/self/exe");
     cmd.current_dir(root.join(&job.cwd))
