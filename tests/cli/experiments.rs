@@ -782,6 +782,11 @@ int main(void) {
     const char *task=getenv("SLURM_ARRAY_TASK_ID");
     if (!task) return 7;
     printf("simulation %s\n",task);
+    FILE *result=fopen("result", "wx");
+    if (!result) return 8;
+    const char *restart=getenv("SLURM_RESTART_COUNT");
+    fprintf(result,"%s",restart ? restart : "0");
+    fclose(result);
 }"#,
     );
     p.write(
@@ -793,11 +798,15 @@ while [[ $1 == --* ]]; do
     case "$1" in
         --array=*) array=yes ;;
         --output=*) output=${1#--output=} ;;
+        --open-mode=append) append=yes ;;
         --dependency=afterok:101) afterok=yes ;;
         --chdir) shift ;;
     esac
     shift
 done
+[[ $append == yes ]]
+cp "$1" "$2/script-$array"
+printf '%s\0' "${@:2}" > "$2/args-$array"
 export SLURM_CLUSTER_NAME=one SLURM_CPUS_PER_TASK=1 LMOD_CMD=/bin/true
 if [[ $array == no ]]; then
     SLURM_JOB_ID=101 bash "$@" >"${output//%j/101}" 2>&1
@@ -840,7 +849,8 @@ exec "$@"
     .unwrap();
     let result = Command::new(easypp())
         .current_dir(&p.dir)
-        .env("PATH", path)
+        .env("PATH", &path)
+        .env_remove("SLURM_RESTART_COUNT")
         .env("TEST_EASYPP", easypp())
         .args(["submit", "--release", "--array", "0-2"])
         .output()
@@ -912,6 +922,79 @@ exec "$@"
     assert_eq!(
         data[0]["tasks"][1]["execution"]["allocation"]["SLURM_JOB_ID"],
         "103"
+    );
+    // Replay the spooled scripts after the original sbatch has returned.
+    let dir = Path::new(data[0]["directory"].as_str().unwrap());
+    let restart = |array: bool, n: u32| {
+        let mut cmd = Command::new("bash");
+        cmd.current_dir(dir)
+            .env("PATH", &path)
+            .env("SLURM_CLUSTER_NAME", "one")
+            .env("SLURM_CPUS_PER_TASK", "1")
+            .env("LMOD_CMD", "/bin/true")
+            .env("SLURM_RESTART_COUNT", n.to_string());
+        if array {
+            cmd.env("SLURM_JOB_ID", "103")
+                .env("SLURM_ARRAY_JOB_ID", "102")
+                .env("SLURM_ARRAY_TASK_ID", "1");
+        } else {
+            cmd.env("SLURM_JOB_ID", "101");
+        }
+        cmd.args([
+            "-c",
+            r#"mapfile -d '' -t args < "args-$0"; exec bash "script-$0" "${args[@]}""#,
+            if array { "yes" } else { "no" },
+        ])
+        .output()
+        .unwrap()
+    };
+    let mut interrupted = data[0]["tasks"][1]["execution"].clone();
+    interrupted["state"] = "RUNNING".into();
+    interrupted["finished"] = serde_json::Value::Null;
+    interrupted["exit"] = serde_json::Value::Null;
+    fs::write(dir.join("1.json"), interrupted.to_string()).unwrap();
+    fs::write(
+        dir.join("prepare.slurm.json"),
+        r#"{"state":"FAILED","elapsed_seconds":14}"#,
+    )
+    .unwrap();
+    for array in [false, true] {
+        let out = restart(array, 1);
+        assert!(
+            out.status.success(),
+            "{} {}",
+            text(&out),
+            log(if array { "102_1" } else { "101" })
+        );
+    }
+    assert!(!restart(true, 1).status.success());
+    let rerun: serde_json::Value =
+        serde_json::from_slice(&p.run(&["status", "102_1", "--json"]).stdout).unwrap();
+    let prep = &rerun[0]["preparation"]["execution"];
+    assert_eq!(prep["state"], "COMPLETED");
+    assert_eq!(
+        prep["previous_attempts"][0]["execution"]["usage"]["elapsed_seconds"],
+        14
+    );
+    let current = &rerun[0]["tasks"][0];
+    let prior = &current["execution"]["previous_attempts"][0];
+    assert_eq!(prior["execution"]["state"], "INTERRUPTED");
+    assert_eq!(current["execution"]["state"], "COMPLETED");
+    assert_eq!(current["execution"]["restart_count"], 1);
+    assert_eq!(prior["log"], data[0]["tasks"][1]["log"]);
+    assert_ne!(prior["log"], current["log"]);
+    for (record, n) in [(prior, "0"), (current, "1")] {
+        let work = Path::new(record["work"].as_str().unwrap());
+        assert_eq!(fs::read_to_string(work.join("result")).unwrap(), n);
+        assert!(
+            fs::read_to_string(record["log"].as_str().unwrap())
+                .unwrap()
+                .contains("simulation 1")
+        );
+    }
+    assert_eq!(
+        p.ok(&["logs", "102_1"]),
+        fs::read_to_string(current["log"].as_str().unwrap()).unwrap()
     );
 }
 

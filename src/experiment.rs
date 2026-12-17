@@ -1,6 +1,7 @@
 //! Project-local batch jobs. Only the supervisor that spawned a process may signal it.
 mod accounting;
 mod array;
+mod attempts;
 mod history;
 mod local;
 mod snapshot;
@@ -50,13 +51,20 @@ struct Job {
 }
 
 impl Job {
-    fn slurm_log(&self, root: &Path, dir: &Path, id: &str) -> PathBuf {
+    fn slurm_log(&self, root: &Path, dir: &Path, id: &str, task: &Task) -> PathBuf {
+        if self.submission_logs && task.restart_count > 0 {
+            return slurm::log_path(dir, &format!("{id}-r{}", task.restart_count));
+        }
         slurm::log_path(if self.submission_logs { dir } else { root }, id)
     }
 }
 
 #[derive(Serialize, Deserialize, Default)]
 struct Task {
+    #[serde(default)]
+    restart_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    previous_attempts: Vec<Value>,
     state: String,
     started: Option<u64>,
     finished: Option<u64>,
@@ -237,8 +245,8 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
         local::worker(&dir, &job, &args)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let (base, args) = if args.first().is_some_and(|arg| arg == "--build-only") {
-        (dir.join("prepare"), &args[1..])
+    let (base, index, args) = if args.first().is_some_and(|arg| arg == "--build-only") {
+        (dir.join("prepare"), None, &args[1..])
     } else {
         let index = job
             .array
@@ -250,16 +258,10 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
                     .map_err(io::Error::other)
             })
             .transpose()?;
-        (task_path(&dir, index), args.as_slice())
+        (task_path(&dir, index), index, args.as_slice())
     };
-    let mut task = Task {
-        started: Some(now()),
-        allocation: Some(allocation()),
-        state: "RUNNING".into(),
-        ..Task::default()
-    };
+    let mut task = attempts::begin(&job, &dir, &base, index)?;
     let path = base.with_extension("json");
-    write(&path, &task)?;
     let result = snapshot::prepare(&job, &base, args, &mut task).and_then(|mut cmd| cmd.status());
     task.finish(result.as_ref().ok());
     write(&path, &task)?;

@@ -101,7 +101,15 @@ pub(super) fn slurm_log(
     }
     match jobs.as_slice() {
         [] => Ok(slurm::log_path(root, id)),
-        [(dir, job, _)] => Ok(job.slurm_log(root, dir, id)),
+        [(dir, job, preparation)] => {
+            let base = if *preparation {
+                dir.join("prepare")
+            } else {
+                task_path(dir, id.split_once('_').and_then(|(_, n)| n.parse().ok()))
+            };
+            let task = state(&base).map_err(|e| e.to_string())?;
+            Ok(job.slurm_log(root, dir, id, &task))
+        }
         _ => {
             let mut message = format!("ambiguous Slurm job {id}. Choose a submission:");
             for (dir, job, preparation) in jobs {
@@ -353,7 +361,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 preparation = Some(format!(
                     r#"{{"id":{id},"execution":{},"log":{},"build":{}}}"#,
                     json!(task),
-                    json!(job.slurm_log(root, dir, &id.to_string())),
+                    json!(job.slurm_log(root, dir, &id.to_string(), &task)),
                     build.load(dir, &base, &task)?
                 ));
             } else {
@@ -402,7 +410,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 let log = if job.backend == "local" {
                     base.with_extension("out")
                 } else {
-                    job.slurm_log(root, dir, &task_id)
+                    job.slurm_log(root, dir, &task_id, &task)
                 };
                 if row > 0 {
                     write!(out, ",")?;
@@ -413,7 +421,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                     json!(task_id),
                     json!(task),
                     elapsed,
-                    json!(base.with_extension("work")),
+                    json!(task.work(&base)),
                     json!(log),
                     build.load(dir, &base, &task)?
                 )?;

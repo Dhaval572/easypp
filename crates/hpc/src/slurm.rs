@@ -342,7 +342,11 @@ pub fn experiment_work(root: &Path) -> Option<PathBuf> {
 }
 
 pub fn build_only(root: &Path) -> bool {
-    experiment_work(root).is_some_and(|path| path.ends_with("prepare.work"))
+    experiment_work(root).is_some_and(|path| {
+        path.file_stem()
+            .and_then(OsStr::to_str)
+            .is_some_and(|s| s == "prepare" || s.starts_with("prepare-r"))
+    })
 }
 
 pub fn experiment_bundle(root: &Path) -> Option<PathBuf> {

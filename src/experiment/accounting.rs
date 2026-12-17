@@ -149,11 +149,15 @@ impl<'a> Accounting<'a> {
             cached = Some(read(&path)?);
         }
         let cluster = cluster.or_else(|| cluster_of(task));
+        let same_attempt = |value: &Value| {
+            value["restart_count"].as_u64().unwrap_or(0) == u64::from(task.restart_count)
+        };
         let cached = cached.filter(|value| {
-            cluster.is_none_or(|c| value["cluster"].as_str().is_none_or(|v| v == c))
+            same_attempt(value)
+                && cluster.is_none_or(|c| value["cluster"].as_str().is_none_or(|v| v == c))
         });
         let name = cluster.or_else(|| cached.as_ref()?.get("cluster")?.as_str());
-        if let Some(record) = accounting_record(self.live, id, name) {
+        if let Some(record) = accounting_record(self.live, id, name).filter(|v| same_attempt(v)) {
             if terminal(record) && cached.as_ref() != Some(record) {
                 if index.is_some() {
                     self.updates.insert(id.to_owned(), record.clone());

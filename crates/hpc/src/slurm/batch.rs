@@ -13,6 +13,19 @@ set -e
 : "${SLURM_JOB_ID:?missing Slurm job ID}"
 cd -- "$1"
 shift
+# Older Slurm versions have no %r filename token. Keep the initial log
+# open in append mode and redirect the restarted worker before it starts.
+restart=${SLURM_RESTART_COUNT:-0}
+if [[ $restart != 0 ]]; then
+    [[ $restart =~ ^[1-9][0-9]*$ ]] || exit 1
+    id=$SLURM_JOB_ID
+    if [[ -n ${SLURM_ARRAY_JOB_ID:-} ]]; then
+        id=${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}
+    fi
+    [[ $id =~ ^[0-9]+(_[0-9]+)?$ ]] || exit 1
+    set -C
+    exec >"slurm-$id-r$restart.out" 2>&1
+fi
 exec "$@"
 "#;
 
@@ -95,7 +108,9 @@ pub fn submit(
     };
     // Relative to --chdir, so '%' in the checkout path isn't a Slurm token.
     let dir = cwd.strip_prefix(root).map_err(|e| e.to_string())?;
-    command.arg(format!("--output={}", log_path(dir, pattern).display()));
+    command
+        .arg("--open-mode=append")
+        .arg(format!("--output={}", log_path(dir, pattern).display()));
     let mut script = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
     script
         .write_all(SCRIPT.as_bytes())
@@ -218,6 +233,10 @@ pub fn latest_log(root: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
                 .to_str()?
                 .strip_prefix("slurm-")?
                 .strip_suffix(".out")?;
+            let id = match id.split_once("-r") {
+                Some((id, n)) if n.parse::<u32>().is_ok_and(|n| n > 0) => id,
+                _ => id,
+            };
             if !valid_job(id) || !entry.file_type().ok()?.is_file() {
                 return None;
             }
@@ -235,25 +254,55 @@ pub fn log_path(dir: &Path, id: &str) -> std::path::PathBuf {
 pub fn accounting(ids: &[String]) -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
     use serde_json::json;
     let mut clusters = BTreeMap::new();
+    let mut restarts = true;
     for chunk in ids.chunks(500) {
         if !chunk.iter().all(|id| valid_job(id)) {
             continue;
         }
-        let Ok(out) = Command::new("sacct")
-            .args(["--noheader","--parsable2","--array","--format=JobID,State,ExitCode,ElapsedRaw,TotalCPU,MaxRSS,AllocCPUS,JobName,Cluster"])
-            .arg(format!("--jobs={}",chunk.join(","))).output() else { break; };
+        let query = |restarts: bool| {
+            let extra = if restarts { ",Restarts" } else { "" };
+            Command::new("sacct")
+                .args(["--noheader","--parsable2","--array"])
+                .arg(format!("--format=JobID,State,ExitCode,ElapsedRaw,TotalCPU,MaxRSS,AllocCPUS,JobName,Cluster{extra}"))
+                .arg(format!("--jobs={}",chunk.join(","))).output()
+        };
+        let Ok(mut out) = query(restarts) else { break };
+        if restarts
+            && !out.status.success()
+            && String::from_utf8_lossy(&out.stderr)
+                .to_ascii_lowercase()
+                .contains("restarts")
+        {
+            restarts = false;
+            let Ok(legacy) = query(false) else { break };
+            out = legacy;
+        }
         if !out.status.success() {
             break;
         }
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let fields = line.split('|').collect::<Vec<_>>();
-            let [id, state, exit, elapsed, cpu, rss, cpus, name, cluster] = fields.as_slice()
+            let [
+                id,
+                state,
+                exit,
+                elapsed,
+                cpu,
+                rss,
+                cpus,
+                name,
+                cluster,
+                extra @ ..,
+            ] = fields.as_slice()
             else {
                 continue;
             };
-            let data = json!({"cluster":cluster,"state":state.split_whitespace().next(),"exit_code":exit,
+            let mut data = json!({"cluster":cluster,"state":state.split_whitespace().next(),"exit_code":exit,
                 "elapsed_seconds":elapsed.parse::<u64>().ok(),"total_cpu":cpu,
                 "max_rss":(!rss.is_empty()).then_some(rss),"allocated_cpus":cpus.parse::<u32>().ok()});
+            if let Some(count) = extra.first().and_then(|n| n.parse::<u32>().ok()) {
+                data["restart_count"] = json!(count);
+            }
             let records = clusters
                 .entry((*cluster).to_owned())
                 .or_insert_with(BTreeMap::new);

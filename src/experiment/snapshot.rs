@@ -183,7 +183,7 @@ pub(super) fn prepare(
 ) -> io::Result<std::process::Command> {
     let dir = base.parent().unwrap();
     let source = dir.join("source");
-    let work = base.with_extension("work");
+    let work = task.work(base);
     let mut files = Manifest::new();
     let mut verified = Verified::load(dir);
     copy_tree(&source, None, Path::new(""), &mut files, &mut verified)?;

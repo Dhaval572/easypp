@@ -208,6 +208,21 @@ give the full paths. Log lookup works offline. Jobs queued by older
 versions still use `slurm-*.out` in the project root. If older jobs
 overwrote a shared file, easypp cannot recover the earlier contents.
 
+### Requeued Slurm jobs
+
+When Slurm restarts a preparation job, single job or array task, easypp
+uses the [Slurm restart count](https://slurm.schedmd.com/sbatch.html#OPT_SLURM_RESTART_COUNT)
+to give it a fresh work directory and log. The program starts again from
+the frozen inputs. Application checkpoints require application support.
+
+`easypp logs ID` reads the latest attempt. In `status --json`, see
+`execution.restart_count` and `execution.previous_attempts` on the task
+or preparation job. Each earlier attempt records its execution, work
+directory and log. An unfinished worker is marked `INTERRUPTED` when the
+next attempt starts. Usage for earlier attempts is available if it was
+cached before the restart. When `sacct` cannot report restart counts,
+easypp leaves usage unknown for retries.
+
 ## Inspecting provenance
 
 ```sh
