@@ -873,7 +873,7 @@ fn record_outputs(
     cmd: &[impl AsRef<OsStr>],
     started: SystemTime,
 ) -> Result<(), String> {
-    let (_, state) = output_state(output, additional_outputs)
+    let state = output_state(output, additional_outputs)
         .map_err(|e| format!("`{}` {e}", cmd[0].as_ref().to_string_lossy()))?;
     // An input edited after the compiler read it can still be older than
     // the object. Use the start of the command as the cutoff on the next build.
@@ -893,9 +893,9 @@ fn record_outputs(
 // The depfile and module interface are part of the same compiler invocation.
 // Record the whole set so a truncated depfile cannot silently drop inputs.
 // Test snapshots hard-link executables, so link counts and ctime are volatile.
-fn output_state(output: &Path, additional: &[PathBuf]) -> Result<(SystemTime, u64), String> {
+fn output_state(output: &Path, additional: &[PathBuf]) -> Result<u64, String> {
     let mut hash = DefaultHasher::new();
-    let mut observe = |path: &Path| {
+    for path in std::iter::once(output).chain(additional.iter().map(PathBuf::as_path)) {
         let info = fs::symlink_metadata(path)
             .map_err(|e| format!("did not produce {}: {e}", path.display()))?;
         if !info.is_file() {
@@ -910,19 +910,18 @@ fn output_state(output: &Path, additional: &[PathBuf]) -> Result<(SystemTime, u6
             use std::os::unix::fs::MetadataExt;
             (info.dev(), info.ino(), info.mode()).hash(&mut hash);
         }
-        Ok(modified)
-    };
-    let built = observe(output)?;
-    for path in additional {
-        observe(path)?;
     }
-    Ok((built, hash.finish()))
+    Ok(hash.finish())
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
     let meta = fs::metadata(p).ok()?;
-    // The test runner hard-links build products into its private run directory.
-    if p.starts_with(easypp_core::layout::BUILD_DIR) {
+    // The test runner hard-links shared libraries, changing their ctime.
+    // Generated inputs still need ctime when a generator preserves mtime.
+    if p.starts_with(easypp_core::layout::BUILD_DIR)
+        && p.parent().is_some_and(|dir| dir.ends_with("lib"))
+        && p.extension().is_some_and(|ext| ext == "so")
+    {
         meta.modified().ok()
     } else {
         process::input_time(&meta).ok()
@@ -978,7 +977,7 @@ fn check_freshness(
     inputs: &[PathBuf],
     mut cache: Option<&mut Freshness>,
 ) -> Option<SystemTime> {
-    let Ok((built, state)) = output_state(output, additional) else {
+    let Ok(state) = output_state(output, additional) else {
         opts.explain_rebuild(output, "missing or inaccessible output");
         return None;
     };
@@ -1039,14 +1038,14 @@ fn check_freshness(
         }
         return None;
     }
-    let cutoff = built.min(started);
+    // A generator can deliberately preserve an older output timestamp.
     for path in inputs {
         let modified = match &mut cache {
             None => mtime(path),
             Some(cache) => cache.modified(path),
         };
         match modified {
-            Some(time) if time <= cutoff => continue,
+            Some(time) if time <= started => continue,
             Some(_) => opts.explain_rebuild(output, format_args!("newer input {}", path.display())),
             None => opts.explain_rebuild(
                 output,
@@ -1055,7 +1054,7 @@ fn check_freshness(
         }
         return None;
     }
-    Some(cutoff)
+    Some(started)
 }
 
 // A new local header can shadow a quoted include. Check the actual names

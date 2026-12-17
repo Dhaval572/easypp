@@ -177,6 +177,7 @@ fn project_generator_runs_dependencies_and_rebuilds_missing_outputs() {
         .write(
             "easypp/generate.py",
             r#"import json
+import os
 from pathlib import Path
 import sys
 
@@ -193,6 +194,8 @@ else:
     output = Path(sys.argv[3])
     if name == "text":
         (output / "intermediate.txt").write_text(Path("data/message.txt").read_text())
+        # A reproducible generator may normalize all its timestamps.
+        os.utime(output / "intermediate.txt", (1000, 1000))
     elif name == "other":
         raise SystemExit("unselected generator ran")
     else:
@@ -222,6 +225,7 @@ else:
     let changed = run();
     assert!(changed.contains("easypp/generate.py (text)"), "{changed}");
     assert!(changed.lines().any(|line| line == "second"), "{changed}");
+    assert!(!run().contains("Generating"));
 }
 
 #[test]
