@@ -47,3 +47,104 @@ pub fn submit(root: &Path, cwd: &Path, args: &[OsString]) -> Result<u64, String>
     response.trim().split(';').next().unwrap_or_default().parse()
         .map_err(|_| format!("sbatch succeeded but returned an unexpected job ID {response:?}. Check squeue before resubmitting."))
 }
+
+fn valid_job(id: &str) -> bool {
+    let (job, task) = id.split_once('_').map_or((id, None), |(j, t)| (j, Some(t)));
+    let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok();
+    number(job) && !job.starts_with('0') && task.is_none_or(number)
+}
+
+fn check_job(id: &str) -> Result<(), String> {
+    if valid_job(id) {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid Slurm job ID {id:?}. Use a job number or a single array task such as 123_4."
+        ))
+    }
+}
+
+pub fn cancel(job: &str) -> Result<std::process::ExitStatus, String> {
+    check_job(job)?;
+    Command::new("scancel")
+        .arg(job)
+        .status()
+        .map_err(|e| format!("cannot run scancel: {e}"))
+}
+
+pub fn status(job: Option<&str>) -> Result<(), String> {
+    let mut queue = Command::new("squeue");
+    queue.arg("--me");
+    let Some(job) = job else {
+        let status = queue
+            .arg("--name=easypp")
+            .status()
+            .map_err(|e| format!("cannot run squeue: {e}"))?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(format!("squeue exited with {status}"))
+        };
+    };
+    check_job(job)?;
+    let filter = format!("--jobs={job}");
+    let live = queue
+        .arg(&filter)
+        .args(["--noheader", "--format=%i %T %M %R"])
+        .output()
+        .map_err(|e| format!("cannot run squeue: {e}"))?;
+    if live.status.success() && !live.stdout.trim_ascii().is_empty() {
+        print!("{}", String::from_utf8_lossy(&live.stdout));
+        return Ok(());
+    }
+    // Completed jobs disappear from squeue before their accounting records expire.
+    let past = Command::new("sacct")
+        .arg(filter)
+        .args([
+            "--allocations",
+            "--noheader",
+            "--format=JobID%25,State%20,Elapsed,ExitCode",
+        ])
+        .output()
+        .map_err(|e| format!("cannot run sacct for job {job}: {e}"))?;
+    if !past.status.success() {
+        return Err(format!(
+            "sacct failed for job {job}: {}",
+            String::from_utf8_lossy(&past.stderr).trim()
+        ));
+    }
+    if past.stdout.trim_ascii().is_empty() {
+        return Err(format!("no queue or accounting record for Slurm job {job}"));
+    }
+    print!("{}", String::from_utf8_lossy(&past.stdout));
+    Ok(())
+}
+
+pub fn logs(root: &Path, job: Option<&str>) -> Result<(), String> {
+    let path = if let Some(job) = job {
+        check_job(job)?;
+        root.join(format!("slurm-{job}.out"))
+    } else {
+        std::fs::read_dir(root)
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let id = name
+                    .to_str()?
+                    .strip_prefix("slurm-")?
+                    .strip_suffix(".out")?;
+                if !valid_job(id) || !entry.file_type().ok()?.is_file() {
+                    return None;
+                }
+                Some((entry.metadata().ok()?.modified().ok()?, entry.path()))
+            })
+            .max()
+            .ok_or("no Slurm output files in the project root")?
+            .1
+    };
+    let mut log = easypp_core::generated::open_regular(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    std::io::copy(&mut log, &mut std::io::stdout().lock()).map_err(|e| e.to_string())?;
+    Ok(())
+}

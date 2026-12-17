@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 mod batch;
-pub use batch::submit;
+pub use batch::{cancel, logs, status, submit};
 
 const LAUNCHER: &str = "run.slurm";
 const SCRIPT: &str = include_str!("run.slurm");

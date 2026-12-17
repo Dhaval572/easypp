@@ -115,6 +115,20 @@ fn run() -> Result<ExitCode, String> {
         println!("{}", slurm::submit(&root, &cwd, &args)?);
         return Ok(ExitCode::SUCCESS);
     }
+    #[cfg(target_os = "linux")]
+    match &action {
+        Actions::Status { job } => {
+            slurm::status(job.as_deref())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Actions::Logs { job } => {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            slurm::logs(&layout::find_root(&cwd)?, job.as_deref())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Actions::Cancel { job } => return slurm::cancel(job).map(exit_code),
+        _ => {}
+    }
     if !reapplied {
         invocation_env::apply(env.as_deref())?;
     }

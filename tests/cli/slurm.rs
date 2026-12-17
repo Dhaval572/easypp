@@ -397,3 +397,64 @@ echo '123;test-cluster'
     );
     assert!(!p.exists("src/injected") && !p.exists("build"));
 }
+
+#[test]
+fn batch_commands_read_logs_and_only_cancel_one_valid_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("batch-management");
+    p.write("src/bin/check.c", "");
+    p.write(".env", "deliberately malformed\n");
+    p.write("slurm-42_1.out", "a line\nmore\n");
+    p.write("slurm-other.out", "unrelated");
+    p.write(
+        "tools/scancel",
+        "#!/bin/sh\necho \"$@\" >> cancelled\nexit 7\n",
+    );
+    p.write(
+        "tools/squeue",
+        "#!/bin/sh\ncase $* in *--jobs=42*) exit 0;; *) echo 55 RUNNING;; esac\n",
+    );
+    p.write(
+        "tools/sacct",
+        "#!/bin/sh\ncase $* in *--jobs=42*) echo '42 COMPLETED';; esac\n",
+    );
+    for tool in ["squeue", "sacct", "scancel"] {
+        fs::set_permissions(
+            p.dir.join("tools").join(tool),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let run = |args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("PATH", p.dir.join("tools"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [vec!["logs"], vec!["logs", "42_1"]] {
+        assert_eq!(run(&args).stdout, b"a line\nmore\n");
+    }
+    for id in [
+        "0",
+        "-1",
+        "1,2",
+        "1_[2-3]",
+        "1_",
+        "all",
+        "../../other",
+        "1;2",
+    ] {
+        assert!(!run(&["cancel", id]).status.success());
+    }
+    assert!(!p.exists("cancelled"));
+    assert_eq!(run(&["cancel", "42_1"]).status.code(), Some(7));
+    assert_eq!(
+        fs::read_to_string(p.dir.join("cancelled")).unwrap(),
+        "42_1\n"
+    );
+    assert!(text(&run(&["status"])).contains("55 RUNNING"));
+    assert!(text(&run(&["status", "55"])).contains("55 RUNNING"));
+    assert!(text(&run(&["status", "42"])).contains("42 COMPLETED"));
+}

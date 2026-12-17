@@ -208,6 +208,15 @@ pub enum Actions {
     /// Queue a Slurm batch job that builds and runs a native executable.
     #[cfg(target_os = "linux")]
     Submit(ProgramArgs),
+    /// List your queued easypp jobs or inspect a specific Slurm job.
+    #[cfg(target_os = "linux")]
+    Status { job: Option<String> },
+    /// Print the project's latest Slurm log or a specific job's log.
+    #[cfg(target_os = "linux")]
+    Logs { job: Option<String> },
+    /// Cancel one Slurm job, array or array task by ID.
+    #[cfg(target_os = "linux")]
+    Cancel { job: String },
     /// Build and debug a program or test with LLDB or GDB.
     #[command(after_help = "Example: easypp debug hello")]
     Debug(ProgramArgs),
