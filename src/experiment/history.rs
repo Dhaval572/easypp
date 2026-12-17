@@ -25,7 +25,11 @@ pub(super) fn records(
                     else {
                         continue;
                     };
-                    Some(task.parse::<u32>().map_err(io::Error::other)?)
+                    let number = task.parse::<u32>().map_err(io::Error::other)?;
+                    if task != number.to_string() {
+                        continue;
+                    }
+                    Some(number)
                 }
                 _ => None,
             };
@@ -92,9 +96,13 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
     let mut output = Vec::new();
     for (dir, job, index) in &jobs {
         let mut rows = Vec::new();
+        let stopped = job.backend == "local" && !local::active(dir)?;
         for i in tasks(job, *index)? {
             let base = task_path(dir, i);
             let mut task = state(&base)?;
+            if stopped && task.finished.is_none() {
+                task.state = "INTERRUPTED".into();
+            }
             let suffix = i.map(|n| format!("_{n}")).unwrap_or_default();
             let task_id = format!("{}{suffix}", job.id);
             if job.backend == "slurm" {

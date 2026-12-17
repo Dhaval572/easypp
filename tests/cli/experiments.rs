@@ -286,3 +286,30 @@ echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
         }
     }
 }
+
+#[test]
+fn automatic_local_selection_and_interrupted_worker_history() {
+    let p = Project::temporary("local-auto");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    // No scheduler or compiler is available on this simulated laptop.
+    let output = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env_clear()
+        .env("PATH", p.dir.join("empty"))
+        .env("HOME", &p.dir)
+        .arg("submit")
+        .arg("--no-provision")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    let id = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+    assert!(id.starts_with("local-"));
+    wait(&p, &id, "FAILED");
+    // Simulate the last record left on disk after a system crash.
+    p.write(
+        &format!(".easypp-experiments/{id}/main.json"),
+        r#"{"state":"RUNNING"}"#,
+    );
+    wait(&p, &id, "INTERRUPTED");
+    p.fails(&["cancel", &id]);
+}

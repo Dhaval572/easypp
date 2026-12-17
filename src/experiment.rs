@@ -2,17 +2,18 @@
 mod array;
 mod history;
 mod local;
-pub use history::status;
-use serde_json::{Value, json};
 mod snapshot;
-use std::os::unix::fs::PermissionsExt;
+
+pub use history::status;
 
 use self::array::Array;
 use crate::cli::Backend;
 use easypp_core::{generated, layout, process};
 use easypp_hpc::slurm;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -96,8 +97,10 @@ pub fn submit(
     let (dir, mut job) = (|| -> io::Result<_> {
         generated::ensure_directory(&history)?;
         let ignore = history.join(".gitignore");
-        if !ignore.try_exists()? {
-            generated::publish(&ignore, "*\n", false)?;
+        if let Err(e) = generated::publish(&ignore, "*\n", false)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(e);
         }
         let dir = tempfile::Builder::new()
             .prefix(if cluster { "slurm-" } else { LOCAL })

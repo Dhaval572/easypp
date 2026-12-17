@@ -7,6 +7,9 @@ use std::time::Duration;
 
 pub(super) fn submit(dir: &Path, args: Vec<OsString>) -> io::Result<()> {
     let log = fs::File::create(dir.join("worker.log"))?;
+    // The supervisor inherits this open file description through stdout/stderr.
+    // The kernel releases its lock even when the supervisor is killed.
+    log.lock()?;
     Command::new(env::current_exe()?)
         .args(args)
         .current_dir(dir)
@@ -15,6 +18,15 @@ pub(super) fn submit(dir: &Path, args: Vec<OsString>) -> io::Result<()> {
         .stderr(log)
         .spawn()?;
     Ok(())
+}
+
+pub(super) fn active(dir: &Path) -> io::Result<bool> {
+    let log = generated::open_regular(&dir.join("worker.log"))?;
+    match log.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 pub(super) fn worker(dir: &Path, job: &Job, args: &[OsString]) -> io::Result<()> {
@@ -77,6 +89,11 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
         if let Some(i) = index {
             cmd.env("SLURM_ARRAY_TASK_ID", i.to_string());
         }
+        if cancelled() {
+            task.state = "CANCELLED".into();
+            task.finished = Some(now());
+            return write(&path, &task);
+        }
         let mut child = cmd.spawn()?;
         loop {
             if let Some(status) = poll(&child, &mut task)? {
@@ -103,6 +120,9 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
 
 pub(super) fn cancel(root: &Path, id: &str) -> io::Result<()> {
     for (dir, job, index) in history::records(root, Some(id))? {
+        if job.backend != "local" || !active(&dir)? {
+            return Err(io::Error::other("local supervisor is no longer running"));
+        }
         let base = task_path(&dir, index);
         if index.is_some() || job.array.is_none() {
             if history::state(&base)?.finished.is_some() {
