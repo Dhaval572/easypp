@@ -5,7 +5,7 @@
 //! - the system snapshot (clang's search folders, the parsed pkg-config
 //!   index): redone when its fingerprint changes, i.e. when clang, clang++
 //!   or pkg-config is replaced, `PKG_CONFIG_PATH` changes, or any include,
-//!   library or pkg-config folder is modified;
+//!   library or pkg-config folder or .pc file is modified;
 //! - which system library each header maps to, and each package's flags:
 //!   dropped together with the snapshot;
 //! - the `#include` list of every project file: reused while the file's
@@ -145,7 +145,7 @@ pub struct Cache {
     _db: Database,
     _lock: File,
     /// The stored snapshot and its fingerprint, as loaded.
-    stored: Option<(String, Snapshot)>,
+    stored: Option<(u64, Snapshot)>,
     answers: Answers,
     index: IncludeIndex,
     /// Set when this project needs a fresh system snapshot.

@@ -112,6 +112,42 @@ int main(void) { printf("%d\n", client_value()); }
 }
 
 #[test]
+fn refreshed_pkg_config_flags_reach_cached_macro_probes() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("pkg-flags");
+    p.write("sdk/localfixture/config.h", "")
+        .write(
+            "src/bin/main.c",
+            "#include <localfixture/config.h>\n#define IO <stdio.h>\n#include IO\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+        );
+    let run = || {
+        let out = Command::new(easypp())
+            .args(["run", "--release"])
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("pc"))
+            .env_remove("PKG_CONFIG_PATH")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    for value in [11, 42] {
+        // Overwrite the file without adding or removing directory entries.
+        p.write("pc/localfixture.pc", &format!(
+            "Name: localfixture\nDescription: fixture\nVersion: 1\nCflags: -I{}/sdk -DVALUE={value}\nLibs: -lm\n", p.dir.display()
+        ));
+        let rebuilt = run();
+        assert!(
+            rebuilt.lines().any(|line| line == value.to_string()),
+            "{rebuilt}"
+        );
+        assert!(!run().contains("Compiling"));
+    }
+}
+
+#[test]
 fn links_used_components_of_a_split_pkg_config_library() {
     if !have("pkg-config") || !have("readelf") {
         return;

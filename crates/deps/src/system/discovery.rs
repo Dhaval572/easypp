@@ -75,35 +75,20 @@ impl Snapshot {
         if let Ok(file) = easypp_core::generated::open_regular(&path)
             && let Ok(cached) =
                 serde_json::from_reader::<_, Cached<Self>>(std::io::BufReader::new(file))
-            && cached.fingerprint == cached.snapshot.host_cache_fingerprint()
+            && cached.fingerprint == cached.snapshot.fingerprint()
         {
             return cached.snapshot;
         }
 
         let snapshot = Self::detect();
         let cached = Cached {
-            fingerprint: snapshot.host_cache_fingerprint(),
+            fingerprint: snapshot.fingerprint(),
             snapshot: &snapshot,
         };
         if let Ok(content) = serde_json::to_string(&cached) {
             let _ = easypp_core::generated::write_if_changed(&path, &content);
         }
         snapshot
-    }
-
-    fn host_cache_fingerprint(&self) -> u64 {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-
-        let mut key = DefaultHasher::new();
-        self.fingerprint().hash(&mut key);
-        // A new checkout must see edits to installed metadata made in place,
-        // even when the containing directory's timestamp is unchanged.
-        let files: BTreeSet<_> = self.pc_dirs.iter().flat_map(pc_paths).collect();
-        for path in files {
-            path.hash(&mut key);
-            process::file_stamp(Some(&path)).hash(&mut key);
-        }
-        key.finish()
     }
 
     fn compiler_paths(
@@ -206,21 +191,20 @@ impl Snapshot {
         }
     }
 
-    /// Cheap to compute: the tools' and folders' modification times. Installing
-    /// or removing a library or package changes at least one of them.
-    pub fn fingerprint(&self) -> String {
-        let mut parts = vec![
-            format!("easypp {} rules {RULES_VERSION}", env!("CARGO_PKG_VERSION")),
-            format!("PKG_CONFIG_PATH={:?}", pkg_config_paths()),
-        ];
+    /// The project database, host cache and dependency probes must all
+    /// invalidate the same packages, including metadata edited in place.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let mut key = DefaultHasher::new();
+        (env!("CARGO_PKG_VERSION"), RULES_VERSION, pkg_config_paths()).hash(&mut key);
         for program in ["clang", "clang++", "pkg-config"] {
-            parts.push(process::program_identity(program));
+            process::program_identity(program).hash(&mut key);
         }
-        parts.extend([
-            toolchain::host(Lang::C).identity(),
-            toolchain::host(Lang::Cpp).identity(),
-        ]);
-        parts.push(toolchain::environment_identity().to_owned());
+        for lang in [Lang::C, Lang::Cpp] {
+            toolchain::host(lang).identity().hash(&mut key);
+        }
+        toolchain::environment_identity().hash(&mut key);
         let dirs = self
             .include_dirs
             .iter()
@@ -235,17 +219,15 @@ impl Snapshot {
             .filter(|package| package.name.starts_with("Qt6") && !package.name.contains("::"))
             .flat_map(|package| &package.include_dirs)
             .collect();
-        for path in dirs
-            .chain(qt_dirs)
-            .chain(&crate::dependency::metadata_files())
-        {
-            parts.push(format!(
-                "{} {}",
-                path.display(),
-                process::file_stamp(Some(path))
-            ));
+        let files: BTreeSet<_> = self.pc_dirs.iter().flat_map(pc_paths).collect();
+        for path in dirs.chain(qt_dirs).chain(&files) {
+            path.hash(&mut key);
+            process::input_metadata(path)
+                .ok()
+                .map(|(metadata, changed)| (changed, metadata.len()))
+                .hash(&mut key);
         }
-        parts.join("\n")
+        key.finish()
     }
 
     fn load_packages(&mut self) {
