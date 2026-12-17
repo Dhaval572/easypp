@@ -174,7 +174,13 @@ struct BuildReport {
 }
 
 impl BuildReport {
-    fn load(&mut self, path: PathBuf) -> io::Result<&str> {
+    fn load(&mut self, dir: &Path, base: &Path, task: &Task) -> io::Result<&str> {
+        let path = match &task.build_key {
+            Some(key) if key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()) => {
+                dir.join("launches").join(key).join("build.json")
+            }
+            _ => base.with_extension("build.json"),
+        };
         if path != self.path {
             self.json = match read::<Value>(&path) {
                 Ok(report) => serde_json::to_string(&report)?,
@@ -204,16 +210,20 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
     let mut build = BuildReport::default();
     for (n, (dir, job, index)) in jobs.iter().enumerate() {
         let mut preparation = None;
-        if let Some(build) = job.build_job_id {
+        if let Some(id) = job.build_job_id {
             let base = dir.join("prepare");
             let mut task = state(&base)?;
-            apply_accounting(&base, &mut task, accounting.get(&build.to_string()), false)?;
-            if !json {
-                println!("{build} slurm build {} for {}", task.state, job.id);
+            apply_accounting(&base, &mut task, accounting.get(&id.to_string()), false)?;
+            if json {
+                preparation = Some(format!(
+                    r#"{{"id":{id},"execution":{},"log":{},"build":{}}}"#,
+                    json!(task),
+                    json!(root.join(format!("slurm-{id}.out"))),
+                    build.load(dir, &base, &task)?
+                ));
+            } else {
+                println!("{id} slurm build {} for {}", task.state, job.id);
             }
-            preparation = Some(
-                json!({"id":build,"execution":task,"log":root.join(format!("slurm-{build}.out"))}),
-            );
         }
         let stopped = job.backend == "local" && !local::active(dir)?;
         if json {
@@ -225,7 +235,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 r#"{{"schema_version":1,"submission":{},"directory":{},"preparation":{},"tasks":["#,
                 json!(job),
                 json!(dir),
-                json!(preparation)
+                preparation.as_deref().unwrap_or("null")
             )?;
         }
         let mut local_records = local::Records::default();
@@ -260,12 +270,6 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 .and_then(|u| u["elapsed_seconds"].as_u64())
                 .unwrap_or(elapsed);
             if json {
-                let report = match &task.build_key {
-                    Some(key) if key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()) => {
-                        dir.join("launches").join(key).join("build.json")
-                    }
-                    _ => base.with_extension("build.json"),
-                };
                 let log = if job.backend == "local" {
                     base.with_extension("out")
                 } else {
@@ -282,7 +286,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                     elapsed,
                     json!(base.with_extension("work")),
                     json!(log),
-                    build.load(report)?
+                    build.load(dir, &base, &task)?
                 )?;
             } else {
                 let exit = task

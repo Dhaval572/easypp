@@ -196,9 +196,18 @@ stream. The first schema version provides these fields.
 | `directory` | Experiment directory containing `source/`, `files.json` and `job.json` |
 | `submission` | Backend, job ID, target, array specification, relative working directory, run arguments, easypp version, Git HEAD when available, source digest and Unix submission time |
 | `preparation` | Slurm array build job ID, log path, execution state and available accounting |
+| `preparation.build` | Build report from the Slurm preparation job, when available |
 | `tasks[].execution` | State, Unix start and finish times, exit code, build key, execution allocation and available resource usage |
 | `tasks[].build` | Successful build report including compilers, flags, dependency metadata, loaded modules, CPU, Slurm allocation details when available and executable digest |
 | `tasks[].work`, `tasks[].log` | Working directory and output path for the task |
+
+Slurm can assign the preparation job and the array tasks to different
+CPU models. Compare `preparation.execution.build_key` with
+`tasks[].execution.build_key`. If they differ, inspect `preparation.build.cpu`
+and `tasks[].build.cpu` to see which CPUs produced the builds. The task
+can reuse an existing compatible build or compile one for its node.
+The [Iris qualification](compatibility.md#hpc-qualification-results)
+shows this happening in a real array.
 
 Use the source digest to distinguish uncommitted changes at the same Git
 revision. For local jobs usage includes any build work performed by that task,

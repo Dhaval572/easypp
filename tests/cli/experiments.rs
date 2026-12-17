@@ -313,6 +313,10 @@ echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
     let first: serde_json::Value =
         serde_json::from_str(&run(&["status", "321_0", "--json"])).unwrap();
     let dir = Path::new(first[0]["directory"].as_str().unwrap());
+    assert_eq!(
+        first[0]["preparation"].get("build"),
+        Some(&serde_json::Value::Null)
+    );
     assert!(!dir.join("0.slurm.json").exists());
     // Older versions saved accounting in individual task files.
     fs::write(
@@ -616,6 +620,17 @@ exec "$@"
     let out = p.run(&["status", "102", "--json"]);
     let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(data[0]["submission"]["build_job_id"], 101);
+    let prepared = &data[0]["preparation"]["build"];
+    assert_eq!(prepared["allocation"]["SLURM_JOB_ID"], "101");
+    assert_eq!(prepared, &data[0]["tasks"][0]["build"]);
+    assert_eq!(
+        data[0]["tasks"][2]["build"]["allocation"]["SLURM_JOB_ID"],
+        "104"
+    );
+    let task = p.run(&["status", "102_2", "--json"]);
+    let task: serde_json::Value = serde_json::from_slice(&task.stdout).unwrap();
+    assert_eq!(&task[0]["preparation"]["build"], prepared);
+    assert_eq!(task[0]["tasks"][0], data[0]["tasks"][2]);
     assert_eq!(
         data[0]["tasks"][0]["build"]["allocation"]["SLURM_JOB_ID"],
         "101"
