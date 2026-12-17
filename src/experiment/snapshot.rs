@@ -21,7 +21,7 @@ impl Verified {
         let meta = entry.metadata()?;
         let executable = meta.mode() & 0o111 != 0;
         if meta.size() < 1024 * 1024 {
-            return Ok((crate::report::digest(&entry.path())?, executable));
+            return Ok((generated::digest(&entry.path())?, executable));
         }
         let stamp = [
             meta.dev(),
@@ -36,7 +36,7 @@ impl Verified {
         {
             return Ok((hash.clone(), executable));
         }
-        let hash = crate::report::digest(&entry.path())?;
+        let hash = generated::digest(&entry.path())?;
         self.large.insert(path.to_owned(), (stamp, hash.clone()));
         self.changed = true;
         Ok((hash, executable))

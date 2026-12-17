@@ -4,7 +4,6 @@ use crate::hpc::replay_stack;
 use crate::progress;
 use easypp_core::{generated, ui};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
@@ -90,6 +89,31 @@ impl Prepared {
         let data = fs::read(path).map_err(|e| format!("cannot read the Slurm launch plan: {e}"))?;
         serde_json::from_slice(&data).map_err(|e| format!("invalid Slurm launch plan: {e}"))
     }
+
+    fn verify(&self, staging: &Path) -> Result<(), String> {
+        let exe = self
+            .executable
+            .strip_prefix(staging)
+            .map_err(|_| "executable outside the launch directory")?;
+        if exe.parent() != Some(Path::new("bin")) || !self.sha256.contains_key(exe) {
+            return Err("untracked executable in launch plan".into());
+        }
+        for (relative, expected) in &self.sha256 {
+            let file = staging.join(relative);
+            if !relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+                || !file.symlink_metadata().is_ok_and(|m| m.is_file())
+                || !generated::digest(&file).is_ok_and(|hash| hash == *expected)
+            {
+                return Err(format!(
+                    "launch file failed SHA-256 verification: {}",
+                    file.display()
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 // Copy under the build lock. A hard link would still change if a later
@@ -118,9 +142,7 @@ fn snapshot(
             &dest,
             fs::Permissions::from_mode(meta.permissions().mode() & 0o500),
         )?;
-        let mut digest = Sha256::new();
-        io::copy(&mut fs::File::open(dest)?, &mut digest)?;
-        hashes.insert(relative.to_owned(), format!("{:x}", digest.finalize()));
+        hashes.insert(relative.to_owned(), generated::digest(&dest)?);
     } else {
         return Err(io::Error::other(format!(
             "unexpected file type: {}",
@@ -180,6 +202,9 @@ pub fn prepared(root: &Path) -> Result<Option<Prepared>, String> {
         return Ok(None);
     };
     let mut plan = Prepared::read(&path)?;
+    if job_id().is_none() {
+        plan.verify(path.parent().unwrap())?;
+    }
     replay_stack(
         std::mem::take(&mut plan.modules),
         plan.module_path.as_deref(),
@@ -428,6 +453,8 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         return Ok(Some(ExitStatus::from_raw(0)));
     }
 
+    // Verify once for this launch before srun fans out across MPI ranks.
+    plan.verify(staging)?;
     let path = launcher(root)?;
     let mode = if plan.mpi { "mpi" } else { "single" };
     ui::status("Launching", &format!("Slurm job {}", job.to_string_lossy()));

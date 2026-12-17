@@ -179,6 +179,41 @@ int main(void){
 }
 
 #[test]
+fn queued_tasks_reject_replaced_launch_files() {
+    let p = Project::temporary("launch-integrity");
+    p.write(
+        "src/bin/check.c",
+        "#include <unistd.h>\nint main(void){ sleep(60); }",
+    );
+    let id = submit(&p, &["--release", "--backend", "local", "--array", "0-1%1"]);
+    let first = format!("{id}_0");
+    let start = Instant::now();
+    while !text(&p.run(&["logs", &first])).contains("Running") {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let launches = p.dir.join(".easypp-experiments").join(&id).join("launches");
+    let bundle = fs::read_dir(launches)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // Replace the directory entry without changing a running executable.
+    fs::copy("/bin/true", bundle.join("replacement")).unwrap();
+    fs::rename(bundle.join("replacement"), bundle.join("bin/check")).unwrap();
+    p.ok(&["cancel", &first]);
+    let second = format!("{id}_1");
+    wait_for_idle(&p);
+    assert!(p.ok(&["status", &second]).contains("FAILED"));
+    let log = p.ok(&["logs", &second]);
+    assert!(
+        log.contains("SHA-256 verification") && log.contains("bin/check"),
+        "{log}"
+    );
+}
+
+#[test]
 fn broken_source_links_fail_before_queueing() {
     let p = Project::temporary("linked-input");
     p.write("src/bin/test.c", "int main(void){}");

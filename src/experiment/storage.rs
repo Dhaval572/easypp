@@ -44,7 +44,7 @@ pub(super) fn freeze_file(store: &Path, from: &Path, to: &Path) -> io::Result<(S
         io::copy(&mut file, &mut temp)?;
         temp.as_file()
             .set_permissions(fs::Permissions::from_mode(mode))?;
-        if crate::report::digest(temp.path())? != hash {
+        if generated::digest(temp.path())? != hash {
             return Err(io::Error::other(format!(
                 "{} changed during submission",
                 from.display()
@@ -61,7 +61,7 @@ pub(super) fn freeze_file(store: &Path, from: &Path, to: &Path) -> io::Result<(S
         }
     }
     let meta = object.symlink_metadata()?;
-    if !meta.is_file() || meta.mode() & 0o7777 != mode || crate::report::digest(&object)? != hash {
+    if !meta.is_file() || meta.mode() & 0o7777 != mode || generated::digest(&object)? != hash {
         return Err(io::Error::other(format!(
             "invalid experiment object {}",
             object.display()

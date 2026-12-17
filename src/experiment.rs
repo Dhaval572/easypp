@@ -316,7 +316,7 @@ pub fn record_build(
     let mut report =
         crate::report::snapshot(project, opts, &[target], crate::TargetKind::Programs)?;
     report["executable_sha256"] =
-        json!(crate::report::digest(&root.join(exe)).map_err(|e| e.to_string())?);
+        json!(generated::digest(&root.join(exe)).map_err(|e| e.to_string())?);
     report["available_cpus"] = json!(std::thread::available_parallelism().ok());
     report["cpu"] = json!(fs::read_to_string("/proc/cpuinfo").ok().and_then(|info| {
         info.lines()

@@ -10,10 +10,8 @@ use easypp_deps::{
     system::{self, SysDep},
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
 use std::path::Path;
 use std::process::Command;
 
@@ -269,18 +267,11 @@ fn test_files(root: &Path) -> Result<BTreeMap<String, String>, String> {
         let name = relative
             .to_str()
             .ok_or_else(|| format!("test file {} has a non-UTF-8 path", relative.display()))?;
-        let digest = digest(&path)
+        let digest = generated::digest(&path)
             .map_err(|error| format!("cannot hash test file {}: {error}", relative.display()))?;
         files.insert(name.to_owned(), digest);
     }
     Ok(files)
-}
-
-pub(crate) fn digest(path: &Path) -> io::Result<String> {
-    let mut file = generated::open_regular(path)?;
-    let mut hasher = Sha256::new();
-    io::copy(&mut file, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn compiler(mut command: Command) -> Value {
