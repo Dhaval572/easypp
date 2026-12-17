@@ -98,13 +98,15 @@ impl Prepared {
         if exe.parent() != Some(Path::new("bin")) || !self.sha256.contains_key(exe) {
             return Err("untracked executable in launch plan".into());
         }
+        let mut verified = objects::Verified::load(staging);
         for (relative, expected) in &self.sha256 {
             let file = staging.join(relative);
             if !relative
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
-                || !file.symlink_metadata().is_ok_and(|m| m.is_file())
-                || !generated::digest(&file).is_ok_and(|hash| hash == *expected)
+                || !verified
+                    .digest(&file, relative)
+                    .is_ok_and(|(hash, _)| hash == *expected)
             {
                 return Err(format!(
                     "launch file failed SHA-256 verification: {}",
@@ -112,7 +114,9 @@ impl Prepared {
                 ));
             }
         }
-        Ok(())
+        verified
+            .save(staging)
+            .map_err(|e| format!("cannot record verified launch files: {e}"))
     }
 }
 
@@ -156,6 +160,52 @@ fn snapshot(
         )));
     }
     Ok(())
+}
+
+#[test]
+fn shared_runtime_data_is_verified_again_after_replacement() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = objects::open(dir.path()).unwrap();
+    let base = dir.path().join("build");
+    let data = Path::new("gen/share/large.dat");
+    fs::create_dir_all(base.join("gen/share")).unwrap();
+    fs::create_dir_all(base.join("bin")).unwrap();
+    fs::write(base.join(data), vec![1; 1024 * 1024]).unwrap();
+    fs::write(base.join("bin/run"), "program").unwrap();
+    let stage = |name| {
+        let staging = dir.path().join(name);
+        let mut sha256 = BTreeMap::new();
+        snapshot(&base, &staging, Some(&store), &base, &mut sha256).unwrap();
+        let plan = Prepared {
+            executable: staging.join("bin/run"),
+            sha256,
+            qml: false,
+            mpi: false,
+            modules: vec![],
+            module_path: None,
+        };
+        plan.verify(&staging).unwrap();
+        (staging, plan)
+    };
+    let (a, first) = stage("a");
+    let (b, second) = stage("b");
+    assert_eq!(
+        a.join(data).metadata().unwrap().ino(),
+        b.join(data).metadata().unwrap().ino()
+    );
+    first.verify(&a).unwrap();
+    assert!(a.join("verified.json").is_file());
+    let replacement = dir.path().join("replacement");
+    fs::write(&replacement, vec![2; 1024 * 1024]).unwrap();
+    fs::rename(replacement, a.join(data)).unwrap();
+    assert!(
+        first
+            .verify(&a)
+            .unwrap_err()
+            .contains("gen/share/large.dat")
+    );
+    second.verify(&b).unwrap();
 }
 
 pub fn save(

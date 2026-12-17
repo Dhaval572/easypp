@@ -1,6 +1,7 @@
 //! Immutable copies shared by a project's input snapshots and launch files.
 use easypp_core::generated;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Seek};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -74,4 +75,87 @@ pub fn freeze(store: &Path, from: &Path, to: &Path) -> io::Result<(String, bool)
     }
     fs::hard_link(&object, to)?;
     Ok((hash, executable))
+}
+
+// Avoid rereading a multi-GB dataset on every array task. The first
+// verification hashes the bytes. A metadata change (including chmod,
+// replacement or restoring an old mtime) invalidates the remembered digest.
+#[derive(Default)]
+pub struct Verified {
+    large: BTreeMap<PathBuf, ([u64; 6], String)>,
+    changed: bool,
+}
+
+impl Verified {
+    pub fn load(dir: &Path) -> Self {
+        let large = generated::open_regular(&dir.join("verified.json"))
+            .ok()
+            .and_then(|f| serde_json::from_reader(f).ok())
+            .unwrap_or_default();
+        Self {
+            large,
+            changed: false,
+        }
+    }
+
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        if self.changed {
+            generated::publish_bytes(
+                &dir.join("verified.json"),
+                &serde_json::to_vec(&self.large)?,
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn digest(&mut self, file: &Path, path: &Path) -> io::Result<(String, bool)> {
+        let meta = file.symlink_metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other(format!(
+                "expected a regular file at {}",
+                file.display()
+            )));
+        }
+        let executable = meta.mode() & 0o111 != 0;
+        if meta.size() < 1024 * 1024 {
+            return Ok((generated::digest(file)?, executable));
+        }
+        let stamp = [
+            meta.dev(),
+            meta.ino(),
+            meta.size(),
+            meta.ctime() as u64,
+            meta.ctime_nsec() as u64,
+            meta.mode() as u64,
+        ];
+        if let Some((saved, hash)) = self.large.get(path)
+            && saved == &stamp
+        {
+            return Ok((hash.clone(), executable));
+        }
+        let hash = generated::digest(file)?;
+        self.large.insert(path.to_owned(), (stamp, hash.clone()));
+        self.changed = true;
+        Ok((hash, executable))
+    }
+}
+
+#[test]
+fn unchanged_large_files_reuse_verified_hashes_and_replacements_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input");
+    let path = Path::new("input");
+    fs::write(&input, vec![0; 1024 * 1024]).unwrap();
+    let mut verified = Verified::default();
+    let first = verified.digest(&input, path).unwrap();
+    verified.save(dir.path()).unwrap();
+    let mut verified = Verified::load(dir.path());
+    assert_eq!(verified.digest(&input, path).unwrap(), first);
+    assert!(!verified.changed);
+    let replacement = dir.path().join("replacement");
+    fs::write(&replacement, vec![1; 1024 * 1024]).unwrap();
+    fs::rename(replacement, &input).unwrap();
+    assert_ne!(verified.digest(&input, path).unwrap(), first);
+    assert!(verified.changed);
 }

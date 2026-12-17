@@ -1,48 +1,12 @@
 //! Freeze inputs once. Share build products while keeping relative outputs private.
 use super::*;
-use easypp_hpc::objects;
+use easypp_hpc::objects::{self, Verified};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 
 const ENV: &str = ".easypp-submit.env";
 type Manifest = BTreeMap<PathBuf, Option<(String, bool)>>;
-
-// Avoid rereading a multi-GB dataset on every array task. The first
-// verification hashes the bytes. A metadata change (including chmod,
-// replacement or restoring an old mtime) invalidates the remembered digest.
-#[derive(Default)]
-struct Verified {
-    large: BTreeMap<PathBuf, ([u64; 6], String)>,
-    changed: bool,
-}
-
-impl Verified {
-    fn digest(&mut self, entry: &fs::DirEntry, path: &Path) -> io::Result<(String, bool)> {
-        let meta = entry.metadata()?;
-        let executable = meta.mode() & 0o111 != 0;
-        if meta.size() < 1024 * 1024 {
-            return Ok((generated::digest(&entry.path())?, executable));
-        }
-        let stamp = [
-            meta.dev(),
-            meta.ino(),
-            meta.size(),
-            meta.ctime() as u64,
-            meta.ctime_nsec() as u64,
-            meta.mode() as u64,
-        ];
-        if let Some((saved, hash)) = self.large.get(path)
-            && saved == &stamp
-        {
-            return Ok((hash.clone(), executable));
-        }
-        let hash = generated::digest(&entry.path())?;
-        self.large.insert(path.to_owned(), (stamp, hash.clone()));
-        self.changed = true;
-        Ok((hash, executable))
-    }
-}
 
 fn excluded(name: &str) -> bool {
     matches!(
@@ -85,7 +49,7 @@ fn copy_tree(
             Some(if let Some((to, store)) = to {
                 objects::freeze(store, &entry.path(), &to.join(&path))?
             } else {
-                verified.digest(&entry, &path)?
+                verified.digest(&entry.path(), &path)?
             })
         } else {
             return Err(io::Error::other(format!(
@@ -221,20 +185,14 @@ pub(super) fn prepare(
     let source = dir.join("source");
     let work = base.with_extension("work");
     let mut files = Manifest::new();
-    let stamps = dir.join("verified.json");
-    let mut verified = Verified {
-        large: read(&stamps).unwrap_or_default(),
-        changed: false,
-    };
+    let mut verified = Verified::load(dir);
     copy_tree(&source, None, Path::new(""), &mut files, &mut verified)?;
     if identity(&files)? != job.sha256 {
         return Err(io::Error::other(
             "experiment source snapshot failed SHA-256 verification",
         ));
     }
-    if verified.changed {
-        write(&stamps, &verified.large)?;
-    }
+    verified.save(dir)?;
     let key = build_key(job, &files, base);
     let root = workspace(&source, &files, &key)?;
     generated::ensure_directory(&dir.join("launches").join(&key))?;
@@ -250,23 +208,4 @@ pub(super) fn prepare(
     }
     cmd.args(args);
     Ok(cmd)
-}
-
-#[test]
-fn unchanged_large_files_reuse_verified_hashes_and_replacements_do_not() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("input");
-    let path = Path::new("input");
-    let entry = || fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap();
-    fs::write(&input, vec![0; 1024 * 1024]).unwrap();
-    let mut verified = Verified::default();
-    let first = verified.digest(&entry(), path).unwrap();
-    verified.changed = false;
-    assert_eq!(verified.digest(&entry(), path).unwrap(), first);
-    assert!(!verified.changed);
-    let replacement = dir.path().join("replacement");
-    fs::write(&replacement, vec![1; 1024 * 1024]).unwrap();
-    fs::rename(replacement, &input).unwrap();
-    assert_ne!(verified.digest(&entry(), path).unwrap(), first);
-    assert!(verified.changed);
 }
