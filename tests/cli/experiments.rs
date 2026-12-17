@@ -459,6 +459,11 @@ if [[ $array == no ]]; then
     echo 101
 else
     [[ $afterok == yes ]]
+    # A user can reclaim build caches before the queued array starts.
+    cache=(.easypp-experiments/builds/*)
+    [[ -d ${cache[0]} ]]
+    "$TEST_EASYPP" clean --unused
+    [[ ! -e ${cache[0]} ]]
     for i in 0 1 2; do
         if [[ $i == 2 ]]; then export SLURM_CLUSTER_NAME=two; fi
         SLURM_JOB_ID=$((102+i)) SLURM_ARRAY_TASK_ID=$i bash "$@" >"slurm-102_$i.out" 2>&1
@@ -490,6 +495,7 @@ exec "$@"
     let result = Command::new(easypp())
         .current_dir(&p.dir)
         .env("PATH", path)
+        .env("TEST_EASYPP", easypp())
         .args(["submit", "--release", "--array", "0-2"])
         .output()
         .unwrap();

@@ -74,7 +74,7 @@ outlive the original process group.
 
 ## What the submission freezes
 
-Before queueing, easypp copies the project into a private directory under
+Before queueing, easypp saves the project in a private directory under
 `.easypp-experiments/`. It records the content hashes, paths and executable
 bits in `files.json` and makes the saved files read-only. Workers check the
 tree against the submitted SHA-256 digest. For files of at least 1 MiB,
@@ -98,7 +98,15 @@ queued inputs unchanged.
 
 ## Storage and reuse
 
-Each submission keeps one input snapshot. Each compatible group of tasks
+Each submission has its own snapshot and manifest. Within one project,
+easypp stores each user's frozen files in `.easypp-experiments/objects-<uid>/`.
+Files with identical SHA-256 hashes and executable permissions share one
+read-only file through hard links. For example, changing a line of C++ leaves
+a 10 GiB input dataset shared across submissions. The editable checkout
+stays separate. Avoid changing permissions or editing frozen files directly
+because that affects every snapshot sharing them.
+
+Each compatible group of tasks in a submission
 uses a single read-only copy of the executable, project libraries and
 generated runtime data under `launches/`. Each task runs in its own
 `*.work/` directory, with links to the frozen inputs. For example, all
@@ -116,14 +124,36 @@ and use separate workspaces when its identity is unavailable. The regular
 builder checks compiled dependencies on the first build for a submission.
 Changes to any snapshot inputs, including datasets, can trigger a new build.
 
-**Plan for storage.** Each new submission retains its snapshot and launch
-files. Task logs, results and metadata grow with the number of tasks.
-`easypp clean` preserves experiment history and the shared build cache.
-After all jobs finish, you can discard the `builds/` cache independently.
-Use `directory` and `tasks[].work` in the JSON record to locate retained
-results. Archive the whole submission with its links intact. Snapshot
-directories are read-only, so cleanup may require restoring owner write
-permission on directories. Slurm logs live separately in the project root.
+### Measuring and reclaiming space
+
+```sh
+easypp status --storage
+easypp status --storage --json
+easypp clean --unused --dry-run
+easypp clean --unused
+```
+
+The storage report scans regular files under `.easypp-experiments/` without
+following symlinks. **Allocated** counts filesystem blocks once per file.
+**Unique data** counts the length of each file once. **Logical size** adds
+the lengths of all paths, including repeated hard links. Directories,
+Slurm logs in the project root and external EasyBuild installations are
+outside these totals. A large history can take time to scan.
+
+`clean --unused` removes idle, marked experiment build caches and stored
+inputs with no remaining links from snapshots or other directories.
+Preview it with `--dry-run`. Collection skips a busy history while a worker
+or submission holds a lock. A queued task can recreate its build directory
+from the frozen inputs. Ordinary `easypp clean` leaves experiments alone.
+
+On submission, easypp also checks for unused inputs and build caches idle
+for about 30 days. It runs this cleanup at most once per day per user and
+project. Older caches without an easypp marker are left alone.
+
+Both cleanup modes preserve submissions, launch files, logs and results.
+Budget space for those files, manifests and directory entries as the number
+of jobs grows. Use `directory` and `tasks[].work` in the job's JSON record to
+locate results. Archive the whole submission with its links intact.
 
 **Treat experiment files as private.** Copies of environment files, program
 arguments, logs and compiler flags can contain secrets. Review them before
