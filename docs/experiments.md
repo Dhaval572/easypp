@@ -230,6 +230,9 @@ Slurm jobs that wrote logs in the checkout cannot be archived this way.
 Easypp rejects special files and links outside the submission.
 
 `--remove` requires an idle project history and locks it for the operation.
+Stop other programs that write results before archiving. Easypp compares
+file and directory metadata before and after export and keeps the original
+if it detects a change. The lock only coordinates Easypp operations.
 Easypp checks the frozen inputs and worker. For each distinct launch plan
 it compares the executable hash with the build report and checks the
 executable, project libraries and generated data against the plan. It
@@ -292,9 +295,8 @@ the frozen inputs. Application checkpoints require application support.
 or preparation job. Each earlier attempt records its execution, work
 directory and log. An unfinished worker is marked `INTERRUPTED` when the
 next attempt starts. If the earlier worker finishes late, easypp rejects
-its update and keeps the newer attempt's record. Usage for earlier attempts is
-available if it was
-cached before the restart. When `sacct` cannot report restart counts,
+its update and keeps the newer attempt's record. Usage for earlier attempts
+is available if it was cached before the restart. When `sacct` cannot report restart counts,
 easypp leaves usage unknown for retries.
 
 ## Inspecting provenance

@@ -2,7 +2,9 @@
 //! files in the tar, so restoration needs neither the cache nor the scheduler.
 use super::*;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
+use sha2::{Digest, Sha256};
 use std::io::{Seek, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::Component;
 
 fn validate(dir: &Path, job: &Job) -> io::Result<()> {
@@ -180,6 +182,43 @@ fn require_new(path: &Path) -> io::Result<()> {
     }
 }
 
+// Experiment locks exclude workers, but an editor or a detached process can
+// still change a result. Compare metadata without rereading large datasets.
+fn tree_stamp(dir: &Path) -> io::Result<[u8; 32]> {
+    fn visit(path: &Path, hash: &mut Sha256) -> io::Result<()> {
+        let meta = path.symlink_metadata()?;
+        hash.update(path.file_name().unwrap().as_encoded_bytes());
+        hash.update([0]);
+        for value in [
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime() as u64,
+            meta.mtime_nsec() as u64,
+        ] {
+            hash.update(value.to_le_bytes());
+        }
+        if meta.is_dir() {
+            // Verification may seal input directories, changing their ctime.
+            let mut entries = fs::read_dir(path)?
+                .map(|entry| entry.map(|e| e.file_name()))
+                .collect::<io::Result<Vec<_>>>()?;
+            entries.sort_unstable();
+            hash.update(entries.len().to_le_bytes());
+            for name in entries {
+                visit(&path.join(name), hash)?;
+            }
+        } else {
+            hash.update(meta.ctime().to_le_bytes());
+            hash.update(meta.ctime_nsec().to_le_bytes());
+        }
+        Ok(())
+    }
+    let mut hash = Sha256::new();
+    visit(dir, &mut hash)?;
+    Ok(hash.finalize().into())
+}
+
 pub fn archive(
     id: &str,
     submission: Option<&str>,
@@ -225,6 +264,7 @@ pub fn archive(
         archives.join(format!("{name}.tar.zst"))
     };
     require_new(&output)?;
+    let original = remove.then(|| tree_stamp(dir)).transpose()?;
     validate(dir, job)?;
     let parent = output.parent().unwrap();
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
@@ -236,6 +276,13 @@ pub fn archive(
     tar.into_inner()?.finish()?.sync_all()?;
     temp.as_file_mut().rewind()?;
     unpack(temp.as_file(), None)?;
+    if let Some(original) = original
+        && tree_stamp(dir)? != original
+    {
+        return Err(io::Error::other(
+            "experiment changed during archiving. Original kept. Stop writers and retry",
+        ));
+    }
     temp.persist_noclobber(&output).map_err(|e| e.error)?;
     fs::File::open(parent)?.sync_all()?;
     if remove {
@@ -342,6 +389,34 @@ pub fn restore(archive: &Path) -> io::Result<PathBuf> {
     }
     result?;
     Ok(output)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn removal_detects_changed_results_and_directory_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("main.work");
+    fs::create_dir(&work).unwrap();
+    let result = work.join("result");
+    fs::write(&result, "old").unwrap();
+    let original = tree_stamp(temp.path()).unwrap();
+    assert_eq!(tree_stamp(temp.path()).unwrap(), original);
+
+    // Same size and mtime, but a different file.
+    let replacement = work.join("new");
+    fs::write(&replacement, "new").unwrap();
+    fs::File::open(&replacement)
+        .unwrap()
+        .set_modified(result.metadata().unwrap().modified().unwrap())
+        .unwrap();
+    fs::rename(replacement, &result).unwrap();
+    let updated = tree_stamp(temp.path()).unwrap();
+    assert_ne!(original, updated);
+    std::os::unix::fs::symlink(".", work.join("loop")).unwrap();
+    let linked = tree_stamp(temp.path()).unwrap();
+    assert_ne!(updated, linked);
+    fs::remove_file(result).unwrap();
+    assert_ne!(linked, tree_stamp(temp.path()).unwrap());
 }
 
 #[test]
