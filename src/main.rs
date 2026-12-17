@@ -135,7 +135,9 @@ fn run() -> Result<ExitCode, String> {
         Actions::Status {
             job, json, builds, ..
         } => return experiment::status(job.as_deref(), json, builds),
-        Actions::Logs { job } => return experiment::logs(job.as_deref()),
+        Actions::Logs { job, submission } => {
+            return experiment::logs(job.as_deref(), submission.as_deref());
+        }
         Actions::Cancel { job } => return experiment::cancel(&job),
         _ => {}
     }

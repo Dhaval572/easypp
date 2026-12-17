@@ -29,6 +29,9 @@ const LOCAL: &str = "local-";
 #[derive(Serialize, Deserialize)]
 struct Job {
     id: String,
+    // Older sbatch scripts write to the checkout, even if they start after an upgrade.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    submission_logs: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     cluster: Option<String>,
     build_job_id: Option<u64>,
@@ -44,6 +47,12 @@ struct Job {
     submitted: u64,
     cwd: PathBuf,
     array: Option<String>,
+}
+
+impl Job {
+    fn slurm_log(&self, root: &Path, dir: &Path, id: &str) -> PathBuf {
+        slurm::log_path(if self.submission_logs { dir } else { root }, id)
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -129,6 +138,7 @@ pub fn submit(
                 .to_string_lossy()
                 .into_owned(),
             cluster: None,
+            submission_logs: cluster,
             build_job_id: None,
             build_cluster: None,
             submitted: now(),
@@ -190,7 +200,10 @@ pub fn submit(
             let id = submitted.id;
             job.build_job_id = Some(id);
             job.build_cluster = submitted.cluster;
-            eprintln!("Slurm build job {id}, log slurm-{id}.out");
+            eprintln!(
+                "Slurm build job {id}, log {}",
+                slurm::log_path(&dir, &id.to_string()).display()
+            );
             write(&dir.join("job.json"), &job)
                 .map_err(|e| format!("build job {id} submitted but cannot record it: {e}"))?;
             args.remove(1);
@@ -281,17 +294,22 @@ pub fn cancel(id: &str) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn logs(id: Option<&str>) -> Result<ExitCode, String> {
+pub fn logs(id: Option<&str>, submission: Option<&str>) -> Result<ExitCode, String> {
     let root = project()?;
-    if id.is_some_and(|s| !s.starts_with(LOCAL)) {
-        slurm::logs(&root, id)?;
+    let path = if let Some(job) = id.filter(|s| !s.starts_with(LOCAL)) {
+        history::slurm_log(&root, job, submission)?
+    } else if submission.is_some() {
+        return Err("--submission requires a Slurm job ID".into());
     } else {
-        latest_log(&root, id).map_err(|e| e.to_string())?;
-    }
+        latest_log(&root, id).map_err(|e| e.to_string())?
+    };
+    let mut log = generated::open_regular(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    io::copy(&mut log, &mut io::stdout().lock()).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn latest_log(root: &Path, id: Option<&str>) -> io::Result<()> {
+fn latest_log(root: &Path, id: Option<&str>) -> io::Result<PathBuf> {
     let mut files = vec![];
     if id.is_none()
         && let Some(path) = slurm::latest_log(root)?
@@ -300,6 +318,11 @@ fn latest_log(root: &Path, id: Option<&str>) -> io::Result<()> {
     }
     for (dir, job, index) in history::records(root, id)? {
         if job.backend != "local" {
+            if job.submission_logs
+                && let Some(path) = slurm::latest_log(&dir)?
+            {
+                files.push(path);
+            }
             continue;
         }
         for task in history::tasks(&job, index)? {
@@ -309,15 +332,10 @@ fn latest_log(root: &Path, id: Option<&str>) -> io::Result<()> {
             }
         }
     }
-    let path = files
+    files
         .into_iter()
         .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
-        .ok_or_else(|| io::Error::other("no experiment output available yet"))?;
-    io::copy(
-        &mut generated::open_regular(&path)?,
-        &mut io::stdout().lock(),
-    )?;
-    Ok(())
+        .ok_or_else(|| io::Error::other("no experiment output available yet"))
 }
 
 pub fn record_build(

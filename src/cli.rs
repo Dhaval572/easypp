@@ -233,7 +233,12 @@ pub enum Actions {
     },
     /// Print the project's latest log or a specific job's log.
     #[cfg(target_os = "linux")]
-    Logs { job: Option<String> },
+    Logs {
+        job: Option<String>,
+        /// Select the submission directory name when a Slurm job ID is ambiguous.
+        #[arg(long, requires = "job", value_name = "NAME")]
+        submission: Option<String>,
+    },
     /// Cancel a local or Slurm job, array or array task by ID.
     #[cfg(target_os = "linux")]
     Cancel { job: String },

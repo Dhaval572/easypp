@@ -388,10 +388,22 @@ echo '123;test-cluster'
         "--ntasks-per-node=3",
         "--cpus-per-task=4",
         "--mem=8G",
-        "--output=slurm-%j.out",
     ] {
         assert!(options.lines().any(|line| line == flag), "{options}");
     }
+    let output_dir = |flags: &str, pattern: &str| {
+        let output = flags
+            .lines()
+            .find_map(|s| s.strip_prefix("--output="))
+            .unwrap();
+        let path = Path::new(output);
+        assert_eq!(path.file_name().unwrap(), pattern);
+        let dir = path.parent().unwrap();
+        assert!(dir.starts_with(".easypp-experiments"));
+        assert!(p.dir.join(dir).join("job.json").is_file());
+        dir.to_owned()
+    };
+    let single = output_dir(&options, "slurm-%j.out");
     assert_eq!(
         fs::read_to_string(p.dir.join("src/arguments")).unwrap(),
         "--easypp-worker\n--release\n--no-provision\n--jobs\n3\n--linkage\nshared\nsubmit\n--\ntwo words\n$(touch injected)\n--release\n\n"
@@ -406,10 +418,12 @@ echo '123;test-cluster'
     assert!(array.status.success(), "{}", text(&array));
     let flags = fs::read_to_string(p.dir.join("options")).unwrap();
     assert!(flags.contains("--array=1-9:2%3\n"), "{flags}");
-    assert!(flags.contains("--output=slurm-%A_%a.out\n"), "{flags}");
     let (build, execute) = flags.split_once("--chdir\n").unwrap();
     assert!(build.contains("--nodes=1\n") && build.contains("--ntasks=1\n"));
-    assert!(build.contains("--output=slurm-%j.out") && !build.contains("--array="));
+    let preparation = output_dir(build, "slurm-%j.out");
+    assert_ne!(preparation, single);
+    assert_eq!(preparation, output_dir(execute, "slurm-%A_%a.out"));
+    assert!(!build.contains("--array="));
     assert!(execute.contains("--nodes=2\n") && execute.contains("--ntasks=6\n"));
     assert!(execute.contains("--dependency=afterok:123\n"));
     assert!(execute.contains("--kill-on-invalid-dep=yes\n"));

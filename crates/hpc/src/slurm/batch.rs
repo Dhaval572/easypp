@@ -77,7 +77,7 @@ pub fn submit(
         profile.tasks_per_node = 1;
     }
     profile.resources(&mut command)?;
-    if let Submission::Array(indices, build) = submission {
+    let pattern = if let Submission::Array(indices, build) = submission {
         if indices.is_empty()
             || !indices
                 .bytes()
@@ -88,11 +88,14 @@ pub fn submit(
         command
             .arg(format!("--dependency=afterok:{build}"))
             .arg("--kill-on-invalid-dep=yes")
-            .arg(format!("--array={indices}"))
-            .arg("--output=slurm-%A_%a.out");
+            .arg(format!("--array={indices}"));
+        "%A_%a"
     } else {
-        command.arg("--output=slurm-%j.out");
-    }
+        "%j"
+    };
+    // Relative to --chdir, so '%' in the checkout path isn't a Slurm token.
+    let dir = cwd.strip_prefix(root).map_err(|e| e.to_string())?;
+    command.arg(format!("--output={}", log_path(dir, pattern).display()));
     let mut script = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
     script
         .write_all(SCRIPT.as_bytes())
@@ -139,7 +142,7 @@ fn valid_job(id: &str) -> bool {
     number(job) && task.is_none_or(|t| t == "0" || number(t))
 }
 
-fn check_job(id: &str) -> Result<(), String> {
+pub fn check_job(id: &str) -> Result<(), String> {
     if valid_job(id) {
         Ok(())
     } else {
@@ -224,19 +227,8 @@ pub fn latest_log(root: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
         .map(|(_, path)| path))
 }
 
-pub fn logs(root: &Path, job: Option<&str>) -> Result<(), String> {
-    let path = if let Some(job) = job {
-        check_job(job)?;
-        root.join(format!("slurm-{job}.out"))
-    } else {
-        latest_log(root)
-            .map_err(|e| e.to_string())?
-            .ok_or("no Slurm output files in the project root")?
-    };
-    let mut log = easypp_core::generated::open_regular(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    std::io::copy(&mut log, &mut std::io::stdout().lock()).map_err(|e| e.to_string())?;
-    Ok(())
+pub fn log_path(dir: &Path, id: &str) -> std::path::PathBuf {
+    dir.join(format!("slurm-{id}.out"))
 }
 
 /// Query project jobs together. Preserve per-step MaxRSS in Slurm's own units.

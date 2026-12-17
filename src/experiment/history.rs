@@ -71,46 +71,89 @@ pub(super) fn state(base: &Path) -> io::Result<Task> {
 
 // A numeric ID can name a different job on another scheduler, or be reused
 // on the same one. Include preparation jobs even if array submission failed.
+fn slurm_jobs(root: &Path, id: &str) -> io::Result<Vec<(PathBuf, Job, bool)>> {
+    let parent = id.split('_').next().unwrap();
+    Ok(records(root, None)?
+        .into_iter()
+        .filter_map(|(dir, job, _)| {
+            let preparation = job.build_job_id.is_some_and(|n| n.to_string() == parent);
+            (job.backend == "slurm" && (preparation || job.id == parent)).then_some((
+                dir,
+                job,
+                preparation,
+            ))
+        })
+        .collect())
+}
+
+pub(super) fn slurm_log(
+    root: &Path,
+    id: &str,
+    submission: Option<&str>,
+) -> Result<PathBuf, String> {
+    slurm::check_job(id)?;
+    let mut jobs = slurm_jobs(root, id).map_err(|e| e.to_string())?;
+    if let Some(name) = submission {
+        jobs.retain(|(dir, _, _)| dir.file_name().is_some_and(|s| s == name));
+        if jobs.is_empty() {
+            return Err(format!("unknown submission {name:?} for Slurm job {id}"));
+        }
+    }
+    match jobs.as_slice() {
+        [] => Ok(slurm::log_path(root, id)),
+        [(dir, job, _)] => Ok(job.slurm_log(root, dir, id)),
+        _ => {
+            let mut message = format!("ambiguous Slurm job {id}. Choose a submission:");
+            for (dir, job, preparation) in jobs {
+                let name = dir.file_name().unwrap().to_string_lossy();
+                let cluster = if preparation {
+                    &job.build_cluster
+                } else {
+                    &job.cluster
+                };
+                message.push_str(&format!(
+                    "\n  easypp logs {id} --submission {name}  # {} submitted={}",
+                    cluster.as_deref().unwrap_or("unknown cluster"),
+                    job.submitted
+                ));
+            }
+            Err(message)
+        }
+    }
+}
+
 pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
     let (parent, index) = match id.split_once('_') {
         Some((job, task)) => (job, Some(task.parse::<u32>().map_err(io::Error::other)?)),
         None => (id, None),
     };
-    let mut matched = false;
-    let mut expected = None;
-    for (dir, job, _) in records(root, None)? {
-        if job.backend != "slurm" {
-            continue;
-        }
-        let preparation = job.build_job_id.is_some_and(|n| n.to_string() == parent);
-        if !preparation && job.id != parent {
-            continue;
-        }
-        if matched {
-            return Err(io::Error::other(format!(
-                "ambiguous Slurm job {id} in project history. Check squeue on the intended cluster before cancelling."
-            )));
-        }
-        matched = true;
-        if index.is_some() && (preparation || !tasks(&job, None)?.contains(&index)) {
-            return Err(io::Error::other(format!(
-                "unknown task {id} for recorded Slurm job {parent}"
-            )));
-        }
-        expected = if preparation {
-            job.build_cluster
+    let mut jobs = slurm_jobs(root, id)?.into_iter();
+    let Some((dir, job, preparation)) = jobs.next() else {
+        return Ok(());
+    };
+    if jobs.next().is_some() {
+        return Err(io::Error::other(format!(
+            "ambiguous Slurm job {id} in project history. Check squeue on the intended cluster before cancelling."
+        )));
+    }
+    if index.is_some() && (preparation || !tasks(&job, None)?.contains(&index)) {
+        return Err(io::Error::other(format!(
+            "unknown task {id} for recorded Slurm job {parent}"
+        )));
+    }
+    let mut expected = if preparation {
+        job.build_cluster
+    } else {
+        job.cluster
+    };
+    if expected.is_none() {
+        // Older records may only identify the cluster inside an allocation.
+        let base = if preparation || (index.is_none() && job.array.is_some()) {
+            dir.join("prepare")
         } else {
-            job.cluster
+            task_path(&dir, index)
         };
-        if expected.is_none() {
-            // Older records may only identify the cluster inside an allocation.
-            let base = if preparation || (index.is_none() && job.array.is_some()) {
-                dir.join("prepare")
-            } else {
-                task_path(&dir, index)
-            };
-            expected = accounting::cluster_of(&state(&base)?).map(str::to_owned);
-        }
+        expected = accounting::cluster_of(&state(&base)?).map(str::to_owned);
     }
     if let Some(expected) = expected {
         let current = slurm::cluster_name().ok_or_else(|| io::Error::other(format!(
@@ -310,7 +353,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 preparation = Some(format!(
                     r#"{{"id":{id},"execution":{},"log":{},"build":{}}}"#,
                     json!(task),
-                    json!(root.join(format!("slurm-{id}.out"))),
+                    json!(job.slurm_log(root, dir, &id.to_string())),
                     build.load(dir, &base, &task)?
                 ));
             } else {
@@ -359,7 +402,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 let log = if job.backend == "local" {
                     base.with_extension("out")
                 } else {
-                    root.join(format!("slurm-{task_id}.out"))
+                    job.slurm_log(root, dir, &task_id)
                 };
                 if row > 0 {
                     write!(out, ",")?;

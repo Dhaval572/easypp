@@ -684,6 +684,93 @@ int main(void) {
 }
 
 #[test]
+fn slurm_logs_are_private_to_each_submission_even_when_ids_repeat() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("batch-logs");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("slurm-123.out", "old log");
+    p.write(
+        "tools/sbatch",
+        r#"#!/bin/bash
+set -eu
+for arg in "$@"; do
+    case "$arg" in --output=*) output=${arg#--output=} ;; esac
+done
+if [[ $RUN != pending ]]; then echo "$RUN" > "${output//%j/123}"; fi
+echo "123;$SITE"
+"#,
+    );
+    fs::set_permissions(
+        p.dir.join("tools/sbatch"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let submit = |site, run| {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("SITE", site)
+            .env("RUN", run)
+            .env("PATH", p.dir.join("tools"))
+            .arg("submit")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    submit("iris", "first");
+    assert_eq!(
+        fs::read_to_string(p.dir.join("slurm-123.out")).unwrap(),
+        "old log"
+    );
+    assert_eq!(p.ok(&["logs", "123"]), "first\n");
+    submit("aion", "second");
+    submit("iris", "pending");
+    let err = p.fails(&["logs", "123"]);
+    assert!(
+        err.contains("ambiguous") && err.contains("iris") && err.contains("aion"),
+        "{err}"
+    );
+    let history: serde_json::Value =
+        serde_json::from_slice(&p.run(&["status", "123", "--json"]).stdout).unwrap();
+    let mut contents = Vec::new();
+    for row in history.as_array().unwrap() {
+        let dir = Path::new(row["directory"].as_str().unwrap());
+        let key = dir.file_name().unwrap().to_str().unwrap();
+        assert!(err.contains(key));
+        let log = dir.join("slurm-123.out");
+        assert_eq!(row["tasks"][0]["log"], log.to_str().unwrap());
+        let args = ["logs", "123", "--submission", key];
+        if log.exists() {
+            let content = p.ok(&args);
+            assert_eq!(content, fs::read_to_string(log).unwrap());
+            contents.push(content);
+        } else {
+            p.fails(&args);
+            // A job queued by an older binary still writes to the checkout.
+            let mut legacy = row["submission"].clone();
+            legacy.as_object_mut().unwrap().remove("submission_logs");
+            fs::write(dir.join("job.json"), legacy.to_string()).unwrap();
+            assert_eq!(p.ok(&args), "old log");
+            let history: serde_json::Value =
+                serde_json::from_slice(&p.run(&["status", "123", "--json"]).stdout).unwrap();
+            let old = history
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["directory"] == row["directory"])
+                .unwrap();
+            assert_eq!(
+                old["tasks"][0]["log"],
+                p.dir.join("slurm-123.out").to_str().unwrap()
+            );
+        }
+    }
+    contents.sort();
+    assert_eq!(contents, ["first\n", "second\n"]);
+    p.fails(&["logs", "123", "--submission", ".."]);
+    p.fails(&["logs", "../../other"]);
+}
+
+#[test]
 fn slurm_build_precedes_array_and_reuses_only_compatible_outputs() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-dependency");
@@ -705,6 +792,7 @@ array=no
 while [[ $1 == --* ]]; do
     case "$1" in
         --array=*) array=yes ;;
+        --output=*) output=${1#--output=} ;;
         --dependency=afterok:101) afterok=yes ;;
         --chdir) shift ;;
     esac
@@ -712,7 +800,7 @@ while [[ $1 == --* ]]; do
 done
 export SLURM_CLUSTER_NAME=one SLURM_CPUS_PER_TASK=1 LMOD_CMD=/bin/true
 if [[ $array == no ]]; then
-    SLURM_JOB_ID=101 bash "$@" >slurm-101.out 2>&1
+    SLURM_JOB_ID=101 bash "$@" >"${output//%j/101}" 2>&1
     echo 101
 else
     [[ $afterok == yes ]]
@@ -723,7 +811,8 @@ else
     [[ ! -e ${cache[0]} ]]
     for i in 0 1 2; do
         if [[ $i == 2 ]]; then export SLURM_CLUSTER_NAME=two; fi
-        SLURM_JOB_ID=$((102+i)) SLURM_ARRAY_TASK_ID=$i bash "$@" >"slurm-102_$i.out" 2>&1
+        log=${output//%A/102}
+        SLURM_JOB_ID=$((102+i)) SLURM_ARRAY_TASK_ID=$i bash "$@" >"${log//%a/$i}" 2>&1
     done
     echo 102
 fi
@@ -756,8 +845,7 @@ exec "$@"
         .args(["submit", "--release", "--array", "0-2"])
         .output()
         .unwrap();
-    let log =
-        |id: &str| fs::read_to_string(p.dir.join(format!("slurm-{id}.out"))).unwrap_or_default();
+    let log = |id: &str| text(&p.run(&["logs", id]));
     assert!(
         result.status.success(),
         "{} {} {}",
@@ -766,6 +854,7 @@ exec "$@"
         log("102_0")
     );
     assert_eq!(result.stdout, b"102\n");
+    assert!(p.ok(&["logs"]).contains("simulation 2"));
     assert!(log("101").contains("Compiling src/"));
     assert!(!log("101").contains("simulation"));
     for i in 0..3 {
@@ -776,6 +865,16 @@ exec "$@"
     let out = p.run(&["status", "102", "--json"]);
     let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(data[0]["submission"]["build_job_id"], 101);
+    for (id, record) in [
+        ("101", &data[0]["preparation"]),
+        ("102_2", &data[0]["tasks"][2]),
+    ] {
+        assert!(!p.exists(&format!("slurm-{id}.out")));
+        assert_eq!(
+            fs::read_to_string(record["log"].as_str().unwrap()).unwrap(),
+            p.ok(&["logs", id])
+        );
+    }
     let prepared = &data[0]["preparation"]["build"];
     assert_eq!(prepared["allocation"]["SLURM_JOB_ID"], "101");
     assert_eq!(prepared["work"]["compiler_jobs"], 1);

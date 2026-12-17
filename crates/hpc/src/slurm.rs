@@ -15,7 +15,8 @@ use std::process::{Command, ExitStatus};
 
 mod batch;
 pub use batch::{
-    Submission, Submitted, accounting, cancel, cluster_name, latest_log, logs, status, submit,
+    Submission, Submitted, accounting, cancel, check_job, cluster_name, latest_log, log_path,
+    status, submit,
 };
 
 const LAUNCHER: &str = "run.slurm";
