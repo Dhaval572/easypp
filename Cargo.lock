@@ -614,6 +614,7 @@ dependencies = [
  "easypp-hpc",
  "easypp-platforms",
  "include_dir",
+ "libc",
  "rustix 1.1.6",
  "serde",
  "serde_json",

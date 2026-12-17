@@ -43,6 +43,8 @@ struct Task {
     started: Option<u64>,
     finished: Option<u64>,
     exit: Option<i32>,
+    #[serde(default)]
+    usage: Option<Value>,
 }
 
 fn now() -> u64 {
@@ -85,8 +87,8 @@ pub fn submit(
                 || env::var_os("SLURM_CONF").is_some()
         }
     };
+    Array::parse(array.as_deref()).map_err(|e| e.to_string())?;
     if !cluster {
-        Array::parse(array.as_deref()).map_err(|e| e.to_string())?;
         args.splice(0..0, ["--backend".into(), "local".into()]);
     }
     let history = root.join(HISTORY);

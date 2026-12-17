@@ -49,3 +49,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [profile.release]
 strip = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

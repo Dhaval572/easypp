@@ -17,7 +17,7 @@ impl Array {
         };
         let invalid = || {
             io::Error::other(
-                "invalid local --array. Use indices like 0-9:2,12%3 (up to 100000 distinct tasks)",
+                "invalid --array. Use indices like 0-9:2,12%3 (up to 100000 distinct tasks)",
             )
         };
         let number = |n: &str| {

@@ -1,6 +1,6 @@
 use super::*;
 use rustix::process::{Pid, Signal, kill_process_group};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -79,7 +79,7 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
         }
         let mut child = cmd.spawn()?;
         loop {
-            if let Some(status) = child.try_wait()? {
+            if let Some(status) = poll(&child, &mut task)? {
                 task.finish(Some(&status));
                 break;
             }
@@ -114,4 +114,44 @@ pub(super) fn cancel(root: &Path, id: &str) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+// Collect usage for this particular task, including its compiler and program.
+// Process-wide RUSAGE_CHILDREN would mix concurrently running array tasks.
+fn poll(
+    child: &std::process::Child,
+    task: &mut Task,
+) -> io::Result<Option<std::process::ExitStatus>> {
+    let mut status = 0;
+    let mut usage = std::mem::MaybeUninit::uninit();
+    // SAFETY: this worker owns the only handle that waits on this child.
+    // wait4 initializes both outputs only when it returns the child's PID.
+    let result = unsafe {
+        libc::wait4(
+            child.id() as libc::pid_t,
+            &mut status,
+            libc::WNOHANG,
+            usage.as_mut_ptr(),
+        )
+    };
+    if result == 0 {
+        return Ok(None);
+    }
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::Interrupted {
+            Ok(None)
+        } else {
+            Err(error)
+        };
+    }
+    // SAFETY: a positive return from wait4 initialized the rusage structure.
+    let usage = unsafe { usage.assume_init() };
+    let micros = |t: libc::timeval| (t.tv_sec as i128 * 1_000_000 + t.tv_usec as i128) as u64;
+    task.usage = Some(json!({
+        "user_cpu_us": micros(usage.ru_utime),
+        "system_cpu_us": micros(usage.ru_stime),
+        "max_rss_kib": usage.ru_maxrss,
+    }));
+    Ok(Some(std::process::ExitStatus::from_raw(status)))
 }

@@ -218,6 +218,7 @@ fn provenance_tracks_actual_build_and_source_changes() {
             "two words"
         );
         assert_eq!(task["execution"]["exit"], 0);
+        assert!(task["execution"]["usage"]["max_rss_kib"].as_u64().unwrap() > 0);
         assert!(
             task["build"]["compilers"]["c"]["version"].is_string(),
             "{task}"
