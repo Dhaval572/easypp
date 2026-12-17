@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 mod batch;
-pub use batch::{cancel, logs, status, submit};
+pub use batch::{cancel, latest_log, logs, status, submit};
 
 const LAUNCHER: &str = "run.slurm";
 const SCRIPT: &str = include_str!("run.slurm");
@@ -327,12 +327,19 @@ fn in_task_step() -> bool {
         && (env::var_os("PMIX_RANK").is_some() || env::var_os("PMI_RANK").is_some())
 }
 
-pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
+pub fn configured(root: &Path) -> Result<bool, String> {
+    Ok(job_id().is_some() || Config::read(root)?.is_some_and(|c| c.slurm.is_some()))
+}
+
+pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
     let Some(job) = job_id() else {
         if env::var_os(ALLOCATING).is_some() {
             return Err("salloc started easypp without a Slurm job ID".into());
         }
-        if let Some(profile) = Config::read(root)?.and_then(|config| config.slurm) {
+        if let Some(profile) = Config::read(root)?
+            .and_then(|config| config.slurm)
+            .or_else(|| force.then(Profile::default))
+        {
             return profile.allocate(&current_program()?).map(Some);
         }
         return Ok(None);

@@ -204,23 +204,33 @@ pub enum Actions {
     },
     /// Build and run an executable from src/bin.
     #[command(after_help = "Example: easypp run hello -- --greeting Alice")]
-    Run(ProgramArgs),
-    /// Queue a Slurm batch job that builds and runs a native executable.
+    Run {
+        /// Select the execution backend. Defaults to local outside Slurm unless hpc.conf requests it.
+        #[cfg(target_os = "linux")]
+        #[arg(long)]
+        backend: Option<Backend>,
+        #[command(flatten)]
+        program: ProgramArgs,
+    },
+    /// Queue a local or Slurm job that builds and runs a native executable.
     #[cfg(target_os = "linux")]
     Submit {
-        /// Slurm array indices, for example 0-15%4 for up to four concurrent tasks.
+        /// Override automatic local or Slurm selection.
+        #[arg(long)]
+        backend: Option<Backend>,
+        /// Array indices, for example 0-15%4 for up to four concurrent tasks.
         #[arg(long, value_name = "INDICES")]
         array: Option<String>,
         #[command(flatten)]
         program: ProgramArgs,
     },
-    /// List your queued easypp jobs or inspect a specific Slurm job.
+    /// List experiments or inspect a job or array task.
     #[cfg(target_os = "linux")]
     Status { job: Option<String> },
-    /// Print the project's latest Slurm log or a specific job's log.
+    /// Print the project's latest log or a specific job's log.
     #[cfg(target_os = "linux")]
     Logs { job: Option<String> },
-    /// Cancel one Slurm job, array or array task named easypp by ID.
+    /// Cancel a local or Slurm job, array or array task by ID.
     #[cfg(target_os = "linux")]
     Cancel { job: String },
     /// Build and debug a program or test with LLDB or GDB.
@@ -279,6 +289,13 @@ pub enum Actions {
     Watch,
     /// Remove build artifacts and generated dependency metadata.
     Clean,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+pub enum Backend {
+    Local,
+    Slurm,
 }
 
 #[derive(Args)]

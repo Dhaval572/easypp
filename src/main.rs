@@ -1,5 +1,7 @@
 mod cli;
 mod doctor;
+#[cfg(target_os = "linux")]
+mod experiment;
 mod export;
 #[cfg(target_os = "linux")]
 mod install;
@@ -66,6 +68,10 @@ fn run() -> Result<ExitCode, String> {
     let mut args = std::env::args_os();
     let executable = args.next().expect("the program has an argv[0]");
     let mut args = args.peekable();
+    #[cfg(target_os = "linux")]
+    if args.next_if_eq(experiment::WORKER).is_some() {
+        return experiment::worker(args.collect()).map_err(|e| e.to_string());
+    }
     let reapplied = args.next_if_eq(invocation_env::REEXEC_ARGUMENT).is_some();
     let Cli {
         command,
@@ -105,28 +111,20 @@ fn run() -> Result<ExitCode, String> {
         }
     };
     #[cfg(target_os = "linux")]
-    if let Actions::Submit { array, program } = action {
-        let args = build.batch_args(program, env)?;
-        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-        let root = layout::find_root(&cwd)?;
-        if !root.join(BIN_DIR).is_dir() {
-            return Err("submit requires a native executable under src/bin".into());
-        }
-        println!("{}", slurm::submit(&root, &cwd, &args, array.as_deref())?);
-        return Ok(ExitCode::SUCCESS);
-    }
-    #[cfg(target_os = "linux")]
-    match &action {
-        Actions::Status { job } => {
-            slurm::status(job.as_deref())?;
+    match action {
+        Actions::Submit {
+            backend,
+            array,
+            program,
+        } => {
+            let args = build.batch_args(program, env)?;
+            let id = experiment::submit(backend, array, args)?;
+            println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }
-        Actions::Logs { job } => {
-            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-            slurm::logs(&layout::find_root(&cwd)?, job.as_deref())?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        Actions::Cancel { job } => return slurm::cancel(job).map(exit_code),
+        Actions::Status { job } => return experiment::status(job.as_deref()),
+        Actions::Logs { job } => return experiment::logs(job.as_deref()),
+        Actions::Cancel { job } => return experiment::cancel(&job),
         _ => {}
     }
     if !reapplied {
@@ -223,7 +221,7 @@ fn run_action(
     if opts.board.is_some()
         && !matches!(
             action,
-            Actions::Build { .. } | Actions::Run(_) | Actions::Doctor { .. }
+            Actions::Build { .. } | Actions::Run { .. } | Actions::Doctor { .. }
         )
     {
         return Err("--board selects firmware for easypp build, run, or doctor".into());
@@ -285,7 +283,10 @@ fn run_action(
             tests: true,
             name: None,
         },
-        Actions::Run(ref args) | Actions::Debug(ref args) => {
+        Actions::Run {
+            program: ref args, ..
+        }
+        | Actions::Debug(ref args) => {
             let test = if debug && let Some(name) = &args.name {
                 let config = project_config::read(&root)?;
                 !source::target_files(&root.join(BIN_DIR), Some(name))
@@ -344,12 +345,16 @@ fn run_action(
     if opts.cross.is_none()
         && opts.board.is_none()
         && root.join(BIN_DIR).is_dir()
-        && let Actions::Run(args) = &action
+        && let Actions::Run {
+            program: args,
+            backend,
+        } = &action
+        && *backend != Some(cli::Backend::Local)
     {
         if let Some(plan) = slurm::prepared(&root)? {
             return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
         }
-        if let Some(status) = slurm::run(&root)? {
+        if let Some(status) = slurm::run(&root, backend.is_some())? {
             return Ok(exit_code(status));
         }
     }
@@ -357,10 +362,10 @@ fn run_action(
         && opts.cross.is_none()
         && (opts.board.is_some() || root.join(firmware::SOURCE_DIR).is_dir())
         && (full_build
-            || (matches!(action, Actions::Run(_))
+            || (matches!(action, Actions::Run { .. })
                 && (opts.board.is_some() || !root.join(BIN_DIR).is_dir())));
     if firmware
-        && let Actions::Run(args) = &action
+        && let Actions::Run { program: args, .. } = &action
         && (args.name.is_some() || !args.args.is_empty())
     {
         return Err("firmware has no command-line arguments; select it with --board".into());
@@ -395,7 +400,7 @@ fn run_action(
     let builds_project = matches!(
         action,
         Actions::Build { .. }
-            | Actions::Run(_)
+            | Actions::Run { .. }
             | Actions::Test(_)
             | Actions::Debug(_)
             | Actions::Install { .. }
@@ -543,8 +548,8 @@ fn run_action(
             Ok(ExitCode::SUCCESS)
         }
         #[cfg(target_os = "linux")]
-        Actions::Run(_) if selection.firmware => firmware::run(&project, &mut opts),
-        Actions::Run(args) | Actions::Debug(args) => {
+        Actions::Run { .. } if selection.firmware => firmware::run(&project, &mut opts),
+        Actions::Run { program: args, .. } | Actions::Debug(args) => {
             run_bin(&project, &mut opts, &args, &invoked_from, debug)
         }
         #[cfg(target_os = "linux")]

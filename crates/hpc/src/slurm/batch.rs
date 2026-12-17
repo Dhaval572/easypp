@@ -137,28 +137,32 @@ pub fn status(job: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+pub fn latest_log(root: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
+    Ok(std::fs::read_dir(root)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let id = name
+                .to_str()?
+                .strip_prefix("slurm-")?
+                .strip_suffix(".out")?;
+            if !valid_job(id) || !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            Some((entry.metadata().ok()?.modified().ok()?, entry.path()))
+        })
+        .max()
+        .map(|(_, path)| path))
+}
+
 pub fn logs(root: &Path, job: Option<&str>) -> Result<(), String> {
     let path = if let Some(job) = job {
         check_job(job)?;
         root.join(format!("slurm-{job}.out"))
     } else {
-        std::fs::read_dir(root)
+        latest_log(root)
             .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let name = entry.file_name();
-                let id = name
-                    .to_str()?
-                    .strip_prefix("slurm-")?
-                    .strip_suffix(".out")?;
-                if !valid_job(id) || !entry.file_type().ok()?.is_file() {
-                    return None;
-                }
-                Some((entry.metadata().ok()?.modified().ok()?, entry.path()))
-            })
-            .max()
             .ok_or("no Slurm output files in the project root")?
-            .1
     };
     let mut log = easypp_core::generated::open_regular(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
