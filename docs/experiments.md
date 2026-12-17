@@ -49,15 +49,23 @@ may apply lower limits.
 
 Local jobs have IDs beginning with `local-`. Local concurrency is capped
 at the number of CPUs available to easypp. The array limit controls the
-number of concurrent tasks. Use `--jobs` to limit compiler parallelism per
-task and configure application thread pools separately. Each Slurm task
+number of concurrent tasks. Use `--jobs` to limit compiler parallelism and
+configure application thread pools separately. Each Slurm array task
 requests the full resource profile.
+
+Slurm arrays have a separate [preparation job](hpc.md#slurm-batch-jobs).
+Submission prints the array ID on standard output and the build job ID on
+standard error. Use `easypp logs BUILD_ID` for compiler diagnostics. The
+array starts only after the preparation job succeeds. For local arrays,
+the first worker builds and subsequent workers reuse that executable.
 
 - `easypp cancel "${job}_2"` requests cancellation of just task 2.
 - **`easypp cancel "$job"` cancels the entire array.** The local supervisor
   stops the running process groups and skips queued tasks. Slurm accepts
   numeric IDs and restricts cancellation to jobs named `easypp`. Check the
   cluster and ID first because other projects use the same job name.
+  Cancelling a Slurm array leaves the independent preparation job alone.
+  You can cancel a pending or running preparation job by its own ID.
 
 The local supervisor runs without terminal input. It cannot resume after
 a reboot. An unfinished task whose supervisor has exited is reported as
@@ -68,9 +76,10 @@ outlive the original process group.
 
 Before queueing, easypp copies the project into a private directory under
 `.easypp-experiments/`. It records the content hashes, paths and executable
-bits in `files.json` and makes the saved files read-only. Each task builds
-and runs in a separate writable copy. The worker checks that copy against
-the submitted SHA-256 digest before running it. Editing the original sources,
+bits in `files.json` and makes the saved files read-only. Workers check the
+tree against the submitted SHA-256 digest. For files of at least 1 MiB,
+they reuse a verified digest while the device, inode, size, mode and Linux
+change timestamp remain unchanged. Editing the original sources,
 changing `hpc.conf` or cleaning the checkout after submission leaves the
 queued inputs unchanged.
 
@@ -87,12 +96,34 @@ queued inputs unchanged.
   on the execution host. A snapshot alone cannot ensure identical results
   if these external inputs change.
 
-**Plan for storage.** Each array task retains its own working tree,
-build and relative output files. Large datasets multiply the storage cost.
-Use the `work` field in the JSON record to locate results. `easypp clean`
-preserves history. After all tasks finish, archive or remove the individual
-experiment directory when its results are no longer needed. Slurm output
-files live separately in the project root.
+## Storage and reuse
+
+Each submission keeps one input snapshot. Each compatible group of tasks
+uses a single read-only copy of the executable, project libraries and
+generated runtime data under `launches/`. Each task runs in its own
+`*.work/` directory, with links to the frozen inputs. For example, all
+tasks can read `data/input.bin` and write `result.csv` in their working
+directory. Use a fresh name for output, outside linked input directories.
+Keep parameters such as array indices in runtime code. Code generators
+can run once for the whole array.
+
+The incremental build cache lives in `.easypp-experiments/builds/`.
+Its input files are hard links to the frozen files. Changing only program
+arguments allows reuse across submissions. The cache key includes the
+snapshot digest, backend, easypp version, build arguments, toolchain
+environment and CPU identity. CUDA builds also check the visible GPU
+and use separate workspaces when its identity is unavailable. The regular
+builder checks compiled dependencies on the first build for a submission.
+Changes to any snapshot inputs, including datasets, can trigger a new build.
+
+**Plan for storage.** Each new submission retains its snapshot and launch
+files. Task logs, results and metadata grow with the number of tasks.
+`easypp clean` preserves experiment history and the shared build cache.
+After all jobs finish, you can discard the `builds/` cache independently.
+Use `directory` and `tasks[].work` in the JSON record to locate retained
+results. Archive the whole submission with its links intact. Snapshot
+directories are read-only, so cleanup may require restoring owner write
+permission on directories. Slurm logs live separately in the project root.
 
 **Treat experiment files as private.** Copies of environment files, program
 arguments, logs and compiler flags can contain secrets. Review them before
@@ -113,12 +144,13 @@ provides these fields.
 | --- | --- |
 | `directory` | Experiment directory containing `source/`, `files.json` and `job.json` |
 | `submission` | Backend, job ID, target, array specification, relative working directory, run arguments, easypp version, Git HEAD when available, source digest and Unix submission time |
-| `tasks[].execution` | State, Unix start and finish times, exit code and available resource usage |
+| `preparation` | Slurm array build job ID, log path, execution state and available accounting |
+| `tasks[].execution` | State, Unix start and finish times, exit code, build key, execution allocation and available resource usage |
 | `tasks[].build` | Successful build report including compilers, flags, dependency metadata, loaded modules, CPU, Slurm allocation details when available and executable digest |
 | `tasks[].work`, `tasks[].log` | Working directory and output path for the task |
 
 Use the source digest to distinguish uncommitted changes at the same Git
-revision. For local jobs the usage record covers the build and program,
+revision. For local jobs usage includes any build work performed by that task,
 with CPU times in microseconds and peak resident memory in KiB. Slurm
 usage comes from `sacct` and preserves the scheduler's time and memory
 units for each step. Run `status --json` on the submitting cluster after

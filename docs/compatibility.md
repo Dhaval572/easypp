@@ -76,6 +76,22 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Shared array builds on December 17, 2026
+
+The static Linux binary from `a2dc5f0` had SHA-256
+`20647859f17295645d3f9ad722fd678dd85ddc2ee41f584cee00c51688e39518`.
+Each cluster ran a preparation job followed by `--array 0-1%1`. All six
+allocations completed successfully. Only the preparation logs showed
+compilation. All jobs used `--release --no-provision`.
+
+| Cluster | Build | Array | Observed result |
+| --- | --- | --- | --- |
+| Iris | `6547264` | `6547265` | Both tasks on `iris-152` reported two MPI ranks and four OpenMP threads. |
+| Aion | `16856699` | `16856700` | Both tasks on `aion-0130` read the correct task index and one argument containing a space. |
+
+The tests below describe earlier implementations. In particular, per-task
+build copies were replaced by shared launch files in this qualification.
+
 #### Frozen experiments on December 17, 2026
 
 The static Linux binary from `a80f4a4` had SHA-256

@@ -40,8 +40,8 @@ nlohmann/json, and GoogleTest together.
 ## Batch experiments on Linux
 
 Run `easypp submit --release` for a background job or add `--array 0-9%2`
-for ten runs with up to two active at once. Each task builds a verified
-copy of the submitted project. Use [`easypp status ID --json`](docs/experiments.md)
+for ten runs with up to two active at once. Compatible tasks share a verified
+input snapshot and a single executable. Each has a private output directory. Use [`easypp status ID --json`](docs/experiments.md)
 to inspect the inputs, toolchain, results and resource usage.
 
 ## On a cluster

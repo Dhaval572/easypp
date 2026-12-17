@@ -183,8 +183,8 @@ account and time limit in `hpc.conf` if your site requires them.
 
 Before calling `sbatch`, easypp freezes a copy of the project, including
 `.env`, the selected `--env` file, `hpc.conf` and any existing `run.slurm`.
-Every task verifies and builds its own copy. Keep the project directory
-and easypp executable accessible at the same paths on compute nodes.
+Compatible tasks share read-only inputs and executables. Keep the project
+directory and easypp executable accessible at the same paths on compute nodes.
 See [batch experiments](experiments.md) for backend selection, storage
 requirements and the limits of reproducibility.
 
@@ -197,9 +197,18 @@ requirements and the limits of reproducibility.
   Check the ID first. The name is shared across projects.
 
 For a parameter sweep, `easypp submit --array 0-15%4 --release simulation`
-queues 16 tasks with at most four running at once. Each task requests the
-full profile. Read `SLURM_ARRAY_TASK_ID` in the program to select inputs
-and give each task a distinct output path. For array 123, use
+queues one preparation job followed by 16 tasks with at most four running
+at once. The preparation job uses one node and one task, keeping the
+profile's CPU count per task, GPU settings, constraints and time limit.
+It checks the incremental cache on the compute node and builds as needed.
+The array uses Slurm's `afterok` dependency with `--kill-on-invalid-dep=yes`.
+A failed preparation prevents execution. If array submission itself fails,
+the already submitted build remains visible by its own job ID.
+
+Each array task requests the full profile. When its build key differs,
+for example on a different CPU model, one worker prepares the new
+executable under a lock. Other compatible tasks can then launch it.
+Read `SLURM_ARRAY_TASK_ID` in the program to select inputs. For array 123, use
 `easypp logs 123_2` to read `slurm-123_2.out` and `easypp status 123_2`
 to inspect task 2. **`easypp cancel 123` cancels the entire array.**
 Use `easypp cancel 123_2` for just task 2.
@@ -261,7 +270,12 @@ a subdirectory keyed by CPU architecture, model and features. This keeps
 native builds for different processors separate on shared storage.
 To reuse an older installation on a compatible CPU, set
 `EASYBUILD_PREFIX=$HOME/.local/easybuild` explicitly and export it.
-EasyBuild must be available in the invoking environment.
+EasyBuild must be available in the invoking environment. When
+`EBVERSIONEASYBUILD` identifies version 5 or later, easypp allows up to
+300 seconds to wait on [EasyBuild installation locks](https://docs.easybuild.io/locks/).
+Explicit `EASYBUILD_WAIT_ON_LOCK_LIMIT` and legacy `EASYBUILD_WAIT_ON_LOCK`
+environment settings take precedence. If another job installed the requested
+module during discovery, easypp tries loading it from the shared prefix.
 
 ## Installing easypp with EasyBuild
 
