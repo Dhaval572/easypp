@@ -1,7 +1,6 @@
 pub(super) use std::fs;
 pub(super) use std::path::{Path, PathBuf};
 pub(super) use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) struct Project {
     pub(super) dir: PathBuf,
@@ -16,14 +15,11 @@ pub(super) fn example_path(path: &str) -> PathBuf {
 
 impl Project {
     pub(super) fn temporary(test: &str) -> Project {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let parent = std::env::temp_dir().join(format!(
-            "easypp-it-{}-{}-{}",
-            std::process::id(),
-            test,
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&parent).unwrap();
+        let parent = tempfile::Builder::new()
+            .prefix(&format!("easypp-it-{test}-"))
+            .tempdir()
+            .unwrap()
+            .keep();
         Project {
             dir: parent.join("p"),
         }
@@ -120,6 +116,17 @@ impl Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
+        // Snapshot subdirectories are read-only. Never traverse task symlinks.
+        fn writable(dir: &Path) {
+            use std::os::unix::fs::PermissionsExt;
+            if dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+                for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                    writable(&entry.path());
+                }
+            }
+        }
+        writable(&self.dir.join(".easypp-experiments"));
         let _ = fs::remove_dir_all(self.dir.parent().unwrap());
     }
 }
