@@ -169,6 +169,7 @@ fn project_generator_runs_dependencies_and_rebuilds_missing_outputs() {
     let project = Project::temporary("project-generator");
     project
         .write("data/message.txt", "first")
+        .write("data/previous.txt", "previous")
         .write(
             "src/bin/demo/main.cpp",
             "#include \"value.h\"\n#include <cstdio>\nint main() { std::puts(value()); }\n",
@@ -225,6 +226,13 @@ else:
     let changed = run();
     assert!(changed.contains("easypp/generate.py (text)"), "{changed}");
     assert!(changed.lines().any(|line| line == "second"), "{changed}");
+    assert!(!run().contains("Generating"));
+
+    // The target predates the last build, but the link itself is new.
+    project.remove("data/message.txt");
+    std::os::unix::fs::symlink("previous.txt", project.dir.join("data/message.txt")).unwrap();
+    let linked = run();
+    assert!(linked.lines().any(|line| line == "previous"), "{linked}");
     assert!(!run().contains("Generating"));
 }
 

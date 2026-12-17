@@ -178,16 +178,11 @@ fn plan_fingerprint(
     environment.hash(&mut key);
     for path in std::iter::once(Path::new(SCRIPT)).chain(inputs.iter().map(PathBuf::as_path)) {
         path.hash(&mut key);
-        match root.join(path).metadata() {
-            Ok(metadata) => {
-                let modified = process::input_time(&metadata).ok()?;
-                if started.is_some_and(|start| modified > start) {
-                    return None;
-                }
-                (modified, metadata.len(), metadata.is_dir()).hash(&mut key);
-            }
-            Err(_) => return None,
+        let (metadata, modified) = process::input_metadata(&root.join(path)).ok()?;
+        if started.is_some_and(|start| modified > start) {
+            return None;
         }
+        (modified, metadata.len(), metadata.is_dir()).hash(&mut key);
     }
     Some(key.finish())
 }

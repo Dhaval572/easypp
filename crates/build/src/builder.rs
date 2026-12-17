@@ -915,7 +915,7 @@ fn output_state(output: &Path, additional: &[PathBuf]) -> Result<u64, String> {
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
-    let meta = fs::metadata(p).ok()?;
+    let (meta, changed) = process::input_metadata(p).ok()?;
     // The test runner hard-links shared libraries, changing their ctime.
     // Generated inputs still need ctime when a generator preserves mtime.
     if p.starts_with(easypp_core::layout::BUILD_DIR)
@@ -924,7 +924,7 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     {
         meta.modified().ok()
     } else {
-        process::input_time(&meta).ok()
+        Some(changed)
     }
 }
 
