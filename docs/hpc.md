@@ -211,6 +211,10 @@ the already submitted build remains visible by its own job ID.
 Each array task requests the full profile. When its build key differs,
 for example on a different CPU model, one worker prepares the new
 executable under a lock. Other compatible tasks can then launch it.
+Run [`easypp status --builds 123`](experiments.md#inspecting-provenance)
+to see which CPUs prepared builds for array 123 and whether easypp reused
+the outputs. The command reads the project history and works without Slurm.
+
 Read `SLURM_ARRAY_TASK_ID` in the program to select inputs. For array 123, use
 `easypp logs 123_2` to read `slurm-123_2.out` and `easypp status 123_2`
 to inspect task 2. **`easypp cancel 123` cancels the entire array.**

@@ -76,6 +76,24 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Build reuse reports on December 17, 2026
+
+The static Linux binary from `fec7139` had SHA-256
+`556108279be599d92be18497f44ba2cf35b255c77289d8e5831cf8919d44a0d6`.
+We repeated the array sum test below on Aion. Both submissions ran on
+`aion-0130` with the same build key and executable digest.
+
+| Preparation | Array | `easypp status --builds` | Compiler and linker logs |
+| --- | --- | --- | --- |
+| `16863958` | `16863959` | `compiler_jobs=1 executable_links=1` | One compilation and one link during preparation |
+| `16863984` | `16863985` | `reused` | No compilation or linking |
+
+All four tasks returned the expected sum. Both the full and build-only
+JSON exports matched byte for byte after cache cleanup with Slurm tools
+removed from `PATH`. On Iris, the same reader showed two CPU models for
+the earlier array `6549327`. It displayed `work unknown` because those
+reports predate the counters.
+
 #### Repeated Slurm arrays and storage on December 17, 2026
 
 The static Linux binary from `2523238` had SHA-256
