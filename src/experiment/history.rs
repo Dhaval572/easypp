@@ -176,9 +176,14 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 json!(preparation)
             )?;
         }
+        let mut local_records = local::Records::default();
         for (row, i) in tasks(job, *index)?.into_iter().enumerate() {
             let base = task_path(dir, i);
-            let mut task = state(&base)?;
+            let mut task = if job.backend == "local" {
+                local_records.state(dir, i)?
+            } else {
+                state(&base)?
+            };
             if stopped && task.finished.is_none() {
                 task.state = "INTERRUPTED".into();
             }

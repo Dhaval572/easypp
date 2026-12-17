@@ -386,6 +386,47 @@ fn ambiguous_sbatch_success_retains_the_queued_snapshot() {
 }
 
 #[test]
+fn completed_local_arrays_group_task_records_and_keep_individual_logs() {
+    let p = Project::temporary("grouped-tasks");
+    p.write(
+        "src/bin/check.c",
+        r#"#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+    int i = atoi(getenv("SLURM_ARRAY_TASK_ID"));
+    printf("index %d\n", i);
+    return i == 256 ? 7 : 0;
+}"#,
+    );
+    let id = submit(
+        &p,
+        &[
+            "--backend",
+            "local",
+            "--array",
+            "0-2,256-257%2",
+            "--release",
+        ],
+    );
+    wait(&p, &format!("{id}_257"), "COMPLETED");
+    wait_for_idle(&p);
+    let dir = p.dir.join(".easypp-experiments").join(&id);
+    assert!(!dir.join("0.json").exists() && !dir.join("256.json").exists());
+    let report = |key: &str| -> serde_json::Value {
+        serde_json::from_slice(&p.run(&["status", key, "--json"]).stdout).unwrap()
+    };
+    let all = report(&id);
+    let tasks = all[0]["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 5);
+    assert_eq!(tasks[3]["execution"]["exit"], 7);
+    assert_eq!(tasks[3]["execution"]["state"], "FAILED");
+    assert!(tasks[3]["build"]["executable_sha256"].is_string());
+    let key = format!("{id}_256");
+    assert_eq!(report(&key)[0]["tasks"][0], tasks[3]);
+    assert!(p.ok(&["logs", &key]).contains("index 256"));
+}
+
+#[test]
 fn arrays_share_inputs_and_builds_but_keep_private_output() {
     use std::os::unix::fs::MetadataExt;
     let p = Project::temporary("batch-sharing");

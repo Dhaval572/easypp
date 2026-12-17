@@ -8,6 +8,11 @@ pub(super) struct Array {
 }
 
 impl Array {
+    // Keep individual task lookups bounded even for a sparse array.
+    pub fn group(index: u32) -> u32 {
+        index / 256
+    }
+
     pub fn parse(spec: Option<&str>) -> io::Result<Self> {
         let Some(spec) = spec else {
             return Ok(Self {
