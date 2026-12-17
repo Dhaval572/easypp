@@ -453,6 +453,9 @@ fn batch_commands_read_logs_and_only_cancel_one_valid_job() {
         "1,2",
         "1_[2-3]",
         "1_",
+        "4294967295",
+        "1_4294967295",
+        "1_01",
         "all",
         "../../other",
         "1;2",
@@ -463,7 +466,7 @@ fn batch_commands_read_logs_and_only_cancel_one_valid_job() {
     assert_eq!(run(&["cancel", "42_1"]).status.code(), Some(7));
     assert_eq!(
         fs::read_to_string(p.dir.join("cancelled")).unwrap(),
-        "42_1\n"
+        "--name=easypp 42_1\n"
     );
     assert!(text(&run(&["status"])).contains("55 RUNNING"));
     assert!(text(&run(&["status", "55"])).contains("55 RUNNING"));

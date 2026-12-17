@@ -220,7 +220,7 @@ pub enum Actions {
     /// Print the project's latest Slurm log or a specific job's log.
     #[cfg(target_os = "linux")]
     Logs { job: Option<String> },
-    /// Cancel one Slurm job, array or array task by ID.
+    /// Cancel one Slurm job, array or array task named easypp by ID.
     #[cfg(target_os = "linux")]
     Cancel { job: String },
     /// Build and debug a program or test with LLDB or GDB.

@@ -63,8 +63,11 @@ pub fn submit(
 
 fn valid_job(id: &str) -> bool {
     let (job, task) = id.split_once('_').map_or((id, None), |(j, t)| (j, Some(t)));
-    let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok();
-    number(job) && !job.starts_with('0') && task.is_none_or(number)
+    // Keep IDs canonical and exclude Slurm's reserved high unsigned values.
+    let number = |s: &str| {
+        !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<i32>().is_ok()
+    };
+    number(job) && task.is_none_or(|t| t == "0" || number(t))
 }
 
 fn check_job(id: &str) -> Result<(), String> {
@@ -80,6 +83,7 @@ fn check_job(id: &str) -> Result<(), String> {
 pub fn cancel(job: &str) -> Result<std::process::ExitStatus, String> {
     check_job(job)?;
     Command::new("scancel")
+        .arg("--name=easypp")
         .arg(job)
         .status()
         .map_err(|e| format!("cannot run scancel: {e}"))
