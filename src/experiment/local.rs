@@ -1,13 +1,14 @@
 use super::*;
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::BTreeMap;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
 pub(super) fn submit(dir: &Path, args: Vec<OsString>) -> io::Result<()> {
-    let log = fs::File::create(dir.join("worker.log"))?;
+    let log = fs::File::create_new(dir.join("worker.log"))?;
     // The supervisor inherits this open file description through stdout/stderr.
     // The kernel releases its lock even when the supervisor is killed.
     log.lock()?;
@@ -22,7 +23,7 @@ pub(super) fn submit(dir: &Path, args: Vec<OsString>) -> io::Result<()> {
 }
 
 pub(super) fn active(dir: &Path) -> io::Result<bool> {
-    let log = generated::open_regular(&dir.join("worker.log"))?;
+    let log = generated::open_generated(&dir.join("worker.log"))?;
     match log.try_lock_shared() {
         Ok(()) => Ok(false),
         Err(fs::TryLockError::WouldBlock) => Ok(true),
@@ -47,6 +48,7 @@ pub(super) fn worker(dir: &Path, job: &Job, args: &[OsString]) -> io::Result<()>
                         if let Ok(mut log) = fs::OpenOptions::new()
                             .append(true)
                             .create(true)
+                            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                             .open(base.with_extension("out"))
                         {
                             let _ = writeln!(log, "error: {e}");
@@ -140,7 +142,7 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
         task.started = Some(now());
         task.state = "RUNNING".into();
         write(&path, &task)?;
-        let log = fs::File::create(base.with_extension("out"))?;
+        let log = fs::File::create_new(base.with_extension("out"))?;
         let mut cmd = snapshot::prepare(job, base, args, &mut task)?;
         cmd.process_group(0)
             .stdout(log.try_clone()?)

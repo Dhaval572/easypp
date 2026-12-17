@@ -29,6 +29,10 @@ if [[ $restart != 0 ]]; then
 fi
 # The digest travels with the spooled script. Run the same open file
 # we verified, even if the directory entry changes during the check.
+if [[ ! -f ./easypp || -L ./easypp ]]; then
+    echo "easypp: expected a regular frozen worker" >&2
+    exit 1
+fi
 exec 9< ./easypp
 actual=$(command -p sha256sum <&9)
 if [[ ${actual%% *} != "$expected" ]]; then

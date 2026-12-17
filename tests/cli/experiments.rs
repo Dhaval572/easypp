@@ -684,6 +684,26 @@ int main(void) {
 }
 
 #[test]
+fn history_and_log_readers_reject_symlinks() {
+    use std::os::unix::fs::symlink;
+    let p = Project::temporary("batch-read");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("private", "unrelated output");
+    symlink("private", p.dir.join("slurm-42.out")).unwrap();
+    assert!(!p.fails(&["logs", "42"]).contains("unrelated output"));
+    let id = submit(&p, &["--backend", "local", "--release"]);
+    wait(&p, &id, "COMPLETED");
+    let dir = p.dir.join(".easypp-experiments").join(&id);
+    fs::rename(dir.join("job.json"), dir.join("saved.json")).unwrap();
+    symlink("saved.json", dir.join("job.json")).unwrap();
+    p.fails(&["status", &id, "--json"]);
+    fs::rename(dir.join("saved.json"), dir.join("job.json")).unwrap();
+    fs::rename(&dir, p.dir.join("moved")).unwrap();
+    symlink("../moved", &dir).unwrap();
+    p.fails(&["logs", &id]);
+}
+
+#[test]
 fn slurm_logs_are_private_to_each_submission_even_when_ids_repeat() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-logs");

@@ -85,7 +85,7 @@ fn now() -> u64 {
 }
 
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let file = generated::open_regular(path)?;
+    let file = generated::open_generated(path)?;
     Ok(serde_json::from_reader(io::BufReader::new(file))?)
 }
 
@@ -315,7 +315,7 @@ pub fn logs(id: Option<&str>, submission: Option<&str>) -> Result<ExitCode, Stri
     } else {
         latest_log(&root, id).map_err(|e| e.to_string())?
     };
-    let mut log = generated::open_regular(&path)
+    let mut log = generated::open_generated(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     io::copy(&mut log, &mut io::stdout().lock()).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)

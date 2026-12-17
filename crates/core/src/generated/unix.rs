@@ -188,6 +188,22 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
     regular_file(fd, "expected a regular file")
 }
 
+/// Read a generated record without following symlinks in any path component.
+/// Keep large history scans to a single open per file on recent Linux kernels.
+#[cfg(target_os = "linux")]
+pub fn open_generated(path: &Path) -> io::Result<File> {
+    use rustix::fs::{CWD, ResolveFlags, openat2};
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let fd = match openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS) {
+        Err(Errno::NOSYS | Errno::PERM) => {
+            let (dir, name) = open_parent(path, false)?;
+            openat(dir, name, flags, Mode::empty())?
+        }
+        other => other?,
+    };
+    regular_file(fd, "expected a regular generated file")
+}
+
 fn regular_file(fd: OwnedFd, error: &'static str) -> io::Result<File> {
     let file = File::from(fd);
     if !file.metadata()?.is_file() {
