@@ -6,6 +6,7 @@ mod snapshot;
 mod storage;
 
 pub use history::status;
+pub use storage::clean;
 
 use self::array::Array;
 use crate::cli::Backend;
@@ -100,6 +101,8 @@ pub fn submit(
     let cwd = cwd.strip_prefix(&root).unwrap().to_path_buf();
     let (dir, mut job) = (|| -> io::Result<_> {
         generated::ensure_directory(&history)?;
+        storage::collect_if_due(&history);
+        let _lease = storage::lease(&history)?;
         let ignore = history.join(".gitignore");
         if let Err(e) = generated::publish(&ignore, "*\n", false)
             && e.kind() != io::ErrorKind::AlreadyExists
@@ -200,6 +203,10 @@ pub fn submit(
 
 pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
     let dir = env::current_dir()?;
+    let _lease = storage::lease(
+        dir.parent()
+            .ok_or_else(|| io::Error::other("missing experiment history"))?,
+    )?;
     let job: Job = read(&dir.join("job.json"))?;
     if job.id.starts_with(LOCAL) {
         local::worker(&dir, &job, &args)?;

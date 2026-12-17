@@ -554,3 +554,115 @@ fn submissions_share_unchanged_files_without_linking_the_checkout() {
     assert_ne!(inode(first.join(data)), inode(third.join(data)));
     assert_eq!(fs::read_to_string(first.join(data)).unwrap(), "unchanged");
 }
+
+fn cache_dirs(history: &Path) -> Vec<PathBuf> {
+    fs::read_dir(history.join("builds"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect()
+}
+
+fn wait_for_idle(p: &Project) {
+    let dir = fs::File::open(p.dir.join(".easypp-experiments")).unwrap();
+    let start = Instant::now();
+    while dir.try_lock().is_err() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn unused_cleanup_preserves_active_workers_results_and_unrelated_paths() {
+    let p = Project::temporary("cleanup");
+    p.write(
+        "src/bin/check.c",
+        r#"#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    fclose(fopen("result","w"));
+    sleep(60);
+}"#,
+    );
+    let id = submit(&p, &["--release", "--backend", "local"]);
+    let history = p.dir.join(".easypp-experiments");
+    let dir = history.join(&id);
+    let result = dir.join("main.work/result");
+    let start = Instant::now();
+    while !result.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{}",
+            p.ok(&["logs", &id])
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(p.ok(&["clean", "--unused"]).contains("busy"));
+    let cache = cache_dirs(&history).pop().unwrap();
+    assert!(cache.is_dir());
+    p.ok(&["cancel", &id]);
+    wait(&p, &id, "CANCELLED");
+    wait_for_idle(&p);
+
+    let other = history.join("builds").join("e".repeat(64));
+    fs::create_dir(&other).unwrap();
+    let link = history.join("builds").join("d".repeat(64));
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let objects = history.join(format!("objects-{}", rustix::process::geteuid().as_raw()));
+    let orphan = objects.join(format!("{}.400", "a".repeat(64)));
+    fs::write(&orphan, "unused").unwrap();
+    fs::hard_link(&orphan, cache.join("last-copy")).unwrap();
+    p.write("build/preserve", "do not clean ordinary builds");
+    p.fails(&["clean", "--dry-run"]);
+    assert!(
+        p.ok(&["clean", "--unused", "--dry-run"])
+            .contains("Would remove 1 build cache and 1 unreferenced input")
+    );
+    assert!(cache.exists() && orphan.exists());
+    p.ok(&["clean", "--unused"]);
+    assert!(!cache.exists() && !orphan.exists());
+    assert!(other.is_dir() && link.is_symlink() && p.exists("build/preserve"));
+    assert!(result.exists() && dir.join("source/src/bin/check.c").is_file());
+    assert!(
+        p.ok(&["status", &id, "--json"])
+            .contains("executable_sha256")
+    );
+    assert!(p.ok(&["logs", &id]).contains("Running"));
+}
+
+#[test]
+fn automatic_collection_expires_only_old_disposable_builds() {
+    let p = Project::temporary("auto-collection");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    let run = || {
+        let id = submit(&p, &["--release", "--backend", "local"]);
+        wait(&p, &id, "COMPLETED");
+        wait_for_idle(&p);
+        id
+    };
+    let history = p.dir.join(".easypp-experiments");
+    let first = run();
+    let old = cache_dirs(&history).pop().unwrap();
+    p.write("src/bin/check.c", "int main(void){return 0;} // second");
+    let recent = run();
+    let age = |path: &Path| {
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap()
+    };
+    age(&old.join("build/.easypp-experiment-cache"));
+    age(&history.join(format!(
+        "objects-{}/.collected",
+        rustix::process::geteuid().as_raw()
+    )));
+    run();
+    assert!(!old.exists());
+    assert_eq!(cache_dirs(&history).len(), 1);
+    for id in [first, recent] {
+        assert!(history.join(&id).join("source/src/bin/check.c").exists());
+        assert!(
+            p.ok(&["status", &id, "--json"])
+                .contains("executable_sha256")
+        );
+    }
+}

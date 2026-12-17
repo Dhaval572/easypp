@@ -286,7 +286,16 @@ pub enum Actions {
     /// Update compile_commands.json and generated sources as files change.
     Watch,
     /// Remove build artifacts and generated dependency metadata.
-    Clean,
+    Clean {
+        /// Reclaim idle experiment build caches and unreferenced inputs only.
+        #[cfg(target_os = "linux")]
+        #[arg(long)]
+        unused: bool,
+        /// Preview experiment cleanup without removing files.
+        #[cfg(target_os = "linux")]
+        #[arg(long, requires = "unused")]
+        dry_run: bool,
+    },
 }
 
 #[cfg(target_os = "linux")]

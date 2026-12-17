@@ -190,6 +190,7 @@ fn workspace(source: &Path, files: &Manifest, key: &str) -> io::Result<PathBuf> 
             return Err(e);
         }
     }
+    storage::mark_build(&root, key)?;
     Ok(root)
 }
 

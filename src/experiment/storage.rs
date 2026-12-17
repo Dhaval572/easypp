@@ -70,3 +70,155 @@ pub(super) fn freeze_file(store: &Path, from: &Path, to: &Path) -> io::Result<(S
     fs::hard_link(&object, to)?;
     Ok((hash, executable))
 }
+
+// Submissions and workers can overlap. Collection must never race publication
+// or remove a workspace between preparation and launching a running task.
+pub(super) fn lease(history: &Path) -> io::Result<fs::File> {
+    let lock = fs::File::from(generated::open_directory(history, false)?);
+    lock.lock_shared()?;
+    Ok(lock)
+}
+
+const MARKER: &str = "build/.easypp-experiment-cache";
+const DAY: std::time::Duration = std::time::Duration::from_secs(86400);
+
+fn recent(path: &Path, age: std::time::Duration) -> bool {
+    path.symlink_metadata()
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().unwrap_or_default() < age)
+}
+
+pub(super) fn mark_build(root: &Path, key: &str) -> io::Result<()> {
+    let marker = root.join(MARKER);
+    if !recent(&marker, DAY) {
+        generated::ensure_directory(&root.join("build"))?;
+        generated::publish(&marker, key, true)?;
+    }
+    Ok(())
+}
+
+fn hex_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+fn exclusive(path: &Path) -> io::Result<Option<fs::File>> {
+    let file = fs::File::from(generated::open_directory(path, false)?);
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+pub(super) fn collect_if_due(history: &Path) {
+    if !recent(&objects(history).join(".collected"), DAY)
+        && let Err(error) = remove_unused(history, false, true)
+    {
+        easypp_core::ui::warn(&format!("experiment cache cleanup skipped: {error}"));
+    }
+}
+
+pub fn clean(dry_run: bool) -> Result<ExitCode, String> {
+    remove_unused(&project()?.join(HISTORY), dry_run, false)
+        .map_err(|e| format!("cannot clean experiment cache: {e}"))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn visit_files(dir: &Path, visit: &mut impl FnMut(fs::Metadata)) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            visit_files(&entry.path(), visit)?;
+        } else if meta.is_file() {
+            visit(meta);
+        }
+    }
+    Ok(())
+}
+
+fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<()> {
+    if !generated::directory_exists(history)? {
+        return Ok(());
+    }
+    let Some(_guard) = exclusive(history)? else {
+        if !automatic {
+            println!("Experiment history is busy. No files removed.");
+        }
+        return Ok(());
+    };
+    let cache = history.join("builds");
+    let mut builds = 0;
+    let mut unused = 0;
+    let mut pending = std::collections::HashMap::<_, u64>::new();
+    if generated::directory_exists(&cache)? {
+        for entry in fs::read_dir(cache)? {
+            let entry = entry?;
+            let key = entry.file_name();
+            let Some(key) = key.to_str().filter(|s| hex_key(s)) else {
+                continue;
+            };
+            let root = entry.path();
+            let marker = root.join(MARKER);
+            if !entry.file_type()?.is_dir()
+                || entry.metadata()?.uid() != rustix::process::geteuid().as_raw()
+                || !generated::directory_exists(&root.join("build"))?
+                || !marker
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == 64)
+                || fs::read_to_string(&marker)? != key
+                || (automatic && recent(&marker, 30 * DAY))
+            {
+                continue;
+            }
+            // An orphaned compiler may still hold the regular project lock.
+            let Some(_writer) = exclusive(&root)? else {
+                continue;
+            };
+            if dry_run {
+                // Preview the link counts after all selected caches are gone.
+                visit_files(&root, &mut |meta| {
+                    if meta.nlink() > 1 {
+                        *pending.entry((meta.dev(), meta.ino())).or_default() += 1;
+                    }
+                })?;
+            } else {
+                fs::remove_dir_all(&root)?;
+            }
+            builds += 1;
+        }
+    }
+    if generated::directory_exists(&objects(history))? {
+        for entry in fs::read_dir(store(history)?)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((hash, "400" | "500")) = name.to_str().and_then(|s| s.split_once('.')) else {
+                continue;
+            };
+            let meta = entry.metadata()?;
+            let links = pending
+                .get(&(meta.dev(), meta.ino()))
+                .copied()
+                .unwrap_or_default();
+            if !hex_key(hash) || !meta.is_file() || meta.nlink() != 1 + links {
+                continue;
+            }
+            if !dry_run {
+                fs::remove_file(entry.path())?;
+            }
+            unused += 1;
+        }
+    }
+    if !dry_run {
+        generated::publish(&store(history)?.join(".collected"), "", true)?;
+    }
+    if !automatic || builds + unused > 0 {
+        let verb = if dry_run { "Would remove" } else { "Removed" };
+        eprintln!(
+            "{verb} {builds} build cache{} and {unused} unreferenced input{}",
+            if builds == 1 { "" } else { "s" },
+            if unused == 1 { "" } else { "s" }
+        );
+    }
+    Ok(())
+}

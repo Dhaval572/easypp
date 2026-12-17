@@ -112,6 +112,10 @@ fn run() -> Result<ExitCode, String> {
     };
     #[cfg(target_os = "linux")]
     match action {
+        Actions::Clean {
+            unused: true,
+            dry_run,
+        } => return experiment::clean(dry_run),
         Actions::Submit {
             backend,
             array,
@@ -449,7 +453,7 @@ fn run_action(
             dependency::install(&root, &opts, &references, &args)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Actions::Clean => {
+        Actions::Clean { .. } => {
             let build = opts.cache_dir();
             if build.exists() {
                 std::fs::remove_dir_all(&build)
