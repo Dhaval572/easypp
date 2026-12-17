@@ -1,5 +1,5 @@
+use super::accounting::Accounting;
 use super::*;
-use std::collections::BTreeMap;
 use std::io::Write;
 
 pub(super) fn records(
@@ -92,81 +92,12 @@ pub fn status(id: Option<&str>, json: bool, builds: bool) -> Result<ExitCode, St
     Ok(ExitCode::SUCCESS)
 }
 
-fn terminal(record: &Value) -> bool {
-    matches!(
-        record["state"].as_str(),
-        Some("COMPLETED" | "FAILED" | "CANCELLED" | "TIMEOUT" | "OUT_OF_MEMORY" | "NODE_FAIL")
-    )
-}
-
 fn task_id(job: &Job, index: Option<u32>) -> String {
     index.map_or_else(|| job.id.clone(), |i| format!("{}_{i}", job.id))
 }
 
-// Only status writes accounting. Merge partial sacct responses under a short
-// lock so concurrent queries for different indices preserve each other.
-fn accounting_group(
-    dir: &Path,
-    job: &str,
-    group: u32,
-    indices: &[Option<u32>],
-    live: &BTreeMap<String, Value>,
-) -> io::Result<BTreeMap<String, Value>> {
-    let path = dir.join(format!("accounting-{group}.json"));
-    let updates = indices
-        .iter()
-        .flatten()
-        .take_while(|&&i| Array::group(i) == group)
-        .filter_map(|i| live.get_key_value(&format!("{job}_{i}")))
-        .filter(|(_, record)| terminal(record))
-        .collect::<Vec<_>>();
-    let lock = fs::File::from(generated::open_directory(dir, false)?);
-    let writable = !updates.is_empty() && lock.lock().is_ok();
-    let mut saved: BTreeMap<String, Value> = match read(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
-        other => other?,
-    };
-    let mut changed = false;
-    for (id, value) in updates {
-        if saved.get(id) != Some(value) {
-            saved.insert(id.clone(), value.clone());
-            changed = true;
-        }
-    }
-    if changed
-        && (!writable
-            || generated::publish_bytes(&path, &serde_json::to_vec(&saved)?, true).is_err())
-    {
-        easypp_core::ui::warn(&format!(
-            "could not save Slurm accounting in {}",
-            path.display()
-        ));
-    }
-    Ok(saved)
-}
-
-fn apply_accounting(
-    base: &Path,
-    task: &mut Task,
-    record: Option<&Value>,
-    grouped: bool,
-) -> io::Result<()> {
-    let path = base.with_extension("slurm.json");
-    if let Some(record) = record {
-        if !grouped && terminal(record) && !path.exists() {
-            let _ = write(&path, record);
-        }
-        task.usage = Some(record.clone());
-    } else if path.exists() {
-        task.usage = Some(read(&path)?);
-    }
-    if let Some(usage) = &task.usage
-        && let Some(s) = usage["state"].as_str()
-    {
-        task.state = s.to_owned();
-    }
-
-    Ok(())
+fn cluster_label(cluster: Option<&str>) -> String {
+    cluster.map_or_else(String::new, |name| format!(" cluster={name}"))
 }
 
 // A compatible array can have 100,000 tasks and only one build report.
@@ -265,17 +196,27 @@ fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
                 other => other?,
             };
             let preparation = prepared.as_deref() == Some(key);
+            let cluster = if preparation {
+                &job.build_cluster
+            } else {
+                &job.cluster
+            }
+            .as_deref()
+            .or_else(|| report["allocation"]["SLURM_CLUSTER_NAME"].as_str());
             if let Some(rows) = &mut rows {
-                rows.serialize_element(&json!({"schema_version":1, "job":job.id,
-                    "build_key":key,"preparation":preparation,"build":report}))?;
+                rows.serialize_element(
+                    &json!({"schema_version":1, "job":job.id,"cluster":cluster,
+                    "build_key":key,"preparation":preparation,"build":report}),
+                )?;
             } else {
                 let role = if preparation { "preparation" } else { "task" };
                 let cpu = report["cpu"].as_str().unwrap_or("unknown CPU");
                 println!(
-                    "{} {} {role} {}  {cpu}",
+                    "{} {} {role} {}  {cpu}{}",
                     job.id,
                     &key[..12],
-                    work_summary(&report["work"])
+                    work_summary(&report["work"]),
+                    cluster_label(cluster)
                 );
             }
         }
@@ -297,18 +238,25 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
             std::iter::once(task_id(job, *index)).chain(job.build_job_id.map(|n| n.to_string()))
         })
         .collect::<Vec<_>>();
-    let accounting = slurm::accounting(&ids);
+    let live = slurm::accounting(&ids);
     let mut out = io::BufWriter::new(io::stdout());
     if json {
         write!(out, "[")?;
     }
     let mut build = BuildReport::default();
     for (n, (dir, job, index)) in jobs.iter().enumerate() {
+        let mut accounting = Accounting::new(dir, &live);
         let mut preparation = None;
         if let Some(id) = job.build_job_id {
             let base = dir.join("prepare");
             let mut task = state(&base)?;
-            apply_accounting(&base, &mut task, accounting.get(&id.to_string()), false)?;
+            accounting.apply(
+                &base,
+                &mut task,
+                &id.to_string(),
+                job.build_cluster.as_deref(),
+                None,
+            )?;
             if json {
                 preparation = Some(format!(
                     r#"{{"id":{id},"execution":{},"log":{},"build":{}}}"#,
@@ -317,7 +265,12 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                     build.load(dir, &base, &task)?
                 ));
             } else {
-                println!("{id} slurm build {} for {}", task.state, job.id);
+                println!(
+                    "{id} slurm build {} for {}{}",
+                    task.state,
+                    job.id,
+                    cluster_label(job.build_cluster.as_deref())
+                );
             }
         }
         let stopped = job.backend == "local" && !local::active(dir)?;
@@ -335,7 +288,6 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
         }
         let mut local_records = local::Records::default();
         let indices = tasks(job, *index)?;
-        let mut saved = BTreeMap::new();
         for (row, &i) in indices.iter().enumerate() {
             let base = task_path(dir, i);
             let mut task = task_state(dir, job, i, &mut local_records)?;
@@ -344,13 +296,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
             }
             let task_id = task_id(job, i);
             if job.backend == "slurm" {
-                if let Some(group) = i.map(Array::group)
-                    && (row == 0 || indices[row - 1].map(Array::group) != Some(group))
-                {
-                    saved = accounting_group(dir, &job.id, group, &indices[row..], &accounting)?;
-                }
-                let record = accounting.get(&task_id).or_else(|| saved.get(&task_id));
-                apply_accounting(&base, &mut task, record, i.is_some())?;
+                accounting.apply(&base, &mut task, &task_id, job.cluster.as_deref(), i)?;
             }
             let elapsed = task
                 .started
@@ -390,13 +336,15 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                     .and_then(|c| c.get(..8))
                     .unwrap_or("-");
                 println!(
-                    "{task_id} {} {target} {} {elapsed}s exit={exit} git={commit} source={}",
+                    "{task_id} {} {target} {} {elapsed}s exit={exit} git={commit} source={}{}",
                     job.backend,
                     task.state,
-                    job.sha256.chars().take(12).collect::<String>()
+                    job.sha256.chars().take(12).collect::<String>(),
+                    cluster_label(job.cluster.as_deref())
                 );
             }
         }
+        accounting.flush();
         if json {
             write!(out, "]}}")?;
         }

@@ -1,4 +1,5 @@
 //! Project-local batch jobs. Only the supervisor that spawned a process may signal it.
+mod accounting;
 mod array;
 mod history;
 mod local;
@@ -28,7 +29,11 @@ const LOCAL: &str = "local-";
 #[derive(Serialize, Deserialize)]
 struct Job {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cluster: Option<String>,
     build_job_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build_cluster: Option<String>,
     backend: String,
     git_commit: Option<String>,
     target: Option<String>,
@@ -123,7 +128,9 @@ pub fn submit(
                 .unwrap()
                 .to_string_lossy()
                 .into_owned(),
+            cluster: None,
             build_job_id: None,
+            build_cluster: None,
             submitted: now(),
             backend: if cluster { "slurm" } else { "local" }.into(),
             target: target.or_else(|| {
@@ -174,24 +181,28 @@ pub fn submit(
         // Once the first request succeeds the scheduler owns a reference to
         // this snapshot, even if the second submission is rejected.
         let dir = dir.keep();
-        let accepted = |id: Option<u64>| {
+        let accepted = |id: Option<slurm::Submitted>| {
             id.ok_or_else(|| format!(
             "sbatch succeeded but returned an unexpected job ID. Snapshot retained at {}. Check squeue before resubmitting.",dir.display()))
         };
-        let mut id = accepted(first)?;
+        let mut submitted = accepted(first)?;
         if let Some(indices) = job.array.as_deref() {
+            let id = submitted.id;
             job.build_job_id = Some(id);
+            job.build_cluster = submitted.cluster;
             eprintln!("Slurm build job {id}, log slurm-{id}.out");
             write(&dir.join("job.json"), &job)
                 .map_err(|e| format!("build job {id} submitted but cannot record it: {e}"))?;
             args.remove(1);
-            id = accepted(
+            submitted = accepted(
                 slurm::submit(&root, &dir, &args, Submission::Array(indices, id)).map_err(|e| {
                     format!("build job {id} was accepted, array submission failed: {e}")
                 })?,
             )?;
         }
+        let id = submitted.id;
         job.id = id.to_string();
+        job.cluster = submitted.cluster;
         if let Err(e) = write(&dir.join("job.json"), &job) {
             eprintln!("Slurm accepted job {id}, but saving the job ID failed: {e}");
         }

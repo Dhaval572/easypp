@@ -275,6 +275,77 @@ fn provenance_tracks_actual_build_and_source_changes() {
 }
 
 #[test]
+fn slurm_accounting_separates_repeated_job_ids_by_cluster() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("cluster-history");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write(
+        "tools/sbatch",
+        r#"#!/bin/sh
+case "$*" in *--array=*) id=51 ;; *) id=50 ;; esac
+if [ "$SITE" = iris ]; then echo "$id;iris"; else echo "$id"; fi
+"#,
+    );
+    p.write("tools/scontrol", "#!/bin/sh\necho 'ClusterName = aion'\n");
+    p.write(
+        "tools/sacct",
+        r#"#!/bin/sh
+echo '50|COMPLETED|0:0|1|0||1|easypp|iris'
+echo '50|COMPLETED|0:0|2|0||1|easypp|aion'
+echo '51_0|COMPLETED|0:0|10|0||1|easypp|iris'
+echo '51_0|FAILED|1:0|20|0||1|easypp|aion'
+echo '51_0.0|FAILED|1:0|20|0|21K|1|easypp|aion'
+echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
+"#,
+    );
+    for tool in ["sbatch", "sacct", "scontrol"] {
+        fs::set_permissions(
+            p.dir.join("tools").join(tool),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let run = |site: &str, args: &[&str]| {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("SITE", site)
+            .env("PATH", p.dir.join("tools"))
+            .env_remove("SLURM_CLUSTERS")
+            .env_remove("SLURM_CLUSTER_NAME")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        out.stdout
+    };
+    for site in ["iris", "aion"] {
+        assert_eq!(run(site, &["submit", "--array", "0"]), b"51\n");
+    }
+    let fetch = || -> serde_json::Value {
+        serde_json::from_slice(&run("", &["status", "51_0", "--json"])).unwrap()
+    };
+    let live = fetch();
+    let jobs = live.as_array().unwrap();
+    assert_eq!(jobs.len(), 2);
+    for (cluster, state, rss) in [("iris", "COMPLETED", "11K"), ("aion", "FAILED", "21K")] {
+        let job = jobs
+            .iter()
+            .find(|j| j["submission"]["cluster"] == cluster)
+            .unwrap();
+        let task = &job["tasks"][0]["execution"];
+        assert_eq!(task["state"], state);
+        assert_eq!(task["usage"]["steps"]["0"]["max_rss"], rss);
+        assert_eq!(job["preparation"]["execution"]["usage"]["cluster"], cluster);
+        assert_eq!(job["submission"]["build_cluster"], cluster);
+    }
+    // A login node may only return accounting for its own cluster.
+    p.write("tools/sacct", "#!/bin/sh\necho '51_0|FAILED|1:0|20|0||1|easypp|aion'\necho '51_0.0|FAILED|1:0|20|0|21K|1|easypp|aion'\n");
+    assert_eq!(fetch(), live);
+    p.remove("tools/sacct");
+    assert_eq!(fetch(), live);
+}
+
+#[test]
 fn slurm_provenance_keeps_scheduler_accounting_after_the_queue_disappears() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-accounting");
@@ -303,6 +374,8 @@ echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
         let result = Command::new(easypp())
             .current_dir(&p.dir)
             .env("PATH", p.dir.join("tools"))
+            .env_remove("SLURM_CLUSTERS")
+            .env_remove("SLURM_CLUSTER_NAME")
             .args(args)
             .output()
             .unwrap();
@@ -320,6 +393,11 @@ echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
     assert!(!dir.join("0.slurm.json").exists());
     // Older versions saved accounting in individual task files.
     fs::write(
+        dir.join("2.json"),
+        r#"{"state":"RUNNING","allocation":{"SLURM_CLUSTER_NAME":"iris"}}"#,
+    )
+    .unwrap();
+    fs::write(
         dir.join("2.slurm.json"),
         r#"{"state":"TIMEOUT","elapsed_seconds":12}"#,
     )
@@ -329,6 +407,7 @@ echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
         "tools/sacct",
         r#"#!/bin/sh
 echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
+echo '321_2|COMPLETED|0:0|3|00:00:01||2|easypp|aion'
 echo '321_300|COMPLETED|0:0|23|00:00:10||2|easypp|iris'
 "#,
     );

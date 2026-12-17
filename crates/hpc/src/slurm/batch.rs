@@ -1,5 +1,7 @@
 //! Submit the normal Slurm run workflow from a login node.
 use super::{Config, current_program};
+use std::collections::BTreeMap;
+use std::env;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
@@ -20,12 +22,48 @@ pub enum Submission<'a> {
     Single,
 }
 
+pub struct Submitted {
+    pub id: u64,
+    pub cluster: Option<String>,
+}
+
+// Login nodes often have no allocation environment. Query the controller
+// at most once for the preparation and array pair, only for bare job IDs.
+pub fn cluster_name() -> Option<String> {
+    static NAME: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
+        if let Some(target) = env::var("SLURM_CLUSTERS").ok().filter(|s| !s.is_empty()) {
+            return (!target.contains(',') && target != "all").then_some(target);
+        }
+        if let Some(name) = env::var("SLURM_CLUSTER_NAME")
+            .ok()
+            .filter(|s| !s.is_empty())
+        {
+            return Some(name);
+        }
+        let out = Command::new("scontrol")
+            .args(["show", "config"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|line| {
+                let (field, value) = line.split_once('=')?;
+                (field.trim() == "ClusterName" && !value.trim().is_empty())
+                    .then(|| value.trim().to_owned())
+            })
+    });
+    NAME.clone()
+}
+
 pub fn submit(
     root: &Path,
     cwd: &Path,
     args: &[OsString],
     submission: Submission,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<Submitted>, String> {
     let mut profile = Config::read(&cwd.join("source"))?
         .and_then(|config| config.slurm)
         .unwrap_or_default();
@@ -73,12 +111,19 @@ pub fn submit(
     // A site wrapper may print unexpected output after accepting a job.
     // The caller must retain the snapshot even in that case.
     let response = String::from_utf8_lossy(&output.stdout);
-    Ok(response
-        .trim()
-        .split(';')
+    let mut fields = response.trim().split(';');
+    let id = fields
         .next()
-        .and_then(|id| id.parse().ok())
-        .filter(|id| *id != 0))
+        .and_then(|s| s.parse().ok())
+        .filter(|id| *id != 0);
+    Ok(id.map(|id| Submitted {
+        id,
+        cluster: fields
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(cluster_name),
+    }))
 }
 
 fn valid_job(id: &str) -> bool {
@@ -191,9 +236,9 @@ pub fn logs(root: &Path, job: Option<&str>) -> Result<(), String> {
 }
 
 /// Query project jobs together. Preserve per-step MaxRSS in Slurm's own units.
-pub fn accounting(ids: &[String]) -> std::collections::BTreeMap<String, serde_json::Value> {
+pub fn accounting(ids: &[String]) -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
     use serde_json::json;
-    let mut records = std::collections::BTreeMap::new();
+    let mut clusters = BTreeMap::new();
     for chunk in ids.chunks(500) {
         if !chunk.iter().all(|id| valid_job(id)) {
             continue;
@@ -213,6 +258,9 @@ pub fn accounting(ids: &[String]) -> std::collections::BTreeMap<String, serde_js
             let data = json!({"cluster":cluster,"state":state.split_whitespace().next(),"exit_code":exit,
                 "elapsed_seconds":elapsed.parse::<u64>().ok(),"total_cpu":cpu,
                 "max_rss":(!rss.is_empty()).then_some(rss),"allocated_cpus":cpus.parse::<u32>().ok()});
+            let records = clusters
+                .entry((*cluster).to_owned())
+                .or_insert_with(BTreeMap::new);
             if let Some((parent, step)) = id.split_once('.') {
                 if let Some(record) = records.get_mut(parent) {
                     let record: &mut serde_json::Value = record;
@@ -223,5 +271,5 @@ pub fn accounting(ids: &[String]) -> std::collections::BTreeMap<String, serde_js
             }
         }
     }
-    records
+    clusters
 }
