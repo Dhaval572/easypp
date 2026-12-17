@@ -105,7 +105,8 @@ cleans the project. Project `data/`, external libraries and input files
 remain live. Keep them available and unchanged throughout the run.
 
 The temporary JSON plan at `$EASYPP_SLURM_PLAN` records SHA-256 hashes of
-the copies under `sha256`. A custom `run.slurm` can save this plan for an
+the copies under `sha256`. Easypp verifies the files once before invoking
+the launcher. A custom `run.slurm` can save this plan for an
 experiment. Keep the launcher in the foreground until all ranks finish.
 Easypp removes the directory when the launcher returns.
 
@@ -183,7 +184,9 @@ account and time limit in `hpc.conf` if your site requires them.
 
 Before calling `sbatch`, easypp freezes a copy of the project, including
 `.env`, the selected `--env` file, `hpc.conf` and any existing `run.slurm`.
-Compatible tasks share read-only inputs and executables. Keep the project
+Submissions by the same user in the same project share identical frozen
+inputs, executables, project libraries and generated runtime data. Each
+submission keeps its own launch plans and results. Keep the project
 directory and easypp executable accessible at the same paths on compute nodes.
 See [batch experiments](experiments.md) for backend selection, storage
 requirements and the limits of reproducibility.

@@ -43,7 +43,7 @@ Run `easypp submit --release` for a background job or add `--array 0-9%2`
 for ten runs with up to two active at once. Compatible tasks share a verified
 input snapshot and a single executable. Each has a private output directory. Use [`easypp status ID --json`](docs/experiments.md)
 to inspect the inputs, toolchain, results and resource usage.
-Unchanged inputs are shared across submissions. Run
+Identical inputs, executables and project libraries are shared across submissions. Run
 [`easypp status --storage`](docs/experiments.md#measuring-and-reclaiming-space)
 to measure disk use and `easypp clean --unused --dry-run` to preview cleanup.
 

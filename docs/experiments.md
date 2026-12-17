@@ -106,12 +106,21 @@ a 10 GiB input dataset shared across submissions. The editable checkout
 stays separate. Avoid changing permissions or editing frozen files directly
 because that affects every snapshot sharing them.
 
-Each compatible group of tasks in a submission
-uses a single read-only copy of the executable, project libraries and
-generated runtime data under `launches/`. Each task runs in its own
-`*.work/` directory, with links to the frozen inputs. For example, all
-tasks can read `data/input.bin` and write `result.csv` in their working
-directory. Use a fresh name for output, outside linked input directories.
+Each submission keeps its own launch plans under `launches/`. Identical
+executables, project shared libraries and generated runtime data use the
+same file store as the inputs. The build directory has separate writable
+copies, so rebuilding or cleaning it leaves saved launches intact.
+
+Before a local task starts or Slurm invokes `run.slurm`, easypp checks the
+launch files against the SHA-256 hashes in the plan. Slurm checks once per
+launch, even with many MPI ranks. Large files use the same verified hash
+cache as the inputs. A missing or changed file stops the launch. Keep the
+plans and verification records private. These checks detect file changes
+and assume the records themselves are trustworthy.
+
+Each task runs in its own `*.work/` directory with links to the frozen
+inputs. For example, all tasks can read `data/input.bin` and write their
+own `result.csv`. Use a fresh name for output, outside linked input directories.
 Keep parameters such as array indices in runtime code. Code generators
 can run once for the whole array.
 
@@ -140,13 +149,13 @@ the lengths of all paths, including repeated hard links. Directories,
 Slurm logs in the project root and external EasyBuild installations are
 outside these totals. A large history can take time to scan.
 
-`clean --unused` removes idle, marked experiment build caches and stored
-inputs with no remaining links from snapshots or other directories.
+`clean --unused` removes idle, marked experiment build caches and frozen
+files with no remaining links from snapshots, launches or other directories.
 Preview it with `--dry-run`. Collection skips a busy history while a worker
 or submission holds a lock. A queued task can recreate its build directory
 from the frozen inputs. Ordinary `easypp clean` leaves experiments alone.
 
-On submission, easypp also checks for unused inputs and build caches idle
+On submission, easypp also checks for unused frozen files and build caches idle
 for about 30 days. It runs this cleanup at most once per day per user and
 project. Older caches without an easypp marker are left alone.
 
