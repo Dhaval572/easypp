@@ -11,6 +11,48 @@ fn terminal(record: &Value) -> bool {
 
 type Records = BTreeMap<String, Value>;
 
+pub(super) fn query(jobs: &[(PathBuf, Job, Option<u32>)]) -> BTreeMap<String, Records> {
+    let mut ids = Vec::new();
+    let mut owners = BTreeMap::<String, Vec<Option<&str>>>::new();
+    let mut request = |id: String, cluster| {
+        let parent = id.split('_').next().unwrap();
+        let sites = owners.entry(parent.to_owned()).or_default();
+        if sites.is_empty() {
+            ids.push(id);
+        }
+        sites.push(cluster);
+    };
+    for (_, job, index) in jobs {
+        if job.backend != "slurm" {
+            continue;
+        }
+        if job.id.bytes().all(|c| c.is_ascii_digit()) {
+            request(history::task_id(job, *index), job.cluster.as_deref());
+        }
+        if let Some(build) = job.build_job_id {
+            request(build.to_string(), job.build_cluster.as_deref());
+        }
+    }
+
+    // A scheduler can recycle a job number. A single sacct row cannot
+    // identify which submission it describes when both used the same site.
+    let mut live = slurm::accounting(&ids);
+    owners.retain(|_, sites| sites.len() > 1);
+    if !owners.is_empty() {
+        for (cluster, records) in &mut live {
+            records.retain(|id, _| {
+                owners
+                    .get(id.split('_').next().unwrap())
+                    .is_none_or(|sites| {
+                        !sites.contains(&None)
+                            && sites.iter().flatten().filter(|&&s| s == cluster).count() == 1
+                    })
+            });
+        }
+    }
+    live
+}
+
 fn saved_group(path: &Path) -> io::Result<Records> {
     match read(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Records::new()),

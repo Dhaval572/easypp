@@ -259,6 +259,7 @@ completion to save available accounting data before the site expires it.
 Easypp matches jobs and steps by cluster and ID. For older submissions,
 it looks for the cluster in the allocation or cached accounting. If the
 cluster is unknown and multiple clusters return the same ID, easypp
-skips the ambiguous live data.
+skips the ambiguous live data. It also keeps saved results when two
+matching submissions used the same ID on the same cluster.
 Fields can be absent while a task is queued, after a failed build or
 when accounting is unavailable.

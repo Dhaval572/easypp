@@ -343,6 +343,21 @@ echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
     assert_eq!(fetch(), live);
     p.remove("tools/sacct");
     assert_eq!(fetch(), live);
+
+    // Reusing a number on the same cluster leaves no unique match, even
+    // if sacct only returns one result. Preserve the earlier terminal state.
+    assert_eq!(run("iris", &["submit", "--array", "0"]), b"51\n");
+    p.write("tools/sacct", "#!/bin/sh\necho '50|FAILED|1:0|3|0||1|easypp|iris'\necho '51_0|CANCELLED|1:0|2|0||1|easypp|iris'\n");
+    fs::set_permissions(p.dir.join("tools/sacct"), fs::Permissions::from_mode(0o755)).unwrap();
+    let history = fetch();
+    let rows = history.as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for saved in jobs {
+        assert!(rows.contains(saved));
+    }
+    let pending = rows.iter().find(|job| !jobs.contains(job)).unwrap();
+    assert_eq!(pending["tasks"][0]["execution"]["state"], "PENDING");
+    assert_eq!(pending["preparation"]["execution"]["state"], "PENDING");
 }
 
 #[test]

@@ -148,7 +148,7 @@ pub fn status(id: Option<&str>, json: bool, builds: bool) -> Result<ExitCode, St
     Ok(ExitCode::SUCCESS)
 }
 
-fn task_id(job: &Job, index: Option<u32>) -> String {
+pub(super) fn task_id(job: &Job, index: Option<u32>) -> String {
     index.map_or_else(|| job.id.clone(), |i| format!("{}_{i}", job.id))
 }
 
@@ -287,14 +287,7 @@ fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
 
 fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
     let jobs = records(root, id)?;
-    let ids = jobs
-        .iter()
-        .filter(|(_, job, _)| job.backend == "slurm" && job.id.bytes().all(|c| c.is_ascii_digit()))
-        .flat_map(|(_, job, index)| {
-            std::iter::once(task_id(job, *index)).chain(job.build_job_id.map(|n| n.to_string()))
-        })
-        .collect::<Vec<_>>();
-    let live = slurm::accounting(&ids);
+    let live = accounting::query(&jobs);
     let mut out = io::BufWriter::new(io::stdout());
     if json {
         write!(out, "[")?;
