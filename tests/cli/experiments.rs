@@ -244,10 +244,14 @@ fn slurm_provenance_keeps_scheduler_accounting_after_the_queue_disappears() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-accounting");
     p.write("src/bin/check.c", "#error no login-node build");
-    p.write("tools/sbatch", "#!/bin/sh\necho 321\n");
+    p.write(
+        "tools/sbatch",
+        "#!/bin/sh\ncase $* in *--array=*) echo 321;; *) echo 320;; esac\n",
+    );
     p.write(
         "tools/sacct",
         r#"#!/bin/sh
+echo '320|COMPLETED|0:0|3|00:02.321||2|easypp|iris'
 echo '321_0|COMPLETED|0:0|10|00:09.034||4|easypp|iris'
 echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
 echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
@@ -274,6 +278,10 @@ echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
     for _ in 0..2 {
         let data: serde_json::Value =
             serde_json::from_str(&run(&["status", "321", "--json"])).unwrap();
+        assert_eq!(
+            data[0]["preparation"]["execution"]["usage"]["total_cpu"],
+            "00:02.321"
+        );
         let tasks = &data[0]["tasks"];
         assert_eq!(
             tasks[0]["execution"]["usage"]["steps"]["0"]["max_rss"],

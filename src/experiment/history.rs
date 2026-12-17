@@ -85,17 +85,57 @@ pub fn status(id: Option<&str>, json: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn apply_accounting(base: &Path, task: &mut Task, record: Option<&Value>) -> io::Result<()> {
+    let path = base.with_extension("slurm.json");
+    if let Some(record) = record {
+        if record["state"].as_str().is_some_and(|s| {
+            matches!(
+                s,
+                "COMPLETED" | "FAILED" | "CANCELLED" | "TIMEOUT" | "OUT_OF_MEMORY" | "NODE_FAIL"
+            )
+        }) && !path.exists()
+        {
+            let _ = write(&path, record);
+        }
+        task.usage = Some(record.clone());
+    } else if path.exists() {
+        task.usage = Some(read(&path)?);
+    }
+    if let Some(usage) = &task.usage
+        && let Some(s) = usage["state"].as_str()
+    {
+        task.state = s.to_owned();
+    }
+
+    Ok(())
+}
+
 fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
     let jobs = records(root, id)?;
     let ids = jobs
         .iter()
         .filter(|(_, job, _)| job.backend == "slurm")
-        .map(|(_, job, _)| job.id.as_str())
+        .flat_map(|(_, job, _)| {
+            std::iter::once(job.id.clone()).chain(job.build_job_id.map(|n| n.to_string()))
+        })
+        .filter(|id| id.bytes().all(|c| c.is_ascii_digit()))
         .collect::<Vec<_>>();
     let accounting = slurm::accounting(&ids);
     let mut output = Vec::new();
     for (dir, job, index) in &jobs {
         let mut rows = Vec::new();
+        let mut preparation = None;
+        if let Some(build) = job.build_job_id {
+            let base = dir.join("prepare");
+            let mut task = state(&base)?;
+            apply_accounting(&base, &mut task, accounting.get(&build.to_string()))?;
+            if !json {
+                println!("{build} slurm build {} for {}", task.state, job.id);
+            }
+            preparation = Some(
+                json!({"id":build,"execution":task,"log":root.join(format!("slurm-{build}.out"))}),
+            );
+        }
         let stopped = job.backend == "local" && !local::active(dir)?;
         for i in tasks(job, *index)? {
             let base = task_path(dir, i);
@@ -106,31 +146,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
             let suffix = i.map(|n| format!("_{n}")).unwrap_or_default();
             let task_id = format!("{}{suffix}", job.id);
             if job.backend == "slurm" {
-                let path = base.with_extension("slurm.json");
-                if let Some(record) = accounting.get(&task_id) {
-                    if record["state"].as_str().is_some_and(|s| {
-                        matches!(
-                            s,
-                            "COMPLETED"
-                                | "FAILED"
-                                | "CANCELLED"
-                                | "TIMEOUT"
-                                | "OUT_OF_MEMORY"
-                                | "NODE_FAIL"
-                        )
-                    }) && !path.exists()
-                    {
-                        let _ = write(&path, record);
-                    }
-                    task.usage = Some(record.clone());
-                } else if path.exists() {
-                    task.usage = Some(read(&path)?);
-                }
-                if let Some(usage) = &task.usage
-                    && let Some(s) = usage["state"].as_str()
-                {
-                    task.state = s.to_owned();
-                }
+                apply_accounting(&base, &mut task, accounting.get(&task_id))?;
             }
             let elapsed = task
                 .started
@@ -180,7 +196,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
         }
         if json {
             output
-                .push(json!({"schema_version":1,"submission":job, "directory":dir, "tasks":rows}));
+                .push(json!({"schema_version":1,"submission":job, "directory":dir, "preparation":preparation, "tasks":rows}));
         }
     }
     if json {

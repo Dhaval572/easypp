@@ -191,7 +191,7 @@ pub fn logs(root: &Path, job: Option<&str>) -> Result<(), String> {
 }
 
 /// Query project jobs together. Preserve per-step MaxRSS in Slurm's own units.
-pub fn accounting(ids: &[&str]) -> std::collections::BTreeMap<String, serde_json::Value> {
+pub fn accounting(ids: &[String]) -> std::collections::BTreeMap<String, serde_json::Value> {
     use serde_json::json;
     let mut records = std::collections::BTreeMap::new();
     for chunk in ids.chunks(500) {
