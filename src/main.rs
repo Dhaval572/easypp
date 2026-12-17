@@ -350,12 +350,13 @@ fn run_action(
             program: args,
             backend,
         } = &action
-        && *backend != Some(cli::Backend::Local)
     {
         if let Some(plan) = slurm::prepared(&root)? {
             return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
         }
-        if let Some(status) = slurm::run(&root, backend.is_some())? {
+        if *backend != Some(cli::Backend::Local)
+            && let Some(status) = slurm::run(&root, backend.is_some())?
+        {
             return Ok(exit_code(status));
         }
     }
@@ -736,12 +737,28 @@ fn run_bin(
     invoked_from: &Path,
     debug: bool,
 ) -> Result<ExitCode, String> {
+    // A concurrent local worker may have finished while we waited on the build lock.
+    #[cfg(target_os = "linux")]
+    if !debug
+        && slurm::experiment_bundle(&project.root).is_some()
+        && let Some(plan) = slurm::prepared(&project.root)?
+    {
+        opts.release_project();
+        return launch_program(
+            &project.root,
+            &plan.executable,
+            plan.qml,
+            None,
+            args,
+            invoked_from,
+        );
+    }
     let target = pick_target(project, args.name.as_deref(), debug)?;
     let _plan = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let exe = builder::exe_path(opts, target);
     #[cfg(target_os = "linux")]
-    if !debug && let Some(work) = experiment::work(&project.root) {
-        experiment::record_build(&work, project, opts, target, &exe)?;
+    if !debug && let Some(bundle) = slurm::experiment_bundle(&project.root) {
+        experiment::record_build(&bundle, project, opts, target, &exe)?;
     }
     if debug {
         opts.release_project();
@@ -763,6 +780,17 @@ fn run_bin(
             qml,
         )?
     {
+        if let Some(plan) = slurm::prepared(&project.root)? {
+            opts.release_project();
+            return launch_program(
+                &project.root,
+                &plan.executable,
+                plan.qml,
+                None,
+                args,
+                invoked_from,
+            );
+        }
         return Ok(ExitCode::SUCCESS);
     }
     opts.release_project();
@@ -792,7 +820,7 @@ fn launch_program(
     runtime_data(&mut command, root, &exe);
     command.args(&args.args).current_dir(invoked_from);
     #[cfg(target_os = "linux")]
-    if let Some(work) = experiment::work(root) {
+    if let Some(work) = slurm::experiment_work(root) {
         command
             .current_dir(work.join(invoked_from.strip_prefix(root).map_err(|e| e.to_string())?))
             .env_remove("EASYPP_EXPERIMENT_ROOT");

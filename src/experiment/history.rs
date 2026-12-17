@@ -141,7 +141,13 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 .and_then(|u| u["elapsed_seconds"].as_u64())
                 .unwrap_or(elapsed);
             if json {
-                let build: Option<Value> = match read(&base.with_extension("build.json")) {
+                let report = match &task.build_key {
+                    Some(key) if key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()) => {
+                        dir.join("launches").join(key).join("build.json")
+                    }
+                    _ => base.with_extension("build.json"),
+                };
+                let build: Option<Value> = match read(&report) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                     other => Some(other?),
                 };

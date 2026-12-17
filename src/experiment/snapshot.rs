@@ -183,6 +183,7 @@ pub(super) fn prepare(
     job: &Job,
     base: &Path,
     args: &[OsString],
+    task: &mut Task,
 ) -> io::Result<std::process::Command> {
     let dir = base.parent().unwrap();
     let source = dir.join("source");
@@ -194,7 +195,11 @@ pub(super) fn prepare(
             "experiment source snapshot failed SHA-256 verification",
         ));
     }
-    let root = workspace(&source, &files, &build_key(job, &files, base))?;
+    let key = build_key(job, &files, base);
+    let root = workspace(&source, &files, &key)?;
+    generated::ensure_directory(&dir.join("launches").join(&key))?;
+    task.build_key = Some(key);
+    write(&base.with_extension("json"), task)?;
     inputs(&source, &work, &job.cwd)?;
     let mut cmd = std::process::Command::new(env::current_exe()?);
     cmd.current_dir(root.join(&job.cwd))

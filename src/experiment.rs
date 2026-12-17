@@ -46,6 +46,8 @@ struct Task {
     exit: Option<i32>,
     #[serde(default)]
     usage: Option<Value>,
+    build_key: Option<String>,
+    allocation: Option<Value>,
 }
 
 fn now() -> u64 {
@@ -191,12 +193,13 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
     let base = task_path(&dir, index);
     let mut task = Task {
         started: Some(now()),
+        allocation: Some(allocation()),
         state: "RUNNING".into(),
         ..Task::default()
     };
     let path = base.with_extension("json");
     write(&path, &task)?;
-    let result = snapshot::prepare(&job, &base, &args).and_then(|mut cmd| cmd.status());
+    let result = snapshot::prepare(&job, &base, &args, &mut task).and_then(|mut cmd| cmd.status());
     task.finish(result.as_ref().ok());
     write(&path, &task)?;
     result.map(crate::exit_code)
@@ -266,18 +269,8 @@ fn latest_log(root: &Path, id: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
-pub fn work(root: &Path) -> Option<PathBuf> {
-    let work = PathBuf::from(env::var_os("EASYPP_EXPERIMENT_ROOT")?);
-    let history = root.parent()?.parent()?;
-    (root.parent()?.ends_with("builds")
-        && history.ends_with(HISTORY)
-        && work.parent()?.parent()? == history
-        && work.extension()? == "work")
-        .then_some(work)
-}
-
 pub fn record_build(
-    work: &Path,
+    bundle: &Path,
     project: &crate::Project,
     opts: &crate::Options,
     target: &crate::Target,
@@ -295,6 +288,12 @@ pub fn record_build(
             .find(|(k, _)| k.trim() == "model name")
             .map(|(_, v)| v.trim().to_owned())
     }));
+    report["allocation"] = allocation();
+    write(&bundle.join("build.json"), &report).map_err(|e| e.to_string())
+}
+
+fn allocation() -> Value {
+    let mut allocation = Value::Null;
     for name in [
         "SLURM_CLUSTER_NAME",
         "SLURM_JOB_ID",
@@ -307,8 +306,8 @@ pub fn record_build(
         "SLURM_MEM_PER_NODE",
     ] {
         if let Ok(value) = env::var(name) {
-            report["allocation"][name] = json!(value);
+            allocation[name] = json!(value);
         }
     }
-    write(&work.with_extension("build.json"), &report).map_err(|e| e.to_string())
+    allocation
 }

@@ -109,6 +109,10 @@ fn snapshot(
         }
     } else if meta.is_file() {
         fs::create_dir_all(dest.parent().unwrap())?;
+        // A cancelled preparer can leave read-only files without a published plan.
+        if dest.try_exists()? {
+            fs::remove_file(&dest)?;
+        }
         fs::copy(source, &dest)?;
         fs::set_permissions(
             &dest,
@@ -133,7 +137,7 @@ pub fn save(
     mpi: bool,
     qml: bool,
 ) -> Result<bool, String> {
-    let Some(path) = plan_path(root, "prepare")? else {
+    let Some(path) = plan_path(root, "prepare")?.or_else(|| local_plan(root)) else {
         return Ok(false);
     };
     let staging = path.parent().unwrap();
@@ -164,12 +168,15 @@ pub fn save(
         module_path: env::var("MODULEPATH").ok(),
     };
     let data = serde_json::to_vec(&plan).map_err(|e| e.to_string())?;
-    fs::write(path, data).map_err(|e| format!("cannot write the Slurm launch plan: {e}"))?;
+    generated::publish_bytes(&path, &data, true)
+        .map_err(|e| format!("cannot write the Slurm launch plan: {e}"))?;
     Ok(true)
 }
 
 pub fn prepared(root: &Path) -> Result<Option<Prepared>, String> {
-    let Some(path) = plan_path(root, "launch")? else {
+    let Some(path) =
+        plan_path(root, "launch")?.or_else(|| local_plan(root).filter(|p| p.is_file()))
+    else {
         return Ok(None);
     };
     let mut plan = Prepared::read(&path)?;
@@ -182,7 +189,7 @@ pub fn prepared(root: &Path) -> Result<Option<Prepared>, String> {
 
 pub fn prepare_command(root: &Path, command: &mut Command) -> Result<(), String> {
     // An inherited LD_LIBRARY_PATH can override the binary's RUNPATH.
-    if let Some(path) = plan_path(root, "launch")? {
+    if let Some(path) = plan_path(root, "launch")?.or_else(|| local_plan(root)) {
         let lib = path.with_file_name("lib");
         if lib.is_dir() {
             let inherited = env::var_os("LD_LIBRARY_PATH");
@@ -232,6 +239,32 @@ fn job_id() -> Option<std::ffi::OsString> {
     env::var_os("SLURM_JOB_ID").filter(|job| !job.is_empty())
 }
 
+pub fn experiment_work(root: &Path) -> Option<PathBuf> {
+    let work = PathBuf::from(env::var_os("EASYPP_EXPERIMENT_ROOT")?);
+    let history = root.parent()?.parent()?;
+    (root.parent()?.ends_with("builds")
+        && history.ends_with(".easypp-experiments")
+        && work.parent()?.parent()? == history
+        && work.extension()? == "work")
+        .then_some(work)
+}
+
+pub fn experiment_bundle(root: &Path) -> Option<PathBuf> {
+    Some(
+        experiment_work(root)?
+            .parent()?
+            .join("launches")
+            .join(root.file_name()?),
+    )
+}
+
+fn local_plan(root: &Path) -> Option<PathBuf> {
+    if job_id().is_some() {
+        return None;
+    }
+    Some(experiment_bundle(root)?.join(PLAN_FILE))
+}
+
 fn plan_path(root: &Path, phase: &str) -> Result<Option<PathBuf>, String> {
     if env::var_os(PHASE).as_deref() != Some(OsStr::new(phase))
         || job_id().is_none_or(|job| env::var_os(JOB).as_ref() != Some(&job))
@@ -241,10 +274,11 @@ fn plan_path(root: &Path, phase: &str) -> Result<Option<PathBuf>, String> {
     let path = env::var_os(PLAN).map(PathBuf::from).filter(|path| {
         path.file_name() == Some(OsStr::new(PLAN_FILE))
             && path.parent().is_some_and(|dir| {
-                dir.parent() == Some(root)
-                    && dir.file_name().is_some_and(|name| {
-                        name.as_encoded_bytes().starts_with(PLAN_DIR.as_bytes())
-                    })
+                experiment_bundle(root).as_deref() == Some(dir)
+                    || dir.parent() == Some(root)
+                        && dir.file_name().is_some_and(|name| {
+                            name.as_encoded_bytes().starts_with(PLAN_DIR.as_bytes())
+                        })
             })
     });
     path.map(Some)
@@ -353,55 +387,36 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         .and_then(|config| config.slurm)
         .unwrap_or_default();
     let program = current_program()?;
-    let staging = tempfile::Builder::new()
-        .prefix(PLAN_DIR)
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(root)
-        .map_err(|e| format!("cannot create the Slurm launch plan directory: {e}"))?;
-    let plan_path = staging.path().join(PLAN_FILE);
+    let temporary;
+    let bundle = experiment_bundle(root);
+    let staging = if let Some(dir) = &bundle {
+        dir.as_path()
+    } else {
+        temporary = tempfile::Builder::new()
+            .prefix(PLAN_DIR)
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(root)
+            .map_err(|e| format!("cannot create the Slurm launch plan directory: {e}"))?;
+        temporary.path()
+    };
+    let plan_path = staging.join(PLAN_FILE);
     let cpus = cpus_per_task();
     // Serial targets need no MPI plugin. Defer errors until we know the target.
     let mpi_type = mpi_plugin(profile.mpi.as_deref());
-    ui::status("Preparing", &format!("Slurm job {}", job.to_string_lossy()));
-    let mut prepare = Command::new("srun");
-    prepare
-        .args([
-            "--export=ALL",
-            "--nodes=1",
-            "--ntasks=1",
-            "--ntasks-per-node=1",
-            "--mpi=none",
-        ])
-        .arg(format!("--cpus-per-task={cpus}"))
-        .env(JOB, &job)
-        .env(PLAN, &plan_path)
-        .env(PHASE, "prepare")
-        .env(MPI_TYPE, mpi_type.as_deref().unwrap_or("none"))
-        .env_remove("PMI_RANK")
-        .env_remove("PMIX_RANK")
-        .env_remove(EASYBUILD_PREFIX)
-        .env_remove("BASH_ENV");
-    if let Some(prefix) = env::var_os("EASYBUILD_PREFIX").filter(|prefix| !prefix.is_empty()) {
-        prepare.env(EASYBUILD_PREFIX, prefix);
-    }
-    if env::var_os("LMOD_CMD").is_none_or(|value| value.is_empty()) {
-        prepare.args(["bash", "--login", "-c", "exec \"$@\"", "easypp-slurm"]);
-    }
-    let mut child = prepare
-        .arg(&program)
-        .args(env::args_os().skip(1))
-        .spawn()
-        .map_err(|e| format!("cannot start a Slurm build task with srun: {e}"))?;
-    let status = progress::wait(&mut child, progress::INTERVAL, |elapsed| {
-        eprintln!(
-            "HPC: still waiting for the build step in Slurm job {} ({} s elapsed). Slurm may still be starting the step, or the compute node may still be building.",
-            job.to_string_lossy(),
-            elapsed.as_secs()
-        );
-    })
-    .map_err(|e| format!("cannot wait for the Slurm build task: {e}"))?;
-    if !status.success() {
-        return Ok(Some(status));
+    {
+        // Only a new execution class needs a build. Release the lock before
+        // launching so independently scheduled array tasks can overlap.
+        let _lock = if bundle.is_some() && !plan_path.is_file() {
+            Some(easypp_core::layout::lock(staging)?)
+        } else {
+            None
+        };
+        if !plan_path.is_file() {
+            let status = prepare_step(&job, &plan_path, cpus, &mpi_type, &program)?;
+            if !status.success() {
+                return Ok(Some(status));
+            }
+        }
     }
     let plan = Prepared::read(&plan_path)?;
 
@@ -446,6 +461,53 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         .status()
         .map(Some)
         .map_err(|e| format!("cannot run {}: {e}", path.display()))
+}
+
+fn prepare_step(
+    job: &OsStr,
+    plan_path: &Path,
+    cpus: usize,
+    mpi_type: &Result<String, String>,
+    program: &Path,
+) -> Result<ExitStatus, String> {
+    ui::status("Preparing", &format!("Slurm job {}", job.to_string_lossy()));
+    let mut prepare = Command::new("srun");
+    prepare
+        .args([
+            "--export=ALL",
+            "--nodes=1",
+            "--ntasks=1",
+            "--ntasks-per-node=1",
+            "--mpi=none",
+        ])
+        .arg(format!("--cpus-per-task={cpus}"))
+        .env(JOB, job)
+        .env(PLAN, plan_path)
+        .env(PHASE, "prepare")
+        .env(MPI_TYPE, mpi_type.as_deref().unwrap_or("none"))
+        .env_remove("PMI_RANK")
+        .env_remove("PMIX_RANK")
+        .env_remove(EASYBUILD_PREFIX)
+        .env_remove("BASH_ENV");
+    if let Some(prefix) = env::var_os("EASYBUILD_PREFIX").filter(|prefix| !prefix.is_empty()) {
+        prepare.env(EASYBUILD_PREFIX, prefix);
+    }
+    if env::var_os("LMOD_CMD").is_none_or(|value| value.is_empty()) {
+        prepare.args(["bash", "--login", "-c", "exec \"$@\"", "easypp-slurm"]);
+    }
+    let mut child = prepare
+        .arg(program)
+        .args(env::args_os().skip(1))
+        .spawn()
+        .map_err(|e| format!("cannot start a Slurm build task with srun: {e}"))?;
+    progress::wait(&mut child, progress::INTERVAL, |elapsed| {
+        eprintln!(
+            "HPC: still waiting for the build step in Slurm job {} ({} s elapsed). Slurm may still be starting the step, or the compute node may still be building.",
+            job.to_string_lossy(),
+            elapsed.as_secs()
+        );
+    })
+    .map_err(|e| format!("cannot wait for the Slurm build task: {e}"))
 }
 
 fn current_program() -> Result<PathBuf, String> {

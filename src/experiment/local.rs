@@ -79,7 +79,7 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
         task.state = "RUNNING".into();
         write(&path, &task)?;
         let log = fs::File::create(base.with_extension("out"))?;
-        let mut cmd = snapshot::prepare(job, base, args)?;
+        let mut cmd = snapshot::prepare(job, base, args, &mut task)?;
         cmd.process_group(0)
             .stdout(log.try_clone()?)
             .stderr(log)

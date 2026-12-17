@@ -381,6 +381,17 @@ int main(void) {
         );
         assert!(!work.join("build").exists());
     }
+    let launch = fs::read_dir(dir.join("launches"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(launch.len(), 1);
+    let executable = launch[0].path().join("bin/check");
+    assert!(executable.metadata().unwrap().permissions().readonly());
+    for i in 0..3 {
+        let log = p.ok(&["logs", &format!("{id}_{i}")]);
+        assert!(log.contains(&executable.display().to_string()), "{log}");
+    }
     let builds = p.dir.join(".easypp-experiments/builds");
     assert_eq!(fs::read_dir(&builds).unwrap().count(), 1);
     let next = submit(
