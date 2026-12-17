@@ -10,6 +10,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+use sha2::{Digest, Sha256};
 use std::io;
 use std::path::Path;
 
@@ -28,4 +29,12 @@ pub fn ensure_directory(path: &Path) -> io::Result<()> {
 
 pub fn publish(path: &Path, content: &str, replace: bool) -> io::Result<()> {
     publish_bytes(path, content.as_bytes(), replace)
+}
+
+/// SHA-256 of a regular file, streamed without loading it into memory.
+pub fn digest(path: &Path) -> io::Result<String> {
+    let mut file = open_regular(path)?;
+    let mut hasher = Sha256::new();
+    io::copy(&mut file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
 }

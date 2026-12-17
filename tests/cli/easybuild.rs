@@ -73,6 +73,7 @@ if "$dry"; then
     fi
     printf ' * [ ] %s/%s (module: tools/TinyProbe/1-GCCcore-13.2.0)\n' "$PWD" "$recipe"
 else
+    [[ "$EASYBUILD_WAIT_ON_LOCK_LIMIT" = 300 ]] || exit 18
     printf 'install\n' >> calls
     printf 'EasyBuild fixture is building\n'
     sleep 11
@@ -101,6 +102,9 @@ fi
             .env("PATH", &path)
             .env("LMOD_CMD", p.dir.join("tools/lmod"))
             .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
+            .env("EBVERSIONEASYBUILD", "5.1.1")
+            .env_remove("EASYBUILD_WAIT_ON_LOCK_LIMIT")
+            .env_remove("EASYBUILD_WAIT_ON_LOCK")
             .env("LOADEDMODULES", "compiler/GCCcore/13.2.0")
             .env_remove("MODULEPATH")
             .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-packages"))

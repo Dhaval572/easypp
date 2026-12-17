@@ -1,4 +1,7 @@
 use super::*;
+use std::collections::BTreeMap;
+use std::io::Write;
+
 pub(super) fn records(
     root: &Path,
     filter: Option<&str>,
@@ -66,7 +69,11 @@ pub(super) fn state(base: &Path) -> io::Result<Task> {
     }
 }
 
-pub fn status(id: Option<&str>, json: bool) -> Result<ExitCode, String> {
+pub fn status(id: Option<&str>, json: bool, builds: bool) -> Result<ExitCode, String> {
+    if builds {
+        list_builds(&project()?, id, json).map_err(|e| e.to_string())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let local = id.is_some_and(|s| s.starts_with(LOCAL));
     if !json && !local && id.is_some() && process::in_path("squeue") {
         slurm::status(id)?;
@@ -85,16 +92,68 @@ pub fn status(id: Option<&str>, json: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn apply_accounting(base: &Path, task: &mut Task, record: Option<&Value>) -> io::Result<()> {
+fn terminal(record: &Value) -> bool {
+    matches!(
+        record["state"].as_str(),
+        Some("COMPLETED" | "FAILED" | "CANCELLED" | "TIMEOUT" | "OUT_OF_MEMORY" | "NODE_FAIL")
+    )
+}
+
+fn task_id(job: &Job, index: Option<u32>) -> String {
+    index.map_or_else(|| job.id.clone(), |i| format!("{}_{i}", job.id))
+}
+
+// Only status writes accounting. Merge partial sacct responses under a short
+// lock so concurrent queries for different indices preserve each other.
+fn accounting_group(
+    dir: &Path,
+    job: &str,
+    group: u32,
+    indices: &[Option<u32>],
+    live: &BTreeMap<String, Value>,
+) -> io::Result<BTreeMap<String, Value>> {
+    let path = dir.join(format!("accounting-{group}.json"));
+    let updates = indices
+        .iter()
+        .flatten()
+        .take_while(|&&i| Array::group(i) == group)
+        .filter_map(|i| live.get_key_value(&format!("{job}_{i}")))
+        .filter(|(_, record)| terminal(record))
+        .collect::<Vec<_>>();
+    let lock = fs::File::from(generated::open_directory(dir, false)?);
+    let writable = !updates.is_empty() && lock.lock().is_ok();
+    let mut saved: BTreeMap<String, Value> = match read(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+        other => other?,
+    };
+    let mut changed = false;
+    for (id, value) in updates {
+        if saved.get(id) != Some(value) {
+            saved.insert(id.clone(), value.clone());
+            changed = true;
+        }
+    }
+    if changed
+        && (!writable
+            || generated::publish_bytes(&path, &serde_json::to_vec(&saved)?, true).is_err())
+    {
+        easypp_core::ui::warn(&format!(
+            "could not save Slurm accounting in {}",
+            path.display()
+        ));
+    }
+    Ok(saved)
+}
+
+fn apply_accounting(
+    base: &Path,
+    task: &mut Task,
+    record: Option<&Value>,
+    grouped: bool,
+) -> io::Result<()> {
     let path = base.with_extension("slurm.json");
     if let Some(record) = record {
-        if record["state"].as_str().is_some_and(|s| {
-            matches!(
-                s,
-                "COMPLETED" | "FAILED" | "CANCELLED" | "TIMEOUT" | "OUT_OF_MEMORY" | "NODE_FAIL"
-            )
-        }) && !path.exists()
-        {
+        if !grouped && terminal(record) && !path.exists() {
             let _ = write(&path, record);
         }
         task.usage = Some(record.clone());
@@ -110,43 +169,188 @@ fn apply_accounting(base: &Path, task: &mut Task, record: Option<&Value>) -> io:
     Ok(())
 }
 
+// A compatible array can have 100,000 tasks and only one build report.
+// Keep the last serialized report, even when streaming an entire project.
+#[derive(Default)]
+struct BuildReport {
+    path: PathBuf,
+    json: String,
+}
+
+impl BuildReport {
+    fn load(&mut self, dir: &Path, base: &Path, task: &Task) -> io::Result<&str> {
+        let path = match &task.build_key {
+            Some(key) if storage::hex_key(key) => dir.join("launches").join(key).join("build.json"),
+            _ => base.with_extension("build.json"),
+        };
+        if path != self.path {
+            self.json = match read::<Value>(&path) {
+                Ok(report) => serde_json::to_string(&report)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("null"),
+                Err(e) => return Err(e),
+            };
+            self.path = path;
+        }
+        Ok(&self.json)
+    }
+}
+
+fn work_summary(work: &Value) -> String {
+    let Some(counts) = work.as_object().filter(|c| !c.is_empty()) else {
+        return "work unknown".into();
+    };
+    let ran: Vec<_> = counts
+        .iter()
+        .filter(|(_, n)| **n != 0)
+        .map(|(name, n)| format!("{name}={n}"))
+        .collect();
+    if ran.is_empty() {
+        "reused".into()
+    } else {
+        ran.join(" ")
+    }
+}
+
+fn task_state(
+    dir: &Path,
+    job: &Job,
+    index: Option<u32>,
+    packed: &mut local::Records,
+) -> io::Result<Task> {
+    if job.backend == "local" {
+        packed.state(dir, index)
+    } else {
+        state(&task_path(dir, index))
+    }
+}
+
+// Each launch directory holds one report, even when thousands of tasks use it.
+// Listing builds needs neither a scheduler query nor a scan of task states.
+fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
+    use serde::ser::{SerializeSeq, Serializer};
+    let jobs = records(root, id)?;
+    let mut out = io::BufWriter::new(io::stdout());
+    let mut serializer = serde_json::Serializer::new(&mut out);
+    let mut rows = json.then(|| serializer.serialize_seq(None)).transpose()?;
+    for (dir, job, index) in jobs {
+        let selected = if index.is_some() {
+            let task = task_state(&dir, &job, index, &mut local::Records::default())?;
+            let Some(key) = task.build_key else { continue };
+            Some(key)
+        } else {
+            None
+        };
+        let prepared = if job.build_job_id.is_some() {
+            state(&dir.join("prepare"))?.build_key
+        } else {
+            None
+        };
+        let launches = dir.join("launches");
+        if !generated::directory_exists(&launches)? {
+            continue;
+        }
+        for bundle in layout::sorted_entries(&launches) {
+            let Some(key) = bundle
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|k| storage::hex_key(k))
+            else {
+                continue;
+            };
+            if selected.as_ref().is_some_and(|s| s != key) || !bundle.symlink_metadata()?.is_dir() {
+                continue;
+            }
+            let report: Value = match read(&bundle.join("build.json")) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                other => other?,
+            };
+            let preparation = prepared.as_deref() == Some(key);
+            if let Some(rows) = &mut rows {
+                rows.serialize_element(&json!({"schema_version":1, "job":job.id,
+                    "build_key":key,"preparation":preparation,"build":report}))?;
+            } else {
+                let role = if preparation { "preparation" } else { "task" };
+                let cpu = report["cpu"].as_str().unwrap_or("unknown CPU");
+                println!(
+                    "{} {} {role} {}  {cpu}",
+                    job.id,
+                    &key[..12],
+                    work_summary(&report["work"])
+                );
+            }
+        }
+    }
+    if let Some(rows) = rows {
+        rows.end()?;
+        writeln!(out)?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
 fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
     let jobs = records(root, id)?;
     let ids = jobs
         .iter()
-        .filter(|(_, job, _)| job.backend == "slurm")
-        .flat_map(|(_, job, _)| {
-            std::iter::once(job.id.clone()).chain(job.build_job_id.map(|n| n.to_string()))
+        .filter(|(_, job, _)| job.backend == "slurm" && job.id.bytes().all(|c| c.is_ascii_digit()))
+        .flat_map(|(_, job, index)| {
+            std::iter::once(task_id(job, *index)).chain(job.build_job_id.map(|n| n.to_string()))
         })
-        .filter(|id| id.bytes().all(|c| c.is_ascii_digit()))
         .collect::<Vec<_>>();
     let accounting = slurm::accounting(&ids);
-    let mut output = Vec::new();
-    for (dir, job, index) in &jobs {
-        let mut rows = Vec::new();
+    let mut out = io::BufWriter::new(io::stdout());
+    if json {
+        write!(out, "[")?;
+    }
+    let mut build = BuildReport::default();
+    for (n, (dir, job, index)) in jobs.iter().enumerate() {
         let mut preparation = None;
-        if let Some(build) = job.build_job_id {
+        if let Some(id) = job.build_job_id {
             let base = dir.join("prepare");
             let mut task = state(&base)?;
-            apply_accounting(&base, &mut task, accounting.get(&build.to_string()))?;
-            if !json {
-                println!("{build} slurm build {} for {}", task.state, job.id);
+            apply_accounting(&base, &mut task, accounting.get(&id.to_string()), false)?;
+            if json {
+                preparation = Some(format!(
+                    r#"{{"id":{id},"execution":{},"log":{},"build":{}}}"#,
+                    json!(task),
+                    json!(root.join(format!("slurm-{id}.out"))),
+                    build.load(dir, &base, &task)?
+                ));
+            } else {
+                println!("{id} slurm build {} for {}", task.state, job.id);
             }
-            preparation = Some(
-                json!({"id":build,"execution":task,"log":root.join(format!("slurm-{build}.out"))}),
-            );
         }
         let stopped = job.backend == "local" && !local::active(dir)?;
-        for i in tasks(job, *index)? {
+        if json {
+            if n > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                r#"{{"schema_version":1,"submission":{},"directory":{},"preparation":{},"tasks":["#,
+                json!(job),
+                json!(dir),
+                preparation.as_deref().unwrap_or("null")
+            )?;
+        }
+        let mut local_records = local::Records::default();
+        let indices = tasks(job, *index)?;
+        let mut saved = BTreeMap::new();
+        for (row, &i) in indices.iter().enumerate() {
             let base = task_path(dir, i);
-            let mut task = state(&base)?;
+            let mut task = task_state(dir, job, i, &mut local_records)?;
             if stopped && task.finished.is_none() {
                 task.state = "INTERRUPTED".into();
             }
-            let suffix = i.map(|n| format!("_{n}")).unwrap_or_default();
-            let task_id = format!("{}{suffix}", job.id);
+            let task_id = task_id(job, i);
             if job.backend == "slurm" {
-                apply_accounting(&base, &mut task, accounting.get(&task_id))?;
+                if let Some(group) = i.map(Array::group)
+                    && (row == 0 || indices[row - 1].map(Array::group) != Some(group))
+                {
+                    saved = accounting_group(dir, &job.id, group, &indices[row..], &accounting)?;
+                }
+                let record = accounting.get(&task_id).or_else(|| saved.get(&task_id));
+                apply_accounting(&base, &mut task, record, i.is_some())?;
             }
             let elapsed = task
                 .started
@@ -157,25 +361,24 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 .and_then(|u| u["elapsed_seconds"].as_u64())
                 .unwrap_or(elapsed);
             if json {
-                let report = match &task.build_key {
-                    Some(key) if key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()) => {
-                        dir.join("launches").join(key).join("build.json")
-                    }
-                    _ => base.with_extension("build.json"),
-                };
-                let build: Option<Value> = match read(&report) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    other => Some(other?),
-                };
                 let log = if job.backend == "local" {
                     base.with_extension("out")
                 } else {
                     root.join(format!("slurm-{task_id}.out"))
                 };
-                rows.push(
-                    json!({"id":task_id,"execution":task,"elapsed_seconds":elapsed,
-                    "work":base.with_extension("work"),"log":log,"build":build}),
-                );
+                if row > 0 {
+                    write!(out, ",")?;
+                }
+                write!(
+                    out,
+                    r#"{{"id":{},"execution":{},"elapsed_seconds":{},"work":{},"log":{},"build":{}}}"#,
+                    json!(task_id),
+                    json!(task),
+                    elapsed,
+                    json!(base.with_extension("work")),
+                    json!(log),
+                    build.load(dir, &base, &task)?
+                )?;
             } else {
                 let exit = task
                     .exit
@@ -195,12 +398,12 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
             }
         }
         if json {
-            output
-                .push(json!({"schema_version":1,"submission":job, "directory":dir, "preparation":preparation, "tasks":rows}));
+            write!(out, "]}}")?;
         }
     }
     if json {
-        println!("{}", serde_json::to_string_pretty(&output)?);
+        writeln!(out, "]")?;
+        out.flush()?;
     }
     Ok(!jobs.is_empty())
 }

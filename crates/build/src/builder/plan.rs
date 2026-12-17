@@ -240,6 +240,7 @@ impl<'a> BuildPlan<'a> {
             CompileMode::Editor,
             units.chain(project.modules.standard_sources()),
         )
+        .map(drop)
     }
 
     fn editor_entries<'b>(&self, directory: &'b str) -> Vec<CompileEntry<'b>> {
@@ -405,7 +406,7 @@ pub(super) fn run_codegen(
     project: &Project,
     plans: &[&Component],
     opts: &Options,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     for file in plans.iter().flat_map(|component| &component.plan.files) {
         generated::write_if_changed(&file.path, &file.contents)
             .map_err(|e| format!("cannot write generated input {}: {e}", file.path.display()))?;
@@ -422,15 +423,16 @@ pub(super) fn run_codegen(
     let steps = project_steps
         .iter()
         .chain(plans.iter().flat_map(|component| &component.plan.steps));
+    let mut executed = project.generated.jobs_run;
     for stage in Stage::ALL {
         let jobs = steps
             .clone()
             .filter(|step| step.stage == stage)
             .filter_map(|step| generation_job(opts, step))
             .collect();
-        run_jobs(jobs, opts, None)?;
+        executed += run_jobs(jobs, opts, None)?;
     }
-    Ok(())
+    Ok(executed)
 }
 
 fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {

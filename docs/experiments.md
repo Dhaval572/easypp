@@ -49,15 +49,23 @@ may apply lower limits.
 
 Local jobs have IDs beginning with `local-`. Local concurrency is capped
 at the number of CPUs available to easypp. The array limit controls the
-number of concurrent tasks. Use `--jobs` to limit compiler parallelism per
-task and configure application thread pools separately. Each Slurm task
+number of concurrent tasks. Use `--jobs` to limit compiler parallelism and
+configure application thread pools separately. Each Slurm array task
 requests the full resource profile.
+
+Slurm arrays have a separate [preparation job](hpc.md#slurm-batch-jobs).
+Submission prints the array ID on standard output and the build job ID on
+standard error. Use `easypp logs BUILD_ID` for compiler diagnostics. The
+array starts only after the preparation job succeeds. For local arrays,
+the first worker builds and subsequent workers reuse that executable.
 
 - `easypp cancel "${job}_2"` requests cancellation of just task 2.
 - **`easypp cancel "$job"` cancels the entire array.** The local supervisor
   stops the running process groups and skips queued tasks. Slurm accepts
   numeric IDs and restricts cancellation to jobs named `easypp`. Check the
   cluster and ID first because other projects use the same job name.
+  Cancelling a Slurm array leaves the independent preparation job alone.
+  You can cancel a pending or running preparation job by its own ID.
 
 The local supervisor runs without terminal input. It cannot resume after
 a reboot. An unfinished task whose supervisor has exited is reported as
@@ -66,11 +74,12 @@ outlive the original process group.
 
 ## What the submission freezes
 
-Before queueing, easypp copies the project into a private directory under
+Before queueing, easypp saves the project in a private directory under
 `.easypp-experiments/`. It records the content hashes, paths and executable
-bits in `files.json` and makes the saved files read-only. Each task builds
-and runs in a separate writable copy. The worker checks that copy against
-the submitted SHA-256 digest before running it. Editing the original sources,
+bits in `files.json` and makes the saved files read-only. Workers check the
+tree against the submitted SHA-256 digest. For files of at least 1 MiB,
+they reuse a verified digest while the device, inode, size, mode and Linux
+change timestamp remain unchanged. Editing the original sources,
 changing `hpc.conf` or cleaning the checkout after submission leaves the
 queued inputs unchanged.
 
@@ -87,12 +96,82 @@ queued inputs unchanged.
   on the execution host. A snapshot alone cannot ensure identical results
   if these external inputs change.
 
-**Plan for storage.** Each array task retains its own working tree,
-build and relative output files. Large datasets multiply the storage cost.
-Use the `work` field in the JSON record to locate results. `easypp clean`
-preserves history. After all tasks finish, archive or remove the individual
-experiment directory when its results are no longer needed. Slurm output
-files live separately in the project root.
+## Storage and reuse
+
+Each submission has its own snapshot and manifest. Within one project,
+easypp stores each user's frozen files in `.easypp-experiments/objects-<uid>/`.
+Files with identical SHA-256 hashes and executable permissions share one
+read-only file through hard links. For example, changing a line of C++ leaves
+a 10 GiB input dataset shared across submissions. The editable checkout
+stays separate. Avoid changing permissions or editing frozen files directly
+because that affects every snapshot sharing them.
+
+Each submission keeps its own launch plans under `launches/`. Identical
+executables, project shared libraries and generated runtime data use the
+same file store as the inputs. The build directory has separate writable
+copies, so rebuilding or cleaning it leaves saved launches intact.
+
+Before a local task starts or Slurm invokes `run.slurm`, easypp checks the
+launch files against the SHA-256 hashes in the plan. Slurm checks once per
+launch, even with many MPI ranks. Large files use the same verified hash
+cache as the inputs. A missing or changed file stops the launch. Keep the
+plans and verification records private. These checks detect file changes
+and assume the records themselves are trustworthy.
+
+Each task runs in its own `*.work/` directory with links to the frozen
+inputs. For example, all tasks can read `data/input.bin` and write their
+own `result.csv`. Use a fresh name for output, outside linked input directories.
+Keep parameters such as array indices in runtime code. Code generators
+can run once for the whole array.
+
+The incremental build cache lives in `.easypp-experiments/builds/`.
+Its input files are hard links to the frozen files. Changing only program
+arguments allows reuse across submissions. The cache key includes the
+snapshot digest, backend, easypp version, build arguments, toolchain
+environment and CPU identity. CUDA builds also check the visible GPU
+and use separate workspaces when its identity is unavailable. The regular
+builder checks compiled dependencies on the first build for a submission.
+Changes to any snapshot inputs, including datasets, can trigger a new build.
+
+### Measuring and reclaiming space
+
+```sh
+easypp status --storage
+easypp status --storage --json
+easypp clean --unused --dry-run
+easypp clean --unused
+```
+
+The storage report scans regular files under `.easypp-experiments/` without
+following symlinks. **Allocated** counts filesystem blocks once per file.
+**Unique data** counts the length of each file once. **Logical size** adds
+the lengths of all paths, including repeated hard links. Directories,
+Slurm logs in the project root and external EasyBuild installations are
+outside these totals. A large history can take time to scan. Treat the
+totals as estimates while workers are creating or consolidating files.
+
+`clean --unused` removes idle, marked experiment build caches and frozen
+files with no remaining links from snapshots, launches or other directories.
+Preview it with `--dry-run`. Collection skips a busy history while a worker
+or submission holds a lock. A queued task can recreate its build directory
+from the frozen inputs. Ordinary `easypp clean` leaves experiments alone.
+
+On submission, easypp also checks for unused frozen files and build caches idle
+for about 30 days. It runs this cleanup at most once per day per user and
+project. Older caches without an easypp marker are left alone.
+
+Both cleanup modes preserve submissions, launch files, logs and results.
+Budget space for those files, manifests and directory entries as the number
+of jobs grows. Use `directory` and `tasks[].work` in the job's JSON record to
+locate results. Archive the whole submission with its links intact.
+
+After a local array finishes, its supervisor groups task records into files
+covering up to 256 indices each. A local array still needs room for individual
+state files while it runs. Slurm workers write independent state files because
+they can run on different nodes. Easypp groups their completed `sacct`
+records when you inspect the array. Logs and results stay separate per task.
+Use `easypp status ID_INDEX --json` to read an individual record, including
+one saved by a previous version.
 
 **Treat experiment files as private.** Copies of environment files, program
 arguments, logs and compiler flags can contain secrets. Review them before
@@ -100,25 +179,67 @@ sharing a record or archiving a project.
 
 ## Inspecting provenance
 
+```sh
+easypp status --builds
+easypp status "$job" --builds
+easypp status "${job}_2" --builds --json
+```
+
+`--builds` reads saved reports without contacting the scheduler. It lists
+each build key once per submission. A task ID selects just the build used
+by that task. The output shows the job ID, shortened key, whether the
+preparation job or a task produced the report, work performed and CPU.
+`reused` means all job counts are zero. Older reports show `work unknown`.
+Pending builds without a report have no row.
+
+With `--json`, each row in the array contains `schema_version`, `job`, the
+full `build_key`, a `preparation` boolean and the saved `build` report.
+Use this view to count compilation across an array without summing a
+shared report once per task.
+
 `easypp status` shows project history. For a numeric ID with Slurm available,
 `easypp status ID` queries the live queue and falls back to accounting.
 `easypp logs` prints the most recently modified matching log in the project.
 The log may be unavailable until the task starts.
 
-`easypp status ID --json` returns a JSON array with one record per matching
-submission. Omit the ID to include project history. The first schema version
-provides these fields.
+`easypp status ID --json` streams a JSON array with one record per matching
+submission. Omit the ID to include project history. For a large array,
+specify a task such as `easypp status 321_7 --json` to request only that task
+and its preparation job from Slurm. For a full export, check the command's
+exit status before using the file, since a read error can interrupt the
+stream. The first schema version provides these fields.
 
 | Field | Contents |
 | --- | --- |
 | `directory` | Experiment directory containing `source/`, `files.json` and `job.json` |
 | `submission` | Backend, job ID, target, array specification, relative working directory, run arguments, easypp version, Git HEAD when available, source digest and Unix submission time |
-| `tasks[].execution` | State, Unix start and finish times, exit code and available resource usage |
+| `preparation` | Slurm array build job ID, log path, execution state and available accounting |
+| `preparation.build` | Build report from the Slurm preparation job, when available |
+| `tasks[].execution` | State, Unix start and finish times, exit code, build key, execution allocation and available resource usage |
 | `tasks[].build` | Successful build report including compilers, flags, dependency metadata, loaded modules, CPU, Slurm allocation details when available and executable digest |
 | `tasks[].work`, `tasks[].log` | Working directory and output path for the task |
 
+The `work` object in each build report counts jobs easypp ran after
+checking the incremental cache. It records `generator_jobs`, `compiler_jobs`
+(including header unit precompilation), `archives`, `shared_library_links`,
+`device_links` and `executable_links`. All zeros mean easypp reused the
+build outputs. A missing `work` field in an older report means the counts
+are unknown. An external compiler cache can still satisfy a compiler job.
+
+Tasks using the same build key within one submission share one report.
+Count it once, including when it also appears under `preparation.build`.
+The same key in another submission has its own incremental build check.
+
+Slurm can assign the preparation job and the array tasks to different
+CPU models. Compare `preparation.execution.build_key` with
+`tasks[].execution.build_key`. If they differ, inspect `preparation.build.cpu`
+and `tasks[].build.cpu` to see which CPUs produced the builds. The task
+can reuse an existing compatible build or compile one for its node.
+The [Iris qualification](compatibility.md#hpc-qualification-results)
+shows this happening in a real array.
+
 Use the source digest to distinguish uncommitted changes at the same Git
-revision. For local jobs the usage record covers the build and program,
+revision. For local jobs usage includes any build work performed by that task,
 with CPU times in microseconds and peak resident memory in KiB. Slurm
 usage comes from `sacct` and preserves the scheduler's time and memory
 units for each step. Run `status --json` on the submitting cluster after

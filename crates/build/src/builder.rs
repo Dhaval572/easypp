@@ -122,12 +122,28 @@ pub enum Libraries {
     Required,
 }
 
+pub struct BuildResult<'a> {
+    pub plan: BuildPlan<'a>,
+    pub work: BuildWork,
+}
+
+/// Jobs run by this invocation after incremental freshness checks.
+#[derive(Default, serde::Serialize)]
+pub struct BuildWork {
+    generator_jobs: usize,
+    compiler_jobs: usize,
+    archives: usize,
+    shared_library_links: usize,
+    device_links: usize,
+    executable_links: usize,
+}
+
 pub fn build<'a>(
     project: &'a Project,
     opts: &'a Options,
     targets: &[&Target],
     libraries: Libraries,
-) -> Result<BuildPlan<'a>, String> {
+) -> Result<BuildResult<'a>, String> {
     build_targets(project, opts, targets, libraries, None)
 }
 
@@ -149,7 +165,7 @@ fn build_targets<'a>(
     targets: &[&Target],
     libraries: Libraries,
     guest_exe: Option<&Path>,
-) -> Result<BuildPlan<'a>, String> {
+) -> Result<BuildResult<'a>, String> {
     // Shared libraries can also be loaded at runtime.
     let dependencies = (libraries == Libraries::Required && !opts.shared).then(|| {
         targets
@@ -184,7 +200,10 @@ fn build_targets<'a>(
         .map(|&name| &libs[name])
         .chain(programs.iter().map(|(_, c)| *c))
         .collect();
-    run_codegen(project, &plans, opts)?;
+    let mut work = BuildWork {
+        generator_jobs: run_codegen(project, &plans, opts)?,
+        ..BuildWork::default()
+    };
     plan.write_compile_commands()?;
 
     // 2. Compile (in parallel) everything that is out of date.
@@ -200,7 +219,7 @@ fn build_targets<'a>(
             .map_err(|e| format!("cannot write {}: {e}", sanitizer.display()))?;
     }
     let sanitizer_unit = opts.sanitizers().then_some((sanitizer.as_path(), &[][..]));
-    compile_units(
+    work.compiler_jobs = compile_units(
         project,
         opts,
         CompileMode::Build,
@@ -216,11 +235,11 @@ fn build_targets<'a>(
     if opts.shared {
         for &name in &libraries {
             if libs[name].produces_library(opts) {
-                link_shared_library(&plan, name)?;
+                work.shared_library_links += usize::from(link_shared_library(&plan, name)?);
             }
         }
     } else {
-        archive::build(&plan, &libraries)?;
+        work.archives = archive::build(&plan, &libraries)?;
     }
 
     // 4. Link executables against the libraries they (transitively) include,
@@ -240,9 +259,9 @@ fn build_targets<'a>(
         let device_runtime = if project.target_has_cuda_sources(target) {
             let cuda = project.cuda.as_ref().expect("discovered CUDA toolkit");
             let runtime = cuda.device_runtime()?;
-            objects.push(link_cuda_device_code(
-                project, opts, target, cuda, &runtime,
-            )?);
+            let (object, linked) = link_cuda_device_code(project, opts, target, cuda, &runtime)?;
+            work.device_links += usize::from(linked);
+            objects.push(object);
             Some(runtime)
         } else {
             None
@@ -264,7 +283,7 @@ fn build_targets<'a>(
         if guest_exe.is_some() {
             cmd.push("-static".into());
         }
-        link(
+        let linked = link(
             &plan,
             &exe,
             cmd,
@@ -272,6 +291,7 @@ fn build_targets<'a>(
             &target.build,
             LinkKind::Program(device_runtime),
         )?;
+        work.executable_links += usize::from(linked);
     }
 
     // 5. Remove what no longer belongs to the project.
@@ -296,7 +316,7 @@ fn build_targets<'a>(
             start.elapsed().as_secs_f64()
         ),
     );
-    Ok(plan)
+    Ok(BuildResult { plan, work })
 }
 
 enum LinkKind {
@@ -323,7 +343,7 @@ fn link(
     mut inputs: Vec<PathBuf>,
     build: &BuildInputs,
     kind: LinkKind,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let opts = plan.opts;
     let project = plan.project;
     cmd.extend(inputs.iter().map(|path| path_str(path)));
@@ -368,14 +388,15 @@ fn link(
         cmd.extend(native_sanitizer_flags(project.cuda.is_some()).map(String::from));
     }
     cmd.extend(["-o".into(), path_str(output)]);
-    if !up_to_date(opts, output, &cmd, &inputs) {
+    let needed = !up_to_date(opts, output, &cmd, &inputs);
+    if needed {
         ui::status("Linking", &output.display().to_string());
         run_step(output, &[], &cmd, opts, Step::Link(Some((project, build))))?;
     }
-    Ok(())
+    Ok(needed)
 }
 
-fn link_shared_library(plan: &BuildPlan<'_>, name: &str) -> Result<(), String> {
+fn link_shared_library(plan: &BuildPlan<'_>, name: &str) -> Result<bool, String> {
     let project = plan.project;
     let opts = plan.opts;
     let lib = &project.libs[name];
@@ -421,7 +442,7 @@ fn link_cuda_device_code(
     target: &Target,
     cuda: &crate::cuda::Toolkit,
     runtime: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, bool), String> {
     let output = cuda_device_object(opts, target);
     let build = &target.build;
     let mut inputs: Vec<_> = build
@@ -446,11 +467,12 @@ fn link_cuda_device_code(
     cmd.extend(inputs.iter().map(|path| path_str(path)));
     cmd.extend(["-o".into(), path_str(&output)]);
     inputs.push(runtime.to_path_buf());
-    if !up_to_date(opts, &output, &cmd, &inputs) {
+    let needed = !up_to_date(opts, &output, &cmd, &inputs);
+    if needed {
         ui::status("Device linking", &target.name);
         run_step(&output, &[], &cmd, opts, Step::Link(None))?;
     }
-    Ok(output)
+    Ok((output, needed))
 }
 
 /// Deletes stale build files and their .cmd/.d companions in discovered

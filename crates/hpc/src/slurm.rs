@@ -1,10 +1,9 @@
 //! Build on one compute task, then launch the chosen program with Slurm.
 use crate::config::{Config, Profile};
 use crate::hpc::replay_stack;
-use crate::progress;
+use crate::{objects, progress};
 use easypp_core::{generated, ui};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
@@ -90,13 +89,43 @@ impl Prepared {
         let data = fs::read(path).map_err(|e| format!("cannot read the Slurm launch plan: {e}"))?;
         serde_json::from_slice(&data).map_err(|e| format!("invalid Slurm launch plan: {e}"))
     }
+
+    fn verify(&self, staging: &Path) -> Result<(), String> {
+        let exe = self
+            .executable
+            .strip_prefix(staging)
+            .map_err(|_| "executable outside the launch directory")?;
+        if exe.parent() != Some(Path::new("bin")) || !self.sha256.contains_key(exe) {
+            return Err("untracked executable in launch plan".into());
+        }
+        let mut verified = objects::Verified::load(staging);
+        for (relative, expected) in &self.sha256 {
+            let file = staging.join(relative);
+            if !relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+                || !verified
+                    .digest(&file, relative)
+                    .is_ok_and(|(hash, _)| hash == *expected)
+            {
+                return Err(format!(
+                    "launch file failed SHA-256 verification: {}",
+                    file.display()
+                ));
+            }
+        }
+        verified
+            .save(staging)
+            .map_err(|e| format!("cannot record verified launch files: {e}"))
+    }
 }
 
-// Copy under the build lock. A hard link would still change if a later
-// linker rewrote the inode. Keep bin/ and lib/ together for $ORIGIN.
+// Freeze under the build lock. Never link to mutable linker outputs.
+// Keep bin/ and lib/ together for $ORIGIN.
 fn snapshot(
     base: &Path,
     staging: &Path,
+    store: Option<&Path>,
     source: &Path,
     hashes: &mut BTreeMap<PathBuf, String>,
 ) -> io::Result<()> {
@@ -105,7 +134,7 @@ fn snapshot(
     let meta = fs::symlink_metadata(source)?;
     if meta.is_dir() {
         for entry in fs::read_dir(source)? {
-            snapshot(base, staging, &entry?.path(), hashes)?;
+            snapshot(base, staging, store, &entry?.path(), hashes)?;
         }
     } else if meta.is_file() {
         fs::create_dir_all(dest.parent().unwrap())?;
@@ -113,14 +142,17 @@ fn snapshot(
         if dest.try_exists()? {
             fs::remove_file(&dest)?;
         }
-        fs::copy(source, &dest)?;
-        fs::set_permissions(
-            &dest,
-            fs::Permissions::from_mode(meta.permissions().mode() & 0o500),
-        )?;
-        let mut digest = Sha256::new();
-        io::copy(&mut fs::File::open(dest)?, &mut digest)?;
-        hashes.insert(relative.to_owned(), format!("{:x}", digest.finalize()));
+        let hash = if let Some(store) = store {
+            objects::freeze(store, source, &dest)?.0
+        } else {
+            fs::copy(source, &dest)?;
+            fs::set_permissions(
+                &dest,
+                fs::Permissions::from_mode(meta.permissions().mode() & 0o500),
+            )?;
+            generated::digest(&dest)?
+        };
+        hashes.insert(relative.to_owned(), hash);
     } else {
         return Err(io::Error::other(format!(
             "unexpected file type: {}",
@@ -128,6 +160,52 @@ fn snapshot(
         )));
     }
     Ok(())
+}
+
+#[test]
+fn shared_runtime_data_is_verified_again_after_replacement() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = objects::open(dir.path()).unwrap();
+    let base = dir.path().join("build");
+    let data = Path::new("gen/share/large.dat");
+    fs::create_dir_all(base.join("gen/share")).unwrap();
+    fs::create_dir_all(base.join("bin")).unwrap();
+    fs::write(base.join(data), vec![1; 1024 * 1024]).unwrap();
+    fs::write(base.join("bin/run"), "program").unwrap();
+    let stage = |name| {
+        let staging = dir.path().join(name);
+        let mut sha256 = BTreeMap::new();
+        snapshot(&base, &staging, Some(&store), &base, &mut sha256).unwrap();
+        let plan = Prepared {
+            executable: staging.join("bin/run"),
+            sha256,
+            qml: false,
+            mpi: false,
+            modules: vec![],
+            module_path: None,
+        };
+        plan.verify(&staging).unwrap();
+        (staging, plan)
+    };
+    let (a, first) = stage("a");
+    let (b, second) = stage("b");
+    assert_eq!(
+        a.join(data).metadata().unwrap().ino(),
+        b.join(data).metadata().unwrap().ino()
+    );
+    first.verify(&a).unwrap();
+    assert!(a.join("verified.json").is_file());
+    let replacement = dir.path().join("replacement");
+    fs::write(&replacement, vec![2; 1024 * 1024]).unwrap();
+    fs::rename(replacement, a.join(data)).unwrap();
+    assert!(
+        first
+            .verify(&a)
+            .unwrap_err()
+            .contains("gen/share/large.dat")
+    );
+    second.verify(&b).unwrap();
 }
 
 pub fn save(
@@ -141,6 +219,10 @@ pub fn save(
         return Ok(false);
     };
     let staging = path.parent().unwrap();
+    let store = experiment_paths(root)
+        .map(|(history, _)| objects::open(history))
+        .transpose()
+        .map_err(|e| format!("cannot open the experiment file store: {e}"))?;
     let base = executable
         .parent()
         .and_then(Path::parent)
@@ -151,7 +233,7 @@ pub fn save(
         .chain(libraries)
         .chain(share.is_dir().then_some(share))
     {
-        snapshot(base, staging, &file, &mut sha256)
+        snapshot(base, staging, store.as_deref(), &file, &mut sha256)
             .map_err(|e| format!("cannot stage {} for Slurm: {e}", file.display()))?;
     }
     let plan = Prepared {
@@ -180,6 +262,9 @@ pub fn prepared(root: &Path) -> Result<Option<Prepared>, String> {
         return Ok(None);
     };
     let mut plan = Prepared::read(&path)?;
+    if job_id().is_none() {
+        plan.verify(path.parent().unwrap())?;
+    }
     replay_stack(
         std::mem::take(&mut plan.modules),
         plan.module_path.as_deref(),
@@ -239,14 +324,18 @@ fn job_id() -> Option<std::ffi::OsString> {
     env::var_os("SLURM_JOB_ID").filter(|job| !job.is_empty())
 }
 
-pub fn experiment_work(root: &Path) -> Option<PathBuf> {
+fn experiment_paths(root: &Path) -> Option<(&Path, PathBuf)> {
     let work = PathBuf::from(env::var_os("EASYPP_EXPERIMENT_ROOT")?);
     let history = root.parent()?.parent()?;
     (root.parent()?.ends_with("builds")
         && history.ends_with(".easypp-experiments")
         && work.parent()?.parent()? == history
         && work.extension()? == "work")
-        .then_some(work)
+        .then_some((history, work))
+}
+
+pub fn experiment_work(root: &Path) -> Option<PathBuf> {
+    experiment_paths(root).map(|(_, work)| work)
 }
 
 pub fn build_only(root: &Path) -> bool {
@@ -428,6 +517,8 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         return Ok(Some(ExitStatus::from_raw(0)));
     }
 
+    // Verify once for this launch before srun fans out across MPI ranks.
+    plan.verify(staging)?;
     let path = launcher(root)?;
     let mode = if plan.mpi { "mpi" } else { "single" };
     ui::status("Launching", &format!("Slurm job {}", job.to_string_lossy()));

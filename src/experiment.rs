@@ -3,8 +3,10 @@ mod array;
 mod history;
 mod local;
 mod snapshot;
+mod storage;
 
 pub use history::status;
+pub use storage::{clean, usage};
 
 use self::array::Array;
 use crate::cli::Backend;
@@ -59,7 +61,8 @@ fn now() -> u64 {
 }
 
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
-    Ok(serde_json::from_reader(generated::open_regular(path)?)?)
+    let file = generated::open_regular(path)?;
+    Ok(serde_json::from_reader(io::BufReader::new(file))?)
 }
 
 fn write(path: &Path, data: &impl Serialize) -> io::Result<()> {
@@ -99,6 +102,8 @@ pub fn submit(
     let cwd = cwd.strip_prefix(&root).unwrap().to_path_buf();
     let (dir, mut job) = (|| -> io::Result<_> {
         generated::ensure_directory(&history)?;
+        storage::collect_if_due(&history);
+        let _lease = storage::lease(&history)?;
         let ignore = history.join(".gitignore");
         if let Err(e) = generated::publish(&ignore, "*\n", false)
             && e.kind() != io::ErrorKind::AlreadyExists
@@ -199,6 +204,10 @@ pub fn submit(
 
 pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
     let dir = env::current_dir()?;
+    let _lease = storage::lease(
+        dir.parent()
+            .ok_or_else(|| io::Error::other("missing experiment history"))?,
+    )?;
     let job: Job = read(&dir.join("job.json"))?;
     if job.id.starts_with(LOCAL) {
         local::worker(&dir, &job, &args)?;
@@ -303,12 +312,13 @@ pub fn record_build(
     opts: &crate::Options,
     target: &crate::Target,
     exe: &Path,
+    work: &easypp_build::builder::BuildWork,
 ) -> Result<(), String> {
     let root = &project.root;
     let mut report =
         crate::report::snapshot(project, opts, &[target], crate::TargetKind::Programs)?;
     report["executable_sha256"] =
-        json!(crate::report::digest(&root.join(exe)).map_err(|e| e.to_string())?);
+        json!(generated::digest(&root.join(exe)).map_err(|e| e.to_string())?);
     report["available_cpus"] = json!(std::thread::available_parallelism().ok());
     report["cpu"] = json!(fs::read_to_string("/proc/cpuinfo").ok().and_then(|info| {
         info.lines()
@@ -317,6 +327,7 @@ pub fn record_build(
             .map(|(_, v)| v.trim().to_owned())
     }));
     report["allocation"] = allocation();
+    report["work"] = json!(work);
     write(&bundle.join("build.json"), &report).map_err(|e| e.to_string())
 }
 

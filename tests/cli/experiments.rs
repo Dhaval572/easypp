@@ -179,6 +179,41 @@ int main(void){
 }
 
 #[test]
+fn queued_tasks_reject_replaced_launch_files() {
+    let p = Project::temporary("launch-integrity");
+    p.write(
+        "src/bin/check.c",
+        "#include <unistd.h>\nint main(void){ sleep(60); }",
+    );
+    let id = submit(&p, &["--release", "--backend", "local", "--array", "0-1%1"]);
+    let first = format!("{id}_0");
+    let start = Instant::now();
+    while !text(&p.run(&["logs", &first])).contains("Running") {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let launches = p.dir.join(".easypp-experiments").join(&id).join("launches");
+    let bundle = fs::read_dir(launches)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // Replace the directory entry without changing a running executable.
+    fs::copy("/bin/true", bundle.join("replacement")).unwrap();
+    fs::rename(bundle.join("replacement"), bundle.join("bin/check")).unwrap();
+    p.ok(&["cancel", &first]);
+    let second = format!("{id}_1");
+    wait_for_idle(&p);
+    assert!(p.ok(&["status", &second]).contains("FAILED"));
+    let log = p.ok(&["logs", &second]);
+    assert!(
+        log.contains("SHA-256 verification") && log.contains("bin/check"),
+        "{log}"
+    );
+}
+
+#[test]
 fn broken_source_links_fail_before_queueing() {
     let p = Project::temporary("linked-input");
     p.write("src/bin/test.c", "int main(void){}");
@@ -251,10 +286,10 @@ fn slurm_provenance_keeps_scheduler_accounting_after_the_queue_disappears() {
     p.write(
         "tools/sacct",
         r#"#!/bin/sh
+case "$*" in *--jobs=321_0,320) ;; *) exit 4 ;; esac
 echo '320|COMPLETED|0:0|3|00:02.321||2|easypp|iris'
 echo '321_0|COMPLETED|0:0|10|00:09.034||4|easypp|iris'
 echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
-echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
 "#,
     );
     for tool in ["sbatch", "sacct"] {
@@ -274,7 +309,29 @@ echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
         assert!(result.status.success(), "{}", text(&result));
         String::from_utf8(result.stdout).unwrap()
     };
-    assert_eq!(run(&["submit", "--array", "0-1"]), "321\n");
+    assert_eq!(run(&["submit", "--array", "0-2,300"]), "321\n");
+    let first: serde_json::Value =
+        serde_json::from_str(&run(&["status", "321_0", "--json"])).unwrap();
+    let dir = Path::new(first[0]["directory"].as_str().unwrap());
+    assert_eq!(
+        first[0]["preparation"].get("build"),
+        Some(&serde_json::Value::Null)
+    );
+    assert!(!dir.join("0.slurm.json").exists());
+    // Older versions saved accounting in individual task files.
+    fs::write(
+        dir.join("2.slurm.json"),
+        r#"{"state":"TIMEOUT","elapsed_seconds":12}"#,
+    )
+    .unwrap();
+    // A later poll can see a different subset of the array.
+    p.write(
+        "tools/sacct",
+        r#"#!/bin/sh
+echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
+echo '321_300|COMPLETED|0:0|23|00:00:10||2|easypp|iris'
+"#,
+    );
     for _ in 0..2 {
         let data: serde_json::Value =
             serde_json::from_str(&run(&["status", "321", "--json"])).unwrap();
@@ -288,6 +345,9 @@ echo '321_1|CANCELLED by 42|0:0|0|00:00:00||0|easypp|iris'
             "92172K"
         );
         assert_eq!(tasks[1]["execution"]["state"], "CANCELLED");
+        assert_eq!(tasks[2]["execution"]["state"], "TIMEOUT");
+        assert_eq!(tasks[3]["elapsed_seconds"], 23);
+        assert!(!dir.join("1.slurm.json").exists());
         assert_eq!(data[0]["submission"]["target"], "check");
         if p.exists("tools/sacct") {
             p.remove("tools/sacct");
@@ -348,6 +408,60 @@ fn ambiguous_sbatch_success_retains_the_queued_snapshot() {
             .join("source/src/bin/check.c")
             .is_file())
     );
+}
+
+#[test]
+fn completed_local_arrays_group_task_records_and_keep_individual_logs() {
+    let p = Project::temporary("grouped-tasks");
+    p.write(
+        "src/bin/check.c",
+        r#"#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+    int i = atoi(getenv("SLURM_ARRAY_TASK_ID"));
+    printf("index %d\n", i);
+    return i == 256 ? 7 : 0;
+}"#,
+    );
+    let id = submit(
+        &p,
+        &[
+            "--backend",
+            "local",
+            "--array",
+            "0-2,256-257%2",
+            "--release",
+        ],
+    );
+    wait(&p, &format!("{id}_257"), "COMPLETED");
+    wait_for_idle(&p);
+    let dir = p.dir.join(".easypp-experiments").join(&id);
+    assert!(!dir.join("0.json").exists() && !dir.join("256.json").exists());
+    let report = |key: &str| -> serde_json::Value {
+        serde_json::from_slice(&p.run(&["status", key, "--json"]).stdout).unwrap()
+    };
+    let all = report(&id);
+    let tasks = all[0]["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 5);
+    assert_eq!(tasks[3]["execution"]["exit"], 7);
+    assert_eq!(tasks[3]["execution"]["state"], "FAILED");
+    assert!(tasks[3]["build"]["executable_sha256"].is_string());
+    let key = format!("{id}_256");
+    assert_eq!(report(&key)[0]["tasks"][0], tasks[3]);
+    assert!(p.ok(&["logs", &key]).contains("index 256"));
+    let builds: serde_json::Value =
+        serde_json::from_slice(&p.run(&["status", "--builds", &key, "--json"]).stdout).unwrap();
+    assert_eq!(builds[0]["build"], tasks[3]["build"]);
+    assert_eq!(p.ok(&["status", "--builds", &id]).lines().count(), 1);
+    // Older reports have no counters. Never interpret missing data as a cache hit.
+    let path = dir
+        .join("launches")
+        .join(builds[0]["build_key"].as_str().unwrap())
+        .join("build.json");
+    let mut legacy = builds[0]["build"].clone();
+    legacy.as_object_mut().unwrap().remove("work");
+    fs::write(path, legacy.to_string()).unwrap();
+    assert!(p.ok(&["status", "--builds", &id]).contains("work unknown"));
 }
 
 #[test]
@@ -459,6 +573,11 @@ if [[ $array == no ]]; then
     echo 101
 else
     [[ $afterok == yes ]]
+    # A user can reclaim build caches before the queued array starts.
+    cache=(.easypp-experiments/builds/*)
+    [[ -d ${cache[0]} ]]
+    "$TEST_EASYPP" clean --unused
+    [[ ! -e ${cache[0]} ]]
     for i in 0 1 2; do
         if [[ $i == 2 ]]; then export SLURM_CLUSTER_NAME=two; fi
         SLURM_JOB_ID=$((102+i)) SLURM_ARRAY_TASK_ID=$i bash "$@" >"slurm-102_$i.out" 2>&1
@@ -490,6 +609,7 @@ exec "$@"
     let result = Command::new(easypp())
         .current_dir(&p.dir)
         .env("PATH", path)
+        .env("TEST_EASYPP", easypp())
         .args(["submit", "--release", "--array", "0-2"])
         .output()
         .unwrap();
@@ -513,6 +633,36 @@ exec "$@"
     let out = p.run(&["status", "102", "--json"]);
     let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(data[0]["submission"]["build_job_id"], 101);
+    let prepared = &data[0]["preparation"]["build"];
+    assert_eq!(prepared["allocation"]["SLURM_JOB_ID"], "101");
+    assert_eq!(prepared["work"]["compiler_jobs"], 1);
+    assert_eq!(prepared, &data[0]["tasks"][0]["build"]);
+    assert_eq!(
+        data[0]["tasks"][2]["build"]["allocation"]["SLURM_JOB_ID"],
+        "104"
+    );
+    let task = p.run(&["status", "102_2", "--json"]);
+    let task: serde_json::Value = serde_json::from_slice(&task.stdout).unwrap();
+    assert_eq!(&task[0]["preparation"]["build"], prepared);
+    assert_eq!(task[0]["tasks"][0], data[0]["tasks"][2]);
+    let builds = |id| -> serde_json::Value {
+        serde_json::from_slice(&p.run(&["status", id, "--builds", "--json"]).stdout).unwrap()
+    };
+    let all = builds("102");
+    let rows = all.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows.iter().find(|r| r["preparation"] == true).unwrap()["build"],
+        *prepared
+    );
+    let selected = builds("102_2");
+    assert_eq!(selected.as_array().unwrap().len(), 1);
+    assert_eq!(selected[0]["build"], data[0]["tasks"][2]["build"]);
+    assert_eq!(selected[0]["preparation"], false);
+    assert_eq!(
+        selected[0]["build_key"],
+        data[0]["tasks"][2]["execution"]["build_key"]
+    );
     assert_eq!(
         data[0]["tasks"][0]["build"]["allocation"]["SLURM_JOB_ID"],
         "101"
@@ -521,4 +671,283 @@ exec "$@"
         data[0]["tasks"][1]["execution"]["allocation"]["SLURM_JOB_ID"],
         "103"
     );
+}
+
+#[test]
+fn experiment_build_work_distinguishes_compiling_reusing_and_relinking() {
+    let p = Project::temporary("batch-work");
+    p.write("src/libs/answer/answer.h", "int answer(void);");
+    p.write("src/libs/answer/answer.c", "int answer(void){return 42;}");
+    p.write(
+        "src/bin/check.c",
+        "#include <answer/answer.h>\nint main(void){return answer()!=42;}",
+    );
+    let run = || {
+        let id = submit(&p, &["--backend", "local", "--release"]);
+        wait(&p, &id, "COMPLETED");
+        wait_for_idle(&p);
+        let report: serde_json::Value =
+            serde_json::from_slice(&p.run(&["status", &id, "--json"]).stdout).unwrap();
+        report[0]["tasks"][0]["build"]["work"].clone()
+    };
+    let first = run();
+    assert_eq!(first["compiler_jobs"], 2);
+    assert_eq!(first["archives"], 1);
+    assert_eq!(first["executable_links"], 1);
+    let cached = run();
+    assert!(cached.as_object().unwrap().values().all(|n| n == 0));
+    let builds = cache_dirs(&p.dir.join(".easypp-experiments"));
+    fs::remove_file(builds[0].join("build/release/bin/check")).unwrap();
+    let relink = run();
+    assert_eq!(relink["compiler_jobs"], 0);
+    assert_eq!(relink["archives"], 0);
+    assert_eq!(relink["executable_links"], 1);
+    let summary = p.ok(&["status", "--builds"]);
+    assert_eq!(summary.lines().count(), 3);
+    assert_eq!(summary.matches("reused").count(), 1);
+    assert_eq!(summary.matches("compiler_jobs=2").count(), 1);
+    assert_eq!(summary.matches("executable_links=1").count(), 2);
+    p.fails(&["status", "--storage", "--builds"]);
+}
+
+#[test]
+fn submissions_share_frozen_executables_and_libraries_but_never_build_outputs() {
+    use std::os::unix::fs::MetadataExt;
+    let p = Project::temporary("launch-sharing");
+    p.write("src/libs/answer/answer.h", "int answer(void);");
+    p.write("src/libs/answer/answer.c", "int answer(void){return 42;}");
+    p.write(
+        "src/bin/check.c",
+        "#include <answer/answer.h>\nint main(void){return answer()!=42;}",
+    );
+    let history = p.dir.join(".easypp-experiments");
+    let run = |arg: &str| {
+        let id = submit(
+            &p,
+            &[
+                "--backend",
+                "local",
+                "--release",
+                "--linkage",
+                "shared",
+                "--",
+                arg,
+            ],
+        );
+        wait(&p, &id, "COMPLETED");
+        fs::read_dir(history.join(id).join("launches"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+    };
+    let first = run("one");
+    let second = run("two");
+    for (bundle, links) in [(&first, 1), (&second, 0)] {
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(bundle.join("build.json")).unwrap()).unwrap();
+        assert_eq!(report["work"]["shared_library_links"], links);
+    }
+    let build = cache_dirs(&history)
+        .pop()
+        .unwrap()
+        .join("build/shared/release");
+    for file in ["bin/check", "lib/libanswer.so"] {
+        let frozen = first.join(file).metadata().unwrap();
+        assert!(frozen.permissions().readonly());
+        assert_eq!(
+            frozen.ino(),
+            second.join(file).metadata().unwrap().ino(),
+            "{file}"
+        );
+        assert_ne!(
+            frozen.ino(),
+            build.join(file).metadata().unwrap().ino(),
+            "{file}"
+        );
+    }
+    wait_for_idle(&p);
+    p.ok(&["clean", "--unused"]);
+    assert!(!build.exists());
+    assert!(
+        Command::new(first.join("bin/check"))
+            .env("LD_LIBRARY_PATH", first.join("lib"))
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn submissions_share_unchanged_files_without_linking_the_checkout() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let p = Project::temporary("batch-content");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("data/observations", "unchanged");
+    p.write("tool", "unchanged");
+    fs::set_permissions(p.dir.join("tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    let run = || {
+        let id = submit(&p, &["--backend", "local", "--release"]);
+        wait(&p, &id, "COMPLETED");
+        p.dir.join(".easypp-experiments").join(id).join("source")
+    };
+    let inode = |path: PathBuf| fs::metadata(path).unwrap().ino();
+    let first = run();
+    p.write("src/bin/check.c", "int main(void){return 0;} // update");
+    let second = run();
+    let data = "data/observations";
+    assert_eq!(inode(first.join(data)), inode(second.join(data)));
+    assert_ne!(inode(first.join(data)), inode(p.dir.join(data)));
+    assert_ne!(inode(first.join(data)), inode(first.join("tool")));
+    assert_eq!(inode(first.join("tool")), inode(second.join("tool")));
+    assert_ne!(
+        inode(first.join("src/bin/check.c")),
+        inode(second.join("src/bin/check.c"))
+    );
+    p.write(data, "changed");
+    let third = run();
+    assert_ne!(inode(first.join(data)), inode(third.join(data)));
+    assert_eq!(fs::read_to_string(first.join(data)).unwrap(), "unchanged");
+}
+
+#[test]
+fn storage_counts_unique_files_and_ignores_symlinks() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let p = Project::temporary("storage");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    let history = p.dir.join(".easypp-experiments");
+    let usage = || -> serde_json::Value {
+        serde_json::from_slice(&p.run(&["status", "--storage", "--json"]).stdout).unwrap()
+    };
+    assert_eq!(usage()["files"], 0);
+    assert!(!history.exists());
+    p.write(".easypp-experiments/sub/input", &"x".repeat(4096));
+    let file = history.join("sub/input");
+    fs::hard_link(&file, history.join("copy")).unwrap();
+    symlink(&p.dir, history.join("loop")).unwrap();
+    let data = usage();
+    assert_eq!(data["schema_version"], 1);
+    assert_eq!(data["files"], 2);
+    assert_eq!(data["unique_files"], 1);
+    assert_eq!(data["logical_bytes"], 8192);
+    assert_eq!(data["unique_bytes"], 4096);
+    assert_eq!(
+        data["allocated_bytes"],
+        file.metadata().unwrap().blocks() * 512
+    );
+    assert!(p.ok(&["status", "--storage"]).contains("4.0 KiB"));
+    p.fails(&["status", "--storage", "123"]);
+}
+
+fn cache_dirs(history: &Path) -> Vec<PathBuf> {
+    fs::read_dir(history.join("builds"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect()
+}
+
+fn wait_for_idle(p: &Project) {
+    let dir = fs::File::open(p.dir.join(".easypp-experiments")).unwrap();
+    let start = Instant::now();
+    while dir.try_lock().is_err() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn unused_cleanup_preserves_active_workers_results_and_unrelated_paths() {
+    let p = Project::temporary("cleanup");
+    p.write(
+        "src/bin/check.c",
+        r#"#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    fclose(fopen("result","w"));
+    sleep(60);
+}"#,
+    );
+    let id = submit(&p, &["--release", "--backend", "local"]);
+    let history = p.dir.join(".easypp-experiments");
+    let dir = history.join(&id);
+    let result = dir.join("main.work/result");
+    let start = Instant::now();
+    while !result.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{}",
+            p.ok(&["logs", &id])
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(p.ok(&["clean", "--unused"]).contains("busy"));
+    let cache = cache_dirs(&history).pop().unwrap();
+    assert!(cache.is_dir());
+    p.ok(&["cancel", &id]);
+    wait(&p, &id, "CANCELLED");
+    wait_for_idle(&p);
+
+    let other = history.join("builds").join("e".repeat(64));
+    fs::create_dir(&other).unwrap();
+    let link = history.join("builds").join("d".repeat(64));
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let objects = history.join(format!("objects-{}", rustix::process::geteuid().as_raw()));
+    let orphan = objects.join(format!("{}.400", "a".repeat(64)));
+    fs::write(&orphan, "unused").unwrap();
+    fs::hard_link(&orphan, cache.join("last-copy")).unwrap();
+    p.write("build/preserve", "do not clean ordinary builds");
+    p.fails(&["clean", "--dry-run"]);
+    assert!(
+        p.ok(&["clean", "--unused", "--dry-run"])
+            .contains("Would remove 1 build cache and 1 unreferenced file")
+    );
+    assert!(cache.exists() && orphan.exists());
+    p.ok(&["clean", "--unused"]);
+    assert!(!cache.exists() && !orphan.exists());
+    assert!(other.is_dir() && link.is_symlink() && p.exists("build/preserve"));
+    assert!(result.exists() && dir.join("source/src/bin/check.c").is_file());
+    assert!(
+        p.ok(&["status", &id, "--json"])
+            .contains("executable_sha256")
+    );
+    assert!(p.ok(&["logs", &id]).contains("Running"));
+}
+
+#[test]
+fn automatic_collection_expires_only_old_disposable_builds() {
+    let p = Project::temporary("auto-collection");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    let run = || {
+        let id = submit(&p, &["--release", "--backend", "local"]);
+        wait(&p, &id, "COMPLETED");
+        wait_for_idle(&p);
+        id
+    };
+    let history = p.dir.join(".easypp-experiments");
+    let first = run();
+    let old = cache_dirs(&history).pop().unwrap();
+    p.write("src/bin/check.c", "int main(void){return 0;} // second");
+    let recent = run();
+    let age = |path: &Path| {
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap()
+    };
+    age(&old.join("build/.easypp-experiment-cache"));
+    age(&history.join(format!(
+        "objects-{}/.collected",
+        rustix::process::geteuid().as_raw()
+    )));
+    run();
+    assert!(!old.exists());
+    assert_eq!(cache_dirs(&history).len(), 1);
+    for id in [first, recent] {
+        assert!(history.join(&id).join("source/src/bin/check.c").exists());
+        assert!(
+            p.ok(&["status", &id, "--json"])
+                .contains("executable_sha256")
+        );
+    }
 }

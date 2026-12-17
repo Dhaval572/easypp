@@ -54,6 +54,22 @@ impl<'a> EasyBuild<'a> {
         }
         if dry_run {
             command.arg("--dry-run");
+        } else if self
+            .environment
+            .text("EBVERSIONEASYBUILD")
+            .split('.')
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|major| major >= 5)
+            && self
+                .environment
+                .get("EASYBUILD_WAIT_ON_LOCK_LIMIT")
+                .is_none()
+            && self.environment.get("EASYBUILD_WAIT_ON_LOCK").is_none()
+        {
+            // Different experiments can discover the same missing recipe.
+            // Let EasyBuild own its locks, including locks on dependencies.
+            command.env("EASYBUILD_WAIT_ON_LOCK_LIMIT", "300");
         }
         command
     }
@@ -71,6 +87,11 @@ impl<'a> EasyBuild<'a> {
         eprint!("{}", String::from_utf8_lossy(&plan.stderr));
         if !plan.status.success() {
             return Err(format!("EasyBuild dry run exited with {}", plan.status));
+        }
+        // A competing installation can finish between Lmod discovery and
+        // this dry run. The caller still reloads and verifies the module.
+        if installed(&output).any(|(_, module)| module == missing) {
+            return Ok(());
         }
         if !output
             .lines()
@@ -205,12 +226,31 @@ impl<'a> EasyBuild<'a> {
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
-        let module = planned_module(&String::from_utf8_lossy(&output.stdout), &path, toolchain)
+        let plan = String::from_utf8_lossy(&output.stdout);
+        if let Some((_, module)) = installed(&plan)
+            .find(|(recipe, module)| *recipe == path && valid_name(module) && module.contains('/'))
+        {
+            return Ok(Some(Recipe {
+                path,
+                name,
+                module: module.to_owned(),
+                present: true,
+            }));
+        }
+        let module = planned_module(&plan, &path, toolchain)
             .ok_or_else(|| format!("EasyBuild cannot safely provision {name} automatically. Pin it in hpc.conf to review and install its dependencies."))?;
-        Ok(Some(Recipe { path, name, module }))
+        Ok(Some(Recipe {
+            path,
+            name,
+            module,
+            present: false,
+        }))
     }
 
     pub fn install(&self, recipe: &Recipe) -> Result<(), String> {
+        if recipe.present {
+            return Ok(());
+        }
         ui::status("Provisioning", &recipe.name);
         self.run(
             self.command(false).arg(&recipe.path),
@@ -220,6 +260,7 @@ impl<'a> EasyBuild<'a> {
 }
 
 pub(super) struct Recipe {
+    present: bool,
     path: PathBuf,
     pub name: String,
     pub module: String,
@@ -240,11 +281,7 @@ fn planned_module(output: &str, recipe: &Path, toolchain: &str) -> Option<String
     {
         return None;
     }
-    let installed = output
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("* [x] "))
-        .filter_map(dry_run_entry);
-    if !installed.into_iter().any(|(_, module)| module == toolchain) {
+    if !installed(output).any(|(_, module)| module == toolchain) {
         return None;
     }
     let (path, module) = dry_run_entry(entry)?;
@@ -254,6 +291,13 @@ fn planned_module(output: &str, recipe: &Path, toolchain: &str) -> Option<String
             .zip(std::fs::canonicalize(recipe).ok())
             .is_some_and(|(path, recipe)| path == recipe);
     (same_recipe && valid_name(module) && module.contains('/')).then(|| module.to_owned())
+}
+
+fn installed(output: &str) -> impl Iterator<Item = (&Path, &str)> {
+    output
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("* [x] "))
+        .filter_map(dry_run_entry)
 }
 
 fn dry_run_entry(line: &str) -> Option<(&Path, &str)> {

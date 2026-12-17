@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
-use std::{env, fs, io};
+use std::{env, fs};
 
 #[derive(Serialize)]
 pub struct Cluster {
@@ -17,12 +17,7 @@ pub struct Cluster {
 }
 
 fn digest(path: &Path) -> Option<String> {
-    if !path.is_file() {
-        return None;
-    }
-    let mut sha = Sha256::new();
-    io::copy(&mut fs::File::open(path).ok()?, &mut sha).ok()?;
-    Some(format!("{:x}", sha.finalize()))
+    crate::generated::digest(path).ok()
 }
 
 fn cpu_fields(info: &str) -> BTreeMap<String, String> {

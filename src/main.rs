@@ -112,6 +112,10 @@ fn run() -> Result<ExitCode, String> {
     };
     #[cfg(target_os = "linux")]
     match action {
+        Actions::Clean {
+            unused: true,
+            dry_run,
+        } => return experiment::clean(dry_run),
         Actions::Submit {
             backend,
             array,
@@ -123,7 +127,14 @@ fn run() -> Result<ExitCode, String> {
             println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }
-        Actions::Status { job, json } => return experiment::status(job.as_deref(), json),
+        Actions::Status {
+            storage: true,
+            json,
+            ..
+        } => return experiment::usage(json),
+        Actions::Status {
+            job, json, builds, ..
+        } => return experiment::status(job.as_deref(), json, builds),
         Actions::Logs { job } => return experiment::logs(job.as_deref()),
         Actions::Cancel { job } => return experiment::cancel(&job),
         _ => {}
@@ -454,7 +465,7 @@ fn run_action(
             dependency::install(&root, &opts, &references, &args)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Actions::Clean => {
+        Actions::Clean { .. } => {
             let build = opts.cache_dir();
             if build.exists() {
                 std::fs::remove_dir_all(&build)
@@ -608,11 +619,11 @@ fn build_project<'a>(
     opts: &'a Options,
     targets: &[&Target],
     libraries: builder::Libraries,
-) -> Result<builder::BuildPlan<'a>, String> {
-    let plan = builder::build(project, opts, targets, libraries)?;
+) -> Result<builder::BuildResult<'a>, String> {
+    let result = builder::build(project, opts, targets, libraries)?;
     #[cfg(target_os = "linux")]
     hpc::record(&project.root)?;
-    Ok(plan)
+    Ok(result)
 }
 
 fn build_with_report(
@@ -759,11 +770,11 @@ fn run_bin(
         );
     }
     let target = pick_target(project, args.name.as_deref(), debug)?;
-    let _plan = build_project(project, opts, &[target], builder::Libraries::Required)?;
+    let _built = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let exe = builder::exe_path(opts, target);
     #[cfg(target_os = "linux")]
     if !debug && let Some(bundle) = slurm::experiment_bundle(&project.root) {
-        experiment::record_build(&bundle, project, opts, target, &exe)?;
+        experiment::record_build(&bundle, project, opts, target, &exe, &_built.work)?;
     }
     if debug {
         opts.release_project();
@@ -778,7 +789,8 @@ fn run_bin(
         && slurm::save(
             &project.root,
             &exe,
-            _plan
+            _built
+                .plan
                 .linked_libraries(&target.build)
                 .filter(|_| opts.shared),
             target.build.system.iter().any(SysDep::is_mpi),

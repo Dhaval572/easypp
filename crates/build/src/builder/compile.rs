@@ -143,10 +143,10 @@ pub(super) fn compile_units<'a>(
     opts: &Options,
     mode: CompileMode,
     units: impl Iterator<Item = (&'a Path, &'a [String])>,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     if project.modules.is_empty() {
         if matches!(mode, CompileMode::Editor) {
-            return Ok(());
+            return Ok(0);
         }
         let mut freshness = super::Freshness::default();
         let jobs = units
@@ -220,11 +220,11 @@ pub(super) fn compile_units<'a>(
         };
         job.is_none_or(|job| runner.run(job))
     });
-    runner.finish()?;
+    let executed = runner.finish()?;
     if !complete {
         return Err("could not schedule all compilation dependencies".into());
     }
-    Ok(())
+    Ok(executed)
 }
 
 /// The `-I` flag every compilation gets: only `src/libs`, so a library's

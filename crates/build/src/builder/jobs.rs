@@ -8,6 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A compilation or code generator with one primary output.
 pub(super) struct Job {
@@ -46,7 +47,7 @@ pub(super) fn run_jobs(
     jobs: Vec<Job>,
     opts: &Options,
     compiling: Option<&Project>,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let runner = JobRunner::new(opts, compiling);
     parallel::for_each_while(
         jobs.into_iter(),
@@ -63,6 +64,7 @@ pub(super) struct JobRunner<'a> {
     opts: &'a Options,
     /// Compiler batches use the project for diagnostic hints.
     compiling: Option<&'a Project>,
+    executed: AtomicUsize,
     failures: Mutex<Failures>,
 }
 
@@ -78,11 +80,13 @@ impl<'a> JobRunner<'a> {
         Self {
             opts,
             compiling,
+            executed: AtomicUsize::new(0),
             failures: Mutex::default(),
         }
     }
 
     pub(super) fn run(&self, job: Job) -> bool {
+        self.executed.fetch_add(1, Ordering::Relaxed);
         ui::status(job.verb, &job.label);
         self.execute(job).unwrap_or_else(|error| self.fail(error))
     }
@@ -133,13 +137,13 @@ impl<'a> JobRunner<'a> {
         Ok(true)
     }
 
-    pub(super) fn finish(self) -> Result<(), String> {
+    pub(super) fn finish(self) -> Result<usize, String> {
         let failures = self.failures.into_inner().unwrap();
         if let Some(error) = failures.error {
             return Err(error);
         }
         if failures.count == 0 {
-            return Ok(());
+            return Ok(self.executed.into_inner());
         }
         let what = if let Some(project) = self.compiling {
             let diagnostics = failures.diagnostics;

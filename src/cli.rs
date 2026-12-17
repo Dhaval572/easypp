@@ -222,7 +222,13 @@ pub enum Actions {
     #[cfg(target_os = "linux")]
     Status {
         job: Option<String>,
-        /// Include recorded build, execution and source provenance as JSON.
+        /// Measure experiment storage, counting hard-linked files only once.
+        #[arg(long, conflicts_with = "job")]
+        storage: bool,
+        /// Show each recorded build once per submission, including incremental work.
+        #[arg(long, conflicts_with = "storage")]
+        builds: bool,
+        /// Print storage statistics, build reports or detailed job provenance as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -297,6 +303,15 @@ pub enum Actions {
         /// Shell to generate completions for.
         #[arg(value_enum)]
         shell: clap_complete::Shell,
+    Clean {
+        /// Reclaim idle experiment build caches and unreferenced frozen files only.
+        #[cfg(target_os = "linux")]
+        #[arg(long)]
+        unused: bool,
+        /// Preview experiment cleanup without removing files.
+        #[cfg(target_os = "linux")]
+        #[arg(long, requires = "unused")]
+        dry_run: bool,
     },
 }
 
