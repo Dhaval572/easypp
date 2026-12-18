@@ -134,10 +134,21 @@ impl IncludeIndex {
     }
 }
 
+// A child spawned by another thread can hold a copy of the descriptor
+// until exec. Release the lock when the database closes even in that window.
+struct CacheLock(File);
+
+impl Drop for CacheLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Cache {
     conn: Connection,
     _db: Database,
-    _lock: File,
+    // Drop after both the connection and the database.
+    _lock: CacheLock,
     /// The stored snapshot and its fingerprint, as loaded.
     stored: Option<(u64, Snapshot)>,
     answers: Answers,
@@ -176,8 +187,11 @@ impl Cache {
                 lock_path.display()
             ));
         }
-        lock.try_lock()
-            .map_err(|_| "another easypp is using this project's cache".to_string())?;
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => "another easypp is using this project's cache".into(),
+            fs::TryLockError::Error(e) => format!("cannot lock {}: {e}", lock_path.display()),
+        })?;
+        let lock = CacheLock(lock);
 
         for name in ["easypp.db", "easypp.db-wal", "easypp.db-shm"] {
             match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -206,7 +220,7 @@ impl Cache {
     }
 
     #[cfg(unix)]
-    fn open_db(path: &Path, lock: File) -> Result<Cache, (String, File)> {
+    fn open_db(path: &Path, lock: CacheLock) -> Result<Cache, (String, CacheLock)> {
         let db = match block_on(turso::Builder::new_local(&path.to_string_lossy()).build()) {
             Ok(db) => db,
             Err(e) => return Err((db_err(e), lock)),
@@ -450,6 +464,22 @@ mod tests {
 
     use super::*;
     use easypp_deps::system::{Package, SysDep};
+
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "opens a Turso database on the host filesystem")]
+    fn a_duplicate_descriptor_does_not_keep_a_closed_cache_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        // Model another thread spawning a child between fork and exec.
+        let inherited = cache._lock.0.try_clone().unwrap();
+        assert!(Cache::open(dir.path()).is_err());
+        drop(cache);
+        let reopened = Cache::open(dir.path()).unwrap();
+        drop(inherited);
+        assert!(Cache::open(dir.path()).is_err());
+        drop(reopened);
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "opens a Turso database on the host filesystem")]
