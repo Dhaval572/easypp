@@ -291,3 +291,19 @@ philox:
   parent:
     type: proceedings
     title: "SC '11: Proceedings of the International Conference for High Performance Computing, Networking, Storage and Analysis"
+
+zlib-manual:
+  type: web
+  title: zlib 1.4 Manual
+  author: ["Gailly, Jean-loup", "Adler, Mark"]
+  url:
+    value: https://zlib.net/manual.html
+    date: 2026-12-18
+
+ld-so:
+  type: web
+  title: ld.so(8) — Linux manual page
+  author: Linux man-pages project
+  url:
+    value: https://man7.org/linux/man-pages/man8/ld.so.8.html
+    date: 2026-12-18

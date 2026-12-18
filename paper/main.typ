@@ -35,8 +35,8 @@
   *Abstract.* How much build configuration can C++ projects omit when
   their directory layout identifies targets and their includes identify
   dependencies? We evaluate #easypp on a 12-target SDL2 game, two
-  MPI solvers and a sampling program. The game builds without the 25–38 lines in our
-  Make, CMake and Meson descriptions. After a library extraction, only
+  MPI solvers, a sampler and a compression test. The conventions replace
+  25–38 lines of Make, CMake or Meson code for the game. After a library extraction, only
   #easypp passes the tests without a build-file edit.
 
   On one Linux host, two-rank MPI runs produced matching numerical output
@@ -45,8 +45,11 @@
   #easypp, 865 ms with Make and 1915 ms with CMake including configuration.
   Ninja had the lowest median time on unchanged trees. With a local
   EasyBuild installation, loading a recorded Lmod module saved a median
-  969 ms over automatic discovery in 12 paired builds. In an offline
-  Slurm submission experiment, eight revisions sharing a 16 MiB file
+  969 ms over automatic discovery in 12 paired builds. The compression
+  test passed with two zlib versions. Restoring the module at launch
+  selected the requested version in both workflows.
+
+  In an offline Slurm experiment, eight revisions sharing a 16 MiB file
   occupied 41.4 MiB with #easypp, 128.1 MiB with full copies and 16.0 MiB
   with hard-linked rsync snapshots. The #easypp total includes a frozen
   worker. These measurements concern build and submission costs. Learning
@@ -78,8 +81,9 @@ cost to preserve the inputs of queued experiments? We contribute
   testing and framework code generation (@sec-design).
 + A comparison of project tools (@sec-landscape) and a controlled change
   to a game built with CMake, Meson, Make and #easypp (@sec-eval).
-+ Paired measurements of MPI builds (@sec-mpi), module installation
-  and reuse (@sec-hpc-modules), and four input retention policies (@sec-retention).
++ Paired measurements of MPI builds (@sec-mpi) and package installation
+  and reuse (@sec-hpc-modules, @sec-zlib), followed by a comparison of
+  four input retention policies (@sec-retention).
   We publish the baselines, scripts and individual observations.
 
 = The C++ build landscape <sec-landscape>
@@ -796,7 +800,7 @@ The discovery cache uses metadata timestamps. Adding headers inside an
 existing include subtree can require a clean rebuild to refresh discovery.
 
 *Measurements.* The controlled comparisons use Blockfall, two MPI
-programs and a sampler. KMines is a separate build-and-launch case study with source
+programs, a sampler and a compression test. KMines is a separate build-and-launch case study with source
 adaptation and a narrower scope than its upstream installation build.
 The same project supplied #easypp and the baselines. This creates a risk
 of author bias, so we publish the build files for independent review. Line
@@ -808,12 +812,12 @@ revision, workloads and protocols, so we report the series separately.
 *External validity of the HPC results.* Both MPI programs fit on one
 host. The paired observations share a machine and its caches. No inference
 about parallel speedup, energy use or queue delays follows from them.
-The module experiment used one visible package, a cached source archive
-and a header-only installation. Large hierarchical module trees, network
-transfers and compiled dependencies could change both timings and rankings.
-The submission recorder
-checks command arguments and local files. A live controller, a parallel
-filesystem and site quota policies could change the operational costs.
+Each module experiment used one package with local sources. Hierarchical
+module trees, network transfers and larger dependency graphs could change
+the results. The zlib version difference depends on the host library
+and loader configuration. Equal version strings alone cannot establish
+binary identity. The submission recorder checks arguments and local files.
+A live controller, parallel filesystem and site quotas could change costs.
 
 *Learning outcomes.* Whether removing build notation improves learning
 remains a hypothesis. A controlled study could assign the same exercises
@@ -832,13 +836,18 @@ examples show how the workflow can extend to later assignments.
 
 For both MPI programs, #easypp eliminated project build files and took
 less time on fresh builds than CMake with Ninja. Make had the lowest
-median fresh time and Ninja the lowest unchanged time. The module
-experiment shows how recording the selected module avoids repeating
-discovery in later checkouts that share an EasyBuild prefix. In the queue experiment, sharing
-unchanged inputs reduced growth across submissions. The rsync workflow
-achieved the lowest storage cost among policies that retained every revision.
-#easypp also retained the worker executable and experiment records. A follow-up on a shared cluster should measure metadata traffic,
-provisioning and time from allocation to the first application step.
+median fresh time and Ninja the lowest unchanged time.
+
+Both the shell workflow and #easypp reused EasyBuild installations
+across projects. The shell workflow was faster. #easypp recorded the
+discovered module and could restore a
+project's module selection at launch. The zlib experiment shows why a
+reproducibility check should record loaded library versions alongside results.
+
+The rsync workflow achieved the lowest storage cost among policies that
+retained every revision. #easypp also retained the worker executable and
+experiment records. A follow-up on a shared cluster should measure metadata
+traffic, provisioning and time from allocation to the first application step.
 
 The educational hypothesis is that students can learn translation units,
 libraries and linking before learning build-language syntax. CMake export

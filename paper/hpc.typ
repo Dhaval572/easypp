@@ -145,8 +145,8 @@ header and module file kept their inode numbers and change timestamps
 throughout reuse.
 
 #let module-data = json("eval/hpc/modules.json").samples
-#let runs(tool, phase) = {
-  let rows = module-data.filter(r => r.tool == tool and r.phase == phase).sorted(key: r => r.block)
+#let runs(tool, phase, data: module-data) = {
+  let rows = data.filter(r => r.tool == tool and r.phase == phase).sorted(key: r => r.block)
   assert(rows.len() == 12)
   rows
 }
@@ -184,6 +184,85 @@ Reusing the installation reduced median paired workflow time by
 preceded reuse, so these differences may include cache warming.
 Sharing the prefix let independent projects reuse the package. Recording
 the module let them also skip the provider search.
+
+#pagebreak(weak: true)
+== Compiled dependencies and runtime versions <sec-zlib>
+
+The sampler uses a header-only library. For a shared library, two further
+questions arise. How much time does compiling and installing the dependency
+add to the first build? Does the executable load the requested version
+when launched from a new shell?
+
+*Workload.* We chose zlib because the host already provided a different
+version. Both workflows requested the stock EasyBuild recipe for zlib
+1.3.2. The system library was version 1.4. The test program compressed a
+deterministic 64 KiB buffer, decompressed it and compared every byte with
+the input. It reported the version in the header (`ZLIB_VERSION`) and
+the version returned by the loaded library (`zlibVersion()`) @zlib-manual.
+
+*Protocol.* We repeated the two explicit workflows from @sec-hpc-modules.
+An unpinned search could legitimately use the host package. We therefore
+specified the version in both workflows. EasyBuild used its system
+toolchain with GCC 16.2.1 to build zlib with two jobs. Both workflows
+compiled the application with Clang 23.1.7. We staged the source archive
+and GNU `config.guess` before timing and checked their SHA-256 digests.
+After one warm-up block, we ran 12 blocks of two fresh installations and
+two reuse trials. Both orders occurred six times in each phase.
+
+#let zlib = json("eval/hpc/roundtrip.json").samples
+#let zrun(tool, phase) = runs(tool, phase, data: zlib)
+#let zrow(name, tool) = {
+  let fresh = zrun(tool, "install")
+  let reuse = zrun(tool, "reuse")
+  (name, interval(fresh.map(r => r.ms)), interval(fresh.map(r => 1000 * r.eb_build_s)),
+   interval(reuse.map(r => r.ms)))
+}
+#figure(
+  table(
+    columns: (1fr, auto, auto, auto),
+    align: (left, right, right, right),
+    table.header[*Workflow*][*First build*][*Of which zlib*][*Reuse*],
+    ..zrow([Bash, Lmod and Make], "shell"),
+    ..zrow([#easypp with pinned module], "pinned"),
+  ),
+  caption: [Median wall times in milliseconds (25th–75th percentiles).
+    First build includes the time EasyBuild reports for the zlib recipe.
+    Reuse builds the application again using the same installed library.],
+) <tab-zlib>
+
+#let saving(tool) = paired(zrun(tool, "install"), zrun(tool, "reuse"), r => r.ms)
+#let share(tool) = {
+  let shares = zrun(tool, "install").map(r => 100 * (r.eb_build_s * 1000) / r.ms)
+  calc.round(quantile(shares, .5))
+}
+*Installation cost.* The median share of first-build time spent inside
+the zlib recipe was #share("shell")% for the shell workflow and
+#share("pinned")% for #easypp. We computed the fraction per trial before
+taking the median. Reuse shortened the workflows by a paired median of
+#saving("shell") ms and #saving("pinned") ms, respectively (@tab-zlib).
+The header, shared object and module file retained their inode numbers
+and change timestamps in every reuse trial. The first-build interval
+also includes starting EasyBuild and, for #easypp, checking its plan.
+
+*Variation across blocks.* The middle half of the timings in @tab-zlib
+omits a slowdown shared by both workflows. EasyBuild reported 5.05–5.32 s
+for the recipe in the first ten blocks and 7.46–8.50 s in the final two.
+We retained all observations. The measurements do not identify the cause
+of the slowdown.
+
+*Runtime check.* We verified the installed header path in all 48 compiler
+dependency files. Outside the timer, we launched each executable twice.
+Direct execution in a clean environment loaded the host's zlib 1.4.
+For the second launch the baseline explicitly loaded `zlib/1.3.2`
+through Lmod. `easypp run --no-provision --release` restored the module
+from `hpc.conf`. Both procedures selected version 1.3.2 in every trial,
+with no change to the executable's modification time.
+
+All 96 executions recovered the original bytes. A test of the output
+alone would have missed the version change. Here Lmod added the library
+directory to `LD_LIBRARY_PATH`, which affects the dynamic loader's
+search @ld-so. Recording both versions makes that difference observable
+even when the two libraries agree on the result.
 
 #pagebreak(weak: true)
 == Queued revisions and storage <sec-retention>
