@@ -22,7 +22,10 @@ exec clang "$@"
     p.write("lmod", r#"#!/bin/sh
 case "$2 $3" in
     'use '*) echo use >> calls; echo 'export MODULEPATH="$EASYBUILD_PREFIX/modules/all:$MODULEPATH"' ;;
-    'load fixture/1') echo load >> calls; echo 'export LOADEDMODULES=fixture/1 CPATH="$PWD/include"' ;;
+    'load fixture/1')
+        echo load >> calls
+        echo 'export LOADEDMODULES=fixture/1 CPATH="$PWD/include"'
+        echo 'export _LMFILES_="$EASYBUILD_PREFIX/modules/all/fixture/1.lua"' ;;
     *) exit 1 ;;
 esac
 "#);
@@ -30,22 +33,16 @@ esac
         fs::set_permissions(p.dir.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
     }
     let modules = p.dir.join("prefix/modules/all");
-    let run = |paths: &str, extra: &[&str]| {
-        let output = Command::new(easypp())
+    let run = |paths: &str, args: &[&str]| {
+        let output = p
+            .cached_toolchain()
             .current_dir(&p.dir)
-            .args(["run", "--release", "--no-provision"])
-            .args(extra)
-            .env("CC", p.dir.join("clang"))
-            .env("CXX", "clang++")
+            .args(["--release", "--no-provision"])
+            .args(args)
             .env("LMOD_CMD", p.dir.join("lmod"))
             .env("MODULEPATH", paths)
             .env_remove("LOADEDMODULES")
             .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
-            .env("XDG_CACHE_HOME", p.dir.join("cache"))
-            .env_remove("CFLAGS")
-            .env_remove("CXXFLAGS")
-            .env_remove("CPPFLAGS")
-            .env_remove("LDFLAGS")
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", text(&output));
@@ -55,13 +52,16 @@ esac
             .count()
     };
     let first = modules.to_str().unwrap();
-    assert_eq!(run(first, &[]), 1);
-    assert_eq!(run(first, &[]), 1);
-    assert_eq!(run(first, &["--no-cache"]), 3);
-    assert_eq!(run(&format!("/site:{first}"), &[]), 4);
+    assert_eq!(run(first, &["run"]), 1);
+    assert_eq!(run(first, &["run"]), 1);
+    p.write("prefix/modules/all/fixture/1.lua", "-- updated module\n");
+    assert_eq!(run(first, &["run"]), 2);
+    assert_eq!(run(first, &["run", "--no-cache"]), 4);
+    assert_eq!(run(first, &["build", "--report"]), 6);
+    assert_eq!(run(&format!("/site:{first}"), &["run"]), 7);
     assert_eq!(
         fs::read_to_string(p.dir.join("calls")).unwrap(),
-        "load\nload\nload\nuse\nload\n"
+        "load\nload\nload\nload\nload\nuse\nload\n"
     );
 }
 
@@ -412,6 +412,14 @@ esac
     assert!(!recorded.contains("math/Transform/2"), "{recorded}");
     let replayed = run();
     assert!(replayed.status.success(), "{}", text(&replayed));
+
+    // Applying a pin restarts easypp before it discovers the remaining headers.
+    p.write("hpc.conf", "[lmod]\nmodules = [\"io/Archive/1\"]\n");
+    let partial = run();
+    assert!(partial.status.success(), "{}", text(&partial));
+    let merged = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
+    assert_eq!(merged.matches("io/Archive/1").count(), 1);
+    assert!(merged.contains("math/Transform/1"), "{merged}");
 
     p.remove("hpc.conf");
     p.write("allow-second", "");

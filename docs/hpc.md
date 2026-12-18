@@ -271,6 +271,20 @@ toolchain available when replaying the file. Edit the listed modules to
 choose a different provider. easypp uses an existing file for builds and runs
 and preserves your edits.
 
+For repeated experiments, keep the same EasyBuild prefix on compatible
+nodes and retain `hpc.conf`. The prefix lets new checkouts reuse the installed
+software. The file lets easypp load the selected providers directly and
+continue discovery for any new dependencies. Launch with `easypp run` or
+load the same modules before starting the executable directly. A fresh
+shell can otherwise load a different version of a shared library.
+
+On native builds, the initial header check and the build can share
+compiler and package discovery data for the active module stack.
+Changing a tracked modulefile or recipe invalidates that data. Use
+`--no-cache` to force fresh detection. A build with `--report` also
+detects the environment afresh. Candidate modules still undergo the
+compiler and linker checks before selection.
+
 ```toml
 [lmod]
 modules = ["mpi/OpenMPI/4.1.6-GCC-13.2.0", "system/CUDA/12.6.0"]

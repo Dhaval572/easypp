@@ -89,6 +89,33 @@ impl Project {
             .unwrap()
     }
 
+    /// Host discovery is shared only for a toolchain without project-specific flags.
+    pub(super) fn cached_toolchain(&self) -> Command {
+        let mut command = Command::new(easypp());
+        for name in [
+            "CPPFLAGS",
+            "CFLAGS",
+            "CXXFLAGS",
+            "LDFLAGS",
+            "CPATH",
+            "C_INCLUDE_PATH",
+            "CPLUS_INCLUDE_PATH",
+            "LIBRARY_PATH",
+            "PKG_CONFIG_PATH",
+            "COMPILER_PATH",
+            "SDKROOT",
+            "GCC_EXEC_PREFIX",
+        ] {
+            command.env_remove(name);
+        }
+        command
+            .env("XDG_CACHE_HOME", self.dir.join("cache"))
+            .env("CC", self.dir.join("clang"))
+            .env("CXX", "clang++")
+            .env("PKG_CONFIG_LIBDIR", self.dir.join("pc"));
+        command
+    }
+
     pub(super) fn ok(&self, args: &[&str]) -> String {
         let out = self.run(args);
         assert!(

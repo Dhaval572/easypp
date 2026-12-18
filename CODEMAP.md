@@ -18,7 +18,7 @@ flowchart TD
     cli --> build & deps & core & hpc & platforms
     build --> deps & core
     deps --> core
-    hpc --> core
+    hpc --> core & deps
     platforms --> build & core
 ```
 
@@ -28,7 +28,7 @@ flowchart TD
 | `easypp-deps` | `system` maps headers to libraries and flags. `conan` prepares package metadata. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
 | `easypp-build` | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
 | `easypp-platforms` | `firmware` builds board images. `kernel` delegates module builds to Kbuild and assembles the QEMU kernel-test guest. [Crate modules](crates/platforms/src/lib.rs) |
-| `easypp-hpc` | `hpc` discovers CUDA and MPI modules and replays `hpc.conf`. `slurm` manages allocations, builds on one task, and generates or reuses the project launcher. [Crate modules](crates/hpc/src/lib.rs) |
+| `easypp-hpc` | `hpc` replays `hpc.conf`. `discovery` checks headers and tools against the active stack, then probes candidate modules. `slurm` manages allocations, builds on one task, and generates or reuses the project launcher. [Crate modules](crates/hpc/src/lib.rs) |
 
 ## From command to executable
 
@@ -37,7 +37,10 @@ flowchart TD
    the job step starts before the lock so its ranks can enter the build path.
    The CLI installs missing or stale Conan dependencies before loading the
    project for build, run, test, debug, or install. [CLI dispatch](src/main.rs)
-2. **Discovery.** `project::load` opens the discovery cache when enabled
+2. **Discovery.** Native HPC builds apply pinned modules before checking
+   for missing dependencies. The [header probe](crates/hpc/src/discovery.rs)
+   and native build can share the [host snapshot](crates/deps/src/system/discovery.rs).
+   `project::load_selected` opens the project cache when enabled
    and calls `discover`. The latter turns `src/libs`, `src/bin`, `src/tests`, and
    `src/thirdparty` into a `Project`, classifies includes as project or
    system dependencies, and computes library order. [Project discovery](crates/build/src/project.rs)
