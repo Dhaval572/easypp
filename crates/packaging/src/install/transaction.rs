@@ -285,9 +285,7 @@ fn plan_removals(
         let Some(stat) = file_stat(&dir, name)? else {
             continue;
         };
-        if fstat(&dir)?.st_uid != owner
-            || Signature::read(&dir, name, stat)? != Some(file.signature)
-        {
+        if fstat(&dir)?.st_uid != owner || !file.signature.matches(&dir, name, stat)? {
             count.preserved += 1;
             continue;
         }
@@ -613,7 +611,7 @@ fn publish(
                 io::Error::other(format!("{} disappeared before removal", path.display()))
             })?;
             if Some(Identity::from(current)) != record.original
-                || Signature::read(&dir, name, current)?.as_ref() != Some(signature)
+                || !signature.matches(&dir, name, current)?
             {
                 return Err(io::Error::other(format!(
                     "{} changed before removal",

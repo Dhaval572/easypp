@@ -339,7 +339,7 @@ fn uninstall_keeps_modified_transferred_and_untracked_files() {
     fs::write(prefix.join("bin/manual"), "manual install").unwrap();
     fs::set_permissions(
         prefix.join("lib/libmodified.a"),
-        fs::Permissions::from_mode(0o600),
+        fs::Permissions::from_mode(0o000),
     )
     .unwrap();
     fs::rename(prefix.join("share/sub"), prefix.join("moved")).unwrap();

@@ -69,6 +69,13 @@ impl Manifest {
 }
 
 impl Signature {
+    pub(super) fn matches(self, dir: &OwnedFd, name: &OsStr, stat: Stat) -> io::Result<bool> {
+        // A permission or ownership change can also prevent opening the file.
+        Ok(stat.st_mode == self.mode
+            && stat.st_uid == self.owner
+            && Self::read(dir, name, stat)? == Some(self))
+    }
+
     pub(super) fn read(dir: &OwnedFd, name: &OsStr, stat: Stat) -> io::Result<Option<Self>> {
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
             return Ok(None);
