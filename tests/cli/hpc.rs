@@ -1,6 +1,68 @@
 use super::support::*;
 
 #[test]
+fn module_probes_share_expanded_flags_for_pinned_headers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("module-pkg-flags");
+    p.write("include/one.h", "").write("include/two.h", "");
+    p.write(
+        "pc/base.pc",
+        "Name: base\nDescription: Headers\nVersion: 1\nCflags: -I${pcfiledir}/../include\n",
+    );
+    p.write(
+        "pc/sdk.pc",
+        "Name: sdk\nDescription: SDK\nVersion: 1\nRequires: base\n",
+    );
+    p.write(
+        "tools/pkg-config",
+        r#"#!/bin/sh
+if [ "$2" = sdk ]; then echo "$1" >> calls; fi
+PATH="$ORIGINAL_PATH" exec pkg-config "$@"
+"#,
+    );
+    fs::set_permissions(
+        p.dir.join("tools/pkg-config"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let probe = || {
+        let out = p
+            .cached_toolchain()
+            .current_dir(&p.dir)
+            .env("CC", "clang")
+            .env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(p.dir.join("tools")).chain(std::env::split_paths(&path)),
+                )
+                .unwrap(),
+            )
+            .env("ORIGINAL_PATH", &path)
+            .env(
+                "EASYPP_HEADER_PROVIDERS",
+                r#"{"one.h":"sdk","two.h":"sdk"}"#,
+            )
+            .args(["hpc-probe", "--link", "--", "one.h", "two.h"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(probe(), r#"["one.h","two.h"]"#);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("calls")).unwrap(),
+        "--cflags\n--libs\n"
+    );
+    p.write("pc/sdk.pc", "Name: sdk\nDescription: SDK\nVersion: 1\nCflags: -I${pcfiledir}/../include\nRequires: missing-sdk-fixture\n");
+    assert_eq!(probe(), "[]");
+}
+
+#[test]
 fn module_search_paths_follow_new_and_redirected_sdk_directories() {
     use std::os::unix::fs::symlink;
 

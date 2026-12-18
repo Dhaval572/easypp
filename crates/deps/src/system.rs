@@ -191,6 +191,12 @@ fn flag_dirs<'a>(flags: &'a [String], prefix: &'a str) -> impl Iterator<Item = &
         .map(Path::new)
 }
 
+fn header_in_flags(flags: &[String], include: &str) -> Option<PathBuf> {
+    flag_dirs(flags, "-I")
+        .map(|dir| dir.join(include))
+        .find(|path| path.is_file())
+}
+
 impl Package {
     fn has_header(&self, include: &str) -> bool {
         self.include_dirs
@@ -328,22 +334,20 @@ impl System {
 
     /// Check whether the current compiler and dependency resolver can use a header.
     pub fn has_header(&self, include: &str) -> bool {
-        if self.check_header_provider(include).is_err() {
-            return false;
+        if let Some(name) = pinned_provider(include) {
+            // A pin can expose headers through Requires, which the raw .pc
+            // reader cannot see. Use the same expanded flags as the build.
+            return self.by_exact_name.contains_key(name)
+                && self
+                    .try_flags_for(name)
+                    .is_ok_and(|(flags, _)| header_in_flags(&flags, include).is_some());
         }
         let compiler_header = self.compiler_header_dir(include).is_some();
         match self.resolve(include) {
             Some(SysDep::Pkg(name)) => {
-                (compiler_header
-                    || self
-                        .snapshot
-                        .packages
-                        .iter()
-                        .any(|package| package.name == name && package.has_header(include)))
-                    && (!self.snapshot.pkg_config
-                        || crate::kde::is_native(&name)
-                        || crate::qt::private_module(&name).is_some()
-                        || query_pkg_flags(&name, pkg_config_command).is_ok())
+                let package = &self.snapshot.packages[self.by_exact_name[&name]];
+                (compiler_header || package.has_header(include))
+                    && self.try_flags_for(&name).is_ok()
             }
             // A standalone mpi.h does not identify a usable MPI installation.
             _ => compiler_header && include != "mpi.h",
@@ -429,7 +433,7 @@ impl System {
         matches.sort_by(compare_header_matches);
         let provider_header = pinned_provider(include)
             .filter(|_| selected.is_some())
-            .and_then(|name| self.pinned_header(include, name))
+            .and_then(|name| header_in_flags(&self.flags_for(name).0, include))
             .or_else(|| {
                 matches
                     .iter()
@@ -702,12 +706,6 @@ impl System {
         )
     }
 
-    fn pinned_header(&self, include: &str, name: &str) -> Option<PathBuf> {
-        flag_dirs(&self.flags_for(name).0, "-I")
-            .map(|dir| dir.join(include))
-            .find(|path| path.is_file())
-    }
-
     pub fn check_header_provider(&self, include: &str) -> Result<(), String> {
         let Some(name) = pinned_provider(include) else {
             return Ok(());
@@ -717,7 +715,7 @@ impl System {
                 "pkg-config package {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS is unavailable"
             ));
         }
-        if self.pinned_header(include, name).is_none() {
+        if header_in_flags(&self.flags_for(name).0, include).is_none() {
             return Err(format!(
                 "pkg-config package {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS does not expose that header through its include flags"
             ));
@@ -830,11 +828,21 @@ impl System {
     }
 
     fn flags_for(&self, name: &str) -> Flags {
+        self.try_flags_for(name).unwrap_or_else(|e| {
+            ui::warn(&format!(
+                "pkg-config failed for '{name}', using its .pc file as is: {e}"
+            ));
+            let package = &self.snapshot.packages[self.by_exact_name[name]];
+            (package.cflags.clone(), package.libs.clone())
+        })
+    }
+
+    // Probes must not mistake fallback flags for a successful pkg-config query.
+    fn try_flags_for(&self, name: &str) -> Result<Flags, String> {
         if let Some(flags) = self.pkg_flags.borrow().get(name) {
-            return flags.clone();
+            return Ok(flags.clone());
         }
         let package = &self.snapshot.packages[self.by_exact_name[name]];
-        let fallback = || (package.cflags.clone(), package.libs.clone());
         let flags = if let Some(module) = crate::qt::private_module(name) {
             let (mut cflags, libs) = self.flags_for(&format!("Qt6{module}"));
             let version = package.include_dirs[0].file_name().unwrap();
@@ -850,19 +858,14 @@ impl System {
             cflags.extend(private_includes);
             (cflags, libs)
         } else if self.snapshot.pkg_config && !crate::kde::is_native(name) {
-            query_pkg_flags(name, pkg_config_command).unwrap_or_else(|e| {
-                ui::warn(&format!(
-                    "pkg-config failed for '{name}', using its .pc file as is: {e}"
-                ));
-                fallback()
-            })
+            query_pkg_flags(name, pkg_config_command)?
         } else {
-            fallback()
+            (package.cflags.clone(), package.libs.clone())
         };
         self.pkg_flags
             .borrow_mut()
             .insert(name.to_string(), flags.clone());
-        flags
+        Ok(flags)
     }
 }
 
