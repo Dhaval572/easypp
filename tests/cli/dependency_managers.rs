@@ -964,13 +964,25 @@ esac"#,
         edited.contains("native/1") && edited.contains(&format!("[target.\"{triple}\".packages]")),
         "{edited}"
     );
-    let out = run(&["build", "-v"]);
+    let out = run(&["build", "-v", "--report"]);
     assert!(out.status.success(), "{}", text(&out));
     let target =
         easypp_core::cross::Target::new(triple.into(), Some(p.dir.join(&prefix)), false).unwrap();
-    let exe = p.dir.join(target.build_dir()).join("debug/bin/probe.exe");
-    assert!(fs::read(exe).unwrap().starts_with(b"MZ"));
-    let out = run(&["build", "--no-provision"]);
+    let debug = p.dir.join(target.build_dir()).join("debug");
+    assert!(
+        fs::read(debug.join("bin/probe.exe"))
+            .unwrap()
+            .starts_with(b"MZ")
+    );
+    let report = debug.join("build-report.json");
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    assert_eq!(data["dependencies"][0]["provider"], "mxe");
+    let out = run(&[
+        "build",
+        "--no-provision",
+        "--frozen",
+        report.to_str().unwrap(),
+    ]);
     assert!(
         out.status.success() && !text(&out).contains("Compiling"),
         "{}",

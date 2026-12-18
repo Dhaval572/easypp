@@ -353,10 +353,19 @@ fn dependency(dependency: &SysDep, opts: &Options) -> Value {
     match dependency {
         SysDep::Pkg(name) if !kde::is_native(name) => {
             let (version, metadata) = system::package_metadata(name, opts.cross.as_ref());
+            let provider = if opts
+                .cross
+                .as_ref()
+                .is_some_and(|target| target.mxe.is_some())
+            {
+                "mxe"
+            } else {
+                dependency::provider(name).unwrap_or("pkg-config")
+            };
             json!({
                 "name": name,
                 "label": label,
-                "provider": dependency::provider(name).unwrap_or("pkg-config").to_ascii_lowercase(),
+                "provider": provider.to_ascii_lowercase(),
                 "version": version,
                 "metadata": metadata,
             })
