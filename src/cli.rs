@@ -251,14 +251,10 @@ pub enum Actions {
     },
     /// Print the project's latest log or a specific job's log.
     #[cfg(target_os = "linux")]
-    Logs {
-        job: Option<String>,
-    },
+    Logs { job: Option<String> },
     /// Cancel a local or Slurm job, array or array task by ID.
     #[cfg(target_os = "linux")]
-    Cancel {
-        job: String,
-    },
+    Cancel { job: String },
     /// Build and debug a program or test with LLDB or GDB.
     #[command(after_help = "Example: easypp debug hello")]
     Debug(ProgramArgs),
@@ -325,7 +321,7 @@ pub enum Actions {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
-    
+
     Clean {
         /// Reclaim idle experiment build caches and unreferenced frozen files only.
         #[cfg(target_os = "linux")]
@@ -335,7 +331,7 @@ pub enum Actions {
         #[cfg(target_os = "linux")]
         #[arg(long, requires = "unused")]
         dry_run: bool,
-    }
+    },
 }
 
 #[cfg(target_os = "linux")]
