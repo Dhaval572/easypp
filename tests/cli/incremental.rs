@@ -811,3 +811,45 @@ fn build_explains_real_rebuilds_without_exposing_flag_values() {
     );
     assert!(!build().contains("Rebuilding"));
 }
+
+#[test]
+fn replacing_the_compiler_during_a_build_invalidates_its_object() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("compiler-upgrade");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nint main(void){printf(\"value=%d\\n\",VALUE);}\n",
+    )
+    .write(
+        "tools/clang",
+        r#"#!/bin/sh
+clang -DVALUE=11 "$@" || exit 1
+case " $* " in
+    *" -c src/bin/app.c "*) mv tools/new tools/clang ;;
+esac
+"#,
+    )
+    .write("tools/new", "#!/bin/sh\nexec clang -DVALUE=42 \"$@\"\n");
+    for name in ["tools/clang", "tools/new"] {
+        fs::set_permissions(p.dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let run = || {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .args(["run", "--release"])
+            .env("CC", p.dir.join("tools/clang"))
+            .env("CCACHE_DISABLE", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    assert!(run().contains("value=11"));
+    assert!(!p.exists("tools/new"));
+    let rebuilt = run();
+    assert!(
+        rebuilt.contains("value=42") && rebuilt.contains("Compiling"),
+        "{rebuilt}"
+    );
+    assert!(!run().contains("Compiling"));
+}

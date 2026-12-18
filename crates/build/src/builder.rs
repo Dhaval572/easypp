@@ -698,7 +698,7 @@ pub fn run_step(
     opts: &Options,
     step: Step<'_>,
 ) -> Result<(), String> {
-    let started = SystemTime::now();
+    let invocation = Invocation::start(cmd);
     let out = run_command(
         output,
         additional_outputs,
@@ -724,7 +724,7 @@ pub fn run_step(
             output.display()
         ));
     }
-    record_outputs(output, additional_outputs, cmd, started)
+    invocation.record(output, additional_outputs)
 }
 
 /// Publish a byte-for-byte copy using the same output and stamp checks as other steps.
@@ -735,7 +735,7 @@ pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), S
     }
     ui::status("Copying", &output.display().to_string());
     prepare_outputs(output, &[])?;
-    let started = SystemTime::now();
+    let invocation = Invocation::start(&cmd);
     let bytes = fs::read(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
     generated::publish_bytes(output, &bytes, false).map_err(|e| {
         format!(
@@ -744,7 +744,7 @@ pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), S
             output.display()
         )
     })?;
-    record_outputs(output, &[], &cmd, started)
+    invocation.record(output, &[])
 }
 
 fn print_diagnostics(out: &Output, capture_stdout: bool) {
@@ -898,27 +898,40 @@ fn prepare_outputs(output: &Path, additional_outputs: &[PathBuf]) -> Result<(), 
     Ok(())
 }
 
-fn record_outputs(
-    output: &Path,
-    additional_outputs: &[PathBuf],
-    cmd: &[impl AsRef<OsStr>],
+// A tool can be replaced while it runs. Associate the result with the
+// invocation we started, even if a different binary now occupies its path.
+struct Invocation<'a> {
+    program: &'a OsStr,
     started: SystemTime,
-) -> Result<(), String> {
-    let state = output_state(output, additional_outputs)
-        .map_err(|e| format!("`{}` {e}", cmd[0].as_ref().to_string_lossy()))?;
-    // An input edited after the compiler read it can still be older than
-    // the object. Use the start of the command as the cutoff on the next build.
-    let started = started
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let stamp = stamp_path(output);
-    generated::publish(
-        &stamp,
-        &format!("{state:016x} {started}\n{}", command_stamp(cmd)),
-        true,
-    )
-    .map_err(|e| format!("cannot record command stamp {}: {e}", stamp.display()))
+    stamp: String,
+}
+
+impl<'a> Invocation<'a> {
+    fn start(cmd: &'a [impl AsRef<OsStr>]) -> Self {
+        Self {
+            program: cmd[0].as_ref(),
+            started: SystemTime::now(),
+            stamp: command_stamp(cmd),
+        }
+    }
+
+    fn record(self, output: &Path, additional_outputs: &[PathBuf]) -> Result<(), String> {
+        let state = output_state(output, additional_outputs)
+            .map_err(|e| format!("`{}` {e}", self.program.to_string_lossy()))?;
+        // A header edited during compilation can be older than the object.
+        let started = self
+            .started
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = stamp_path(output);
+        generated::publish(
+            &path,
+            &format!("{state:016x} {started}\n{}", self.stamp),
+            true,
+        )
+        .map_err(|e| format!("cannot record command stamp {}: {e}", path.display()))
+    }
 }
 
 // The depfile and module interface are part of the same compiler invocation.
