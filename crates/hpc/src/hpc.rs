@@ -7,7 +7,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 impl Config {
-    fn replay(&self, environment: &mut Environment, provision: bool) -> Result<(), String> {
+    fn replay(
+        &self,
+        environment: &mut Environment,
+        provision_root: Option<&Path>,
+    ) -> Result<(), String> {
         if self
             .lmod
             .modules
@@ -41,17 +45,16 @@ impl Config {
                     if ran_install || self.easybuild.recipes.is_empty() {
                         return Err(error);
                     }
-                    if !provision {
+                    let Some(root) = provision_root else {
                         return Err(format!(
                             "{error}\nEasyBuild provisioning is disabled by --no-provision. Install the modules recorded in hpc.conf before retrying."
                         ));
-                    }
+                    };
                     if !active.missing(&lmod, name) {
                         return Err(error);
                     }
                     // Run eb with the original toolchain, before any partial replay.
-                    let root = std::env::current_dir().map_err(|error| error.to_string())?;
-                    let easybuild = EasyBuild::new(&prepared, &root)?;
+                    let easybuild = EasyBuild::new(&prepared, root)?;
                     ran_install = easybuild.provision(&self.easybuild.recipes, name)?;
                     active
                         .use_first(&lmod, &easybuild.module_path())?
@@ -103,7 +106,7 @@ pub(super) fn replay_stack(modules: Vec<String>, path: Option<&str>) -> Result<(
         lmod: Lmod { modules },
         ..Config::default()
     }
-    .replay(&mut environment, false)?;
+    .replay(&mut environment, None)?;
     environment.reexec()
 }
 
@@ -153,7 +156,7 @@ pub fn resolve(
         environment.set("EASYBUILD_PREFIX", prefix);
     }
     if let Some(config) = Config::read(root)? {
-        config.replay(&mut environment, opts.provision)?;
+        config.replay(&mut environment, opts.provision.then_some(root))?;
     }
     // Probe once, after the pinned stack has become the process environment.
     // Discovery still runs for dependencies not covered by hpc.conf.

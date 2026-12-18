@@ -210,11 +210,11 @@ touch "$EASYBUILD_PREFIX/modules/all/second"
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let run = |expected, extra: &[&str]| {
+    let run_from = |dir: &Path, expected, extra: &[&str]| {
         Command::new(easypp())
             .args(["run", "--release"])
             .args(extra)
-            .current_dir(&p.dir)
+            .current_dir(dir)
             .env("LMOD_CMD", p.dir.join("tools/lmod"))
             .env("PATH", &path)
             .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
@@ -233,6 +233,7 @@ touch "$EASYBUILD_PREFIX/modules/all/second"
             .output()
             .unwrap()
     };
+    let run = |expected, extra: &[&str]| run_from(&p.dir, expected, extra);
     let first = run(1, &["--no-provision"]);
     assert!(first.status.success(), "{}", text(&first));
     let generated = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
@@ -272,10 +273,16 @@ touch "$EASYBUILD_PREFIX/modules/all/second"
         assert!(!p.exists("easybuild-calls"), "{}", text(&failed));
         p.remove(marker);
     }
+    // Recipe names in hpc.conf must resolve from the project root even
+    // when the user runs easypp inside a source directory.
     p.write("wrong-plan", "");
-    let unrelated = run(2, &[]);
+    let unrelated = run_from(&p.dir.join("src"), 2, &[]);
     assert!(!unrelated.status.success(), "{}", text(&unrelated));
-    assert!(text(&unrelated).contains("mpi/OpenMPI/3"));
+    assert!(
+        text(&unrelated).contains("does not install missing module mpi/OpenMPI/3"),
+        "{}",
+        text(&unrelated)
+    );
     assert_eq!(
         fs::read_to_string(p.dir.join("easybuild-calls")).unwrap(),
         "dry-run\n"

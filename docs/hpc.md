@@ -280,7 +280,9 @@ shell can otherwise load a different version of a shared library.
 
 On native builds, the initial header check and the build can share
 compiler and package discovery data for the active module stack.
-Changing a tracked modulefile or recipe invalidates that data. Use
+Changing a tracked modulefile or recipe invalidates that data. Easypp also
+checks whether a compiler search directory such as a `CPATH` entry has
+appeared or now points to a different SDK. Use
 `--no-cache` to force fresh detection. A build with `--report` also
 detects the environment afresh. Candidate modules still undergo the
 compiler and linker checks before selection.
@@ -295,11 +297,15 @@ recipes = []
 
 For modules you want EasyBuild to provision, list the exact `.eb` recipe
 filenames in `easybuild.recipes` and their resulting module names in
-`lmod.modules`.
+`lmod.modules`. Easypp runs EasyBuild from the directory containing
+`hpc.conf`, even when you start the build from a subdirectory.
 During replay, easypp preserves active modules and stops if a load would
 displace one. If a load fails, easypp checks `module is-avail`. Only a
 confirmed missing module triggers a dry run of the listed recipes. The
 plan must include that exact module among the pending installations.
+If another job has already installed it, easypp retries the load and
+continues checking the remaining modules. It runs the installation at
+most once for the listed recipes during replay.
 Easypp uses an explicit `EASYBUILD_PREFIX` unchanged. The default is
 `~/.local/easybuild` outside Slurm. Inside a Slurm job the default adds
 a subdirectory keyed by CPU architecture, model and features. This keeps
