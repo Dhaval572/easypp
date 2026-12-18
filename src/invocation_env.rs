@@ -14,17 +14,27 @@ use std::process::Command;
 // unrelated processes that start easypp with their own arguments.
 pub(crate) const REEXEC_ARGUMENT: &str = "--easypp-environment-loaded";
 
-pub(crate) fn apply(explicit: Option<&Path>) -> Result<(), String> {
-    let current = env::current_dir().map_err(|error| error.to_string())?;
+fn assignments(
+    root: Option<&Path>,
+    explicit: Option<&Path>,
+) -> Result<BTreeMap<String, String>, String> {
     let mut values = BTreeMap::new();
-    if let Ok(root) = layout::find_root(&current) {
+    if let Some(root) = root {
         values = read(&root.join(".env"), false)?;
     }
     if let Some(path) = explicit {
         values.extend(read(path, true)?);
     }
+    Ok(values)
+}
+
+fn command(values: BTreeMap<String, String>) -> Result<Command, String> {
+    let executable =
+        env::current_exe().map_err(|error| format!("cannot locate easypp: {error}"))?;
+    let mut command = Command::new(executable);
+    command.arg(REEXEC_ARGUMENT).args(env::args_os().skip(1));
     if values.is_empty() {
-        return Ok(());
+        return Ok(command);
     }
     let mut hash = Sha256::new();
     for (name, value) in &values {
@@ -34,14 +44,24 @@ pub(crate) fn apply(explicit: Option<&Path>) -> Result<(), String> {
         hash.update([0]);
     }
 
-    let executable =
-        env::current_exe().map_err(|error| format!("cannot locate easypp: {error}"))?;
-    let mut command = Command::new(executable);
     command
-        .arg(REEXEC_ARGUMENT)
-        .args(env::args_os().skip(1))
         .envs(values)
         .env(toolchain::ENV_FILE_ID, format!("{:x}", hash.finalize()));
+    Ok(command)
+}
+
+pub(crate) fn watch_command(root: &Path, explicit: Option<&Path>) -> Result<Command, String> {
+    command(assignments(Some(root), explicit)?)
+}
+
+pub(crate) fn apply(explicit: Option<&Path>) -> Result<(), String> {
+    let current = env::current_dir().map_err(|error| error.to_string())?;
+    let root = layout::find_root(&current).ok();
+    let values = assignments(root.as_deref(), explicit)?;
+    if values.is_empty() {
+        return Ok(());
+    }
+    let mut command = command(values)?;
     #[cfg(unix)]
     let error = command.exec();
     #[cfg(not(unix))]

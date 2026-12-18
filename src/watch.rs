@@ -14,15 +14,67 @@ use easypp_build::{builder, project};
 use easypp_core::{layout::walk_all, options::Options, process, project_config, ui};
 use easypp_deps::dependency::{self, sources};
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 const INTERVAL: Duration = Duration::from_millis(500);
 
 type Listing = Vec<(PathBuf, Option<SystemTime>, u64)>;
 
-/// Runs until interrupted (Ctrl+C).
-pub fn run(root: &Path, opts: &mut Options) -> ! {
+/// Toolchain discovery caches process-wide settings. Start each profile from
+/// the original shell so dropping an assignment also removes its effect.
+pub fn supervise(explicit: Option<&Path>) -> Result<ExitCode, String> {
+    let current = std::env::current_dir().map_err(|e| e.to_string())?;
+    let root = easypp_core::layout::find_root(&current)?;
+    let default = root.join(".env");
+    let stamps = || [Some(default.as_path()), explicit].map(process::file_stamp);
+    let mut first = true;
+    loop {
+        let before = stamps();
+        let mut worker = match crate::invocation_env::watch_command(&root, explicit) {
+            Ok(mut command) => Some(
+                command
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("cannot start watch: {e}"))?,
+            ),
+            Err(error) if !first => {
+                ui::error(&error);
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        while stamps() == before {
+            if let Some(child) = &mut worker
+                && let Some(status) = child.try_wait().map_err(|e| e.to_string())?
+            {
+                // A valid assignment may still contain invalid compiler flags.
+                if first || status.code() != Some(1) {
+                    return Ok(process::exit_code(status));
+                }
+                ui::status("Waiting", "edit the environment files to retry");
+                worker = None;
+            }
+            std::thread::sleep(INTERVAL);
+        }
+        if let Some(mut child) = worker {
+            // wait closes stdin first. Finish any active refresh before starting another.
+            child.wait().map_err(|e| e.to_string())?;
+        }
+        first = false;
+    }
+}
+
+pub fn run(root: &Path, opts: &mut Options) {
+    // EOF also stops us if an editor terminates the supervisor.
+    let (shutdown, stopped) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read(&mut [0]);
+        let _ = shutdown.send(());
+    });
     ui::status(
         "Watching",
         &format!("{}/src (Ctrl+C to stop)", root.display()),
@@ -54,7 +106,9 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
             }
             last = Some(now);
         }
-        std::thread::sleep(INTERVAL);
+        if stopped.recv_timeout(INTERVAL).is_ok() {
+            return;
+        }
     }
 }
 

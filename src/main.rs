@@ -158,6 +158,9 @@ fn run() -> Result<ExitCode, String> {
         _ => {}
     }
     if !reapplied {
+        if matches!(action, Actions::Watch) {
+            return watch::supervise(env.as_deref());
+        }
         invocation_env::apply(env.as_deref())?;
     }
     let mut results = match &action {
@@ -504,6 +507,7 @@ fn run_action(
     if matches!(action, Actions::Watch) {
         opts.release_project();
         watch::run(&root, &mut opts);
+        return Ok(ExitCode::SUCCESS);
     }
     let add_package = matches!(
         action,

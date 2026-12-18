@@ -1,6 +1,35 @@
 use super::support::*;
 
 #[test]
+fn watch_reloads_environment_files_and_restores_inherited_flags() {
+    let p = Project::temporary("watch-env");
+    p.write("src/bin/check.c", "int main(void) { return 0; }\n")
+        .write(".env", "CFLAGS=-DFROM_PROJECT\n")
+        .write("profile.env", "CFLAGS=-DFROM_PROFILE\n");
+    let mut command = Command::new(easypp());
+    command
+        .current_dir(p.dir.join("src/bin"))
+        .env("CFLAGS", "-DFROM_SHELL")
+        .args(["--env", "../../profile.env"]);
+    let mut watch = Watch::start(&p, command);
+    let db = || fs::read_to_string(p.dir.join("compile_commands.json")).unwrap_or_default();
+    watch.until(|_| db().contains("-DFROM_PROFILE"));
+    let previous = db();
+    p.write("profile.env", "CFLAGS='unfinished\n");
+    watch.until(|log| log.contains("unterminated quoted value"));
+    assert_eq!(db(), previous);
+    p.write("profile.env", "CFLAGS=-DNAME='unfinished\n");
+    watch.until(|log| log.contains("invalid quoting in CFLAGS") && log.contains("Waiting"));
+    assert_eq!(db(), previous);
+    p.write("profile.env", "# inherit the project profile\n");
+    watch.until(|_| db().contains("-DFROM_PROJECT"));
+    p.remove(".env");
+    watch.until(|_| db().contains("-DFROM_SHELL"));
+    p.write(".env", "CFLAGS=-DFROM_NEW_PROJECT\n");
+    watch.until(|_| db().contains("-DFROM_NEW_PROJECT"));
+}
+
+#[test]
 fn watch_refreshes_external_pkg_config_flags_and_search_order() {
     if !have("pkg-config") {
         return;

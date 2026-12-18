@@ -149,8 +149,10 @@ pub(super) struct Watch {
 impl Watch {
     pub(super) fn start(p: &Project, mut command: Command) -> Self {
         let log = p.dir.join("watch.log");
+        if command.get_current_dir().is_none() {
+            command.current_dir(&p.dir);
+        }
         let child = command
-            .current_dir(&p.dir)
             .args(["watch", "--release"])
             .stderr(fs::File::create(&log).unwrap())
             .spawn()

@@ -446,6 +446,10 @@ To select the settings from a separate file for one build, run
   edit: adding a file, a library or a system `#include` updates it within half
   a second, without building. In Qt projects it also runs moc, uic and rcc, so
   a new `ui_form.h` exists as soon as `form.ui` is saved.
+  Editing `.env` or the file selected with `--env` reloads the environment.
+  Removing an override restores the project or shell value. If you save a
+  file with an invalid assignment or misquoted flags, the watcher keeps
+  the previous compilation database until you fix it.
   The watcher rechecks `easypp.conf`, package manifests, lockfiles and
   installed package metadata. It also tracks `.pc` files in
   `PKG_CONFIG_PATH` and `PKG_CONFIG_LIBDIR` for native builds, or in the
