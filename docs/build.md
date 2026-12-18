@@ -671,6 +671,13 @@ and local files. To resolve a tag again, move its cached directory aside and
 run `easypp deps install`. Keep edits in the original working tree.
 `--no-provision` and `--frozen` fail if a copy is missing or stale.
 
+Easypp stages the entire dependency update before replacing any cached
+copies. If the process stops during replacement, the next build or
+`easypp deps install` restores the previous copies before resolving the
+current declarations. Recovery also works with `--no-provision`. If you
+changed the manifest, restore its previous version to rebuild the old
+graph offline. `easypp doctor` reports pending recovery without changing files.
+
 Build reports record each declaration, the resolved Git commit when applicable,
 and a SHA-256 digest of the copied tree. Batch submissions snapshot these
 copies so workers can build without access to the original checkouts.

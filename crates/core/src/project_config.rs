@@ -61,16 +61,18 @@ pub fn is_commit_id(id: &str) -> bool {
     id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static str> {
-    if !name
-        .as_bytes()
+pub fn is_source_name(name: &str) -> bool {
+    name.as_bytes()
         .first()
         .is_some_and(u8::is_ascii_alphanumeric)
-        || !name
+        && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        || name.ends_with('.')
-    {
+        && !name.ends_with('.')
+}
+
+fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static str> {
+    if !is_source_name(name) {
         return Err("expected a single library name");
     }
     if source

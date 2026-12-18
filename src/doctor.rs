@@ -100,7 +100,7 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
             .map_err(|e| format!("cannot enter {}: {e}", root.display()))?;
         let manager = dependency::configure(&root, opts, false)?;
         let sources = easypp_core::project_config::Sources::new(&root)?;
-        dependency::sources::prepare(&root, sources, dependency::sources::Mode::Check)?;
+        dependency::sources::prepare(&root, sources, dependency::sources::Mode::Inspect)?;
         if manager == dependency::Kind::Conan && opts.cross.is_none() {
             ok &= check_conan(&root, opts);
         } else if manager != dependency::Kind::None {

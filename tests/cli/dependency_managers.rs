@@ -525,6 +525,87 @@ fn git_manifests_cannot_import_host_files_without_a_root_override() {
 }
 
 #[test]
+fn interrupted_graph_publication_recovers_the_previous_copies_offline() {
+    let p = Project::temporary("source-recovery");
+    p.write(
+        "src/bin/check.c",
+        "#include <a.h>\n#include <b.h>\nint main(void){return A+B!=42;}\n",
+    )
+    .write(
+        "easypp.conf",
+        "[dependencies]\na={path='../a'}\nb={path='../b'}\n",
+    )
+    .write("../a/include/a.h", "#define A 11\n")
+    .write("../b/include/b.h", "#define B 31\n");
+    p.ok(&["build", "--release", "--report"]);
+    let cache = p.dir.join("src/thirdparty/.easypp");
+    // Simulate an interrupted update. One replacement was published, the
+    // second stopped after the backup, and a new dependency was added.
+    let mut journal = serde_json::Map::new();
+    for (name, replacement) in [("a", "b"), ("b", "a"), ("fresh", "a")] {
+        let scratch = format!(".update-{name}");
+        let dir = cache.join(&scratch);
+        fs::create_dir(&dir).unwrap();
+        if name != "fresh" {
+            fs::rename(cache.join(name), dir.join("old")).unwrap();
+        }
+        let src = if replacement == "b" {
+            cache.join("b")
+        } else {
+            cache.join(".update-a/old")
+        };
+        let dest = if name == "b" {
+            dir.join("new")
+        } else {
+            cache.join(name)
+        };
+        let marker = ".easypp-source.json";
+        fs::create_dir_all(dest.join("include")).unwrap();
+        fs::copy(src.join(marker), dest.join(marker)).unwrap();
+        let header = format!("include/{replacement}.h");
+        fs::copy(src.join(&header), dest.join(&header)).unwrap();
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(src.join(marker)).unwrap()).unwrap();
+        journal.insert(
+            name.into(),
+            serde_json::json!({"scratch": scratch, "record": record, "existed": name != "fresh"}),
+        );
+    }
+    let pending = cache.join(".pending.json");
+    let mut invalid = journal.clone();
+    invalid["fresh"]["scratch"] = ".update-fresh/..".into();
+    fs::write(&pending, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    assert!(
+        p.fails(&["deps", "install"])
+            .contains("invalid dependency recovery path")
+    );
+    fs::write(&pending, serde_json::to_vec(&journal).unwrap()).unwrap();
+    assert!(
+        p.fails(&["doctor", "--release"])
+            .contains("interrupted dependency update")
+    );
+    let edited = cache.join("fresh/include/a.h");
+    fs::write(&edited, "local edits").unwrap();
+    assert!(
+        p.fails(&["build", "--no-provision"])
+            .contains("modified dependency")
+    );
+    assert_eq!(fs::read_to_string(&edited).unwrap(), "local edits");
+    assert!(cache.join("a/include/b.h").exists() && pending.exists());
+    fs::write(edited, "#define A 11\n").unwrap();
+    // The first step of a previous rollback can also have completed.
+    fs::rename(cache.join("a"), cache.join(".update-a/new")).unwrap();
+    p.ok(&[
+        "build",
+        "--release",
+        "--frozen",
+        "build/release/build-report.json",
+    ]);
+    assert!(!pending.exists() && !cache.join("fresh").exists());
+    p.ok(&["run", "--release", "--no-provision"]);
+}
+
+#[test]
 fn failed_transitive_update_keeps_the_last_working_graph_offline() {
     let p = Project::temporary("source-update");
     let stable = "[dependencies]\nlib={path='../stable'}\n";
