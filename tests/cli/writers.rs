@@ -74,6 +74,70 @@ fn waiting_writer(p: &Project, args: &[&str]) -> std::process::Child {
 }
 
 #[test]
+fn waiting_frozen_build_checks_for_generators_under_the_lock() {
+    let p = Project::temporary("waiting-frozen");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n");
+    p.ok(&["build", "--release", "--report"]);
+    let held = fs::File::open(&p.dir).unwrap();
+    held.lock().unwrap();
+    let report = "../../build/release/build-report.json";
+    let build = waiting_writer(&p, &["build", "--release", "--frozen", report]);
+    p.write(
+        "easypp/generate.py",
+        "raise SystemExit('unexpected generator planning')\n",
+    );
+    drop(held);
+    let out = build.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("--frozen cannot verify projects that use easypp/generate.py"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn waiting_build_uses_the_current_source_dependency_declaration() {
+    let p = Project::temporary("waiting-source");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n")
+        .write("../one/include/version.h", "#define VERSION 1\n")
+        .write("../two/include/version.h", "#define VERSION 2\n")
+        .write("easypp.conf", "[dependencies]\nlib = {path='../one'}\n");
+    let held = fs::File::open(&p.dir).unwrap();
+    held.lock().unwrap();
+    let build = waiting_writer(&p, &["build", "--release"]);
+    p.write("easypp.conf", "[dependencies]\nlib = {path='../two'}\n");
+    drop(held);
+    let out = build.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let header = p.dir.join("src/thirdparty/.easypp/lib/include/version.h");
+    assert_eq!(fs::read_to_string(header).unwrap(), "#define VERSION 2\n");
+}
+
+#[test]
+fn waiting_submission_checks_the_current_source_dependency_declaration() {
+    let p = Project::temporary("waiting-submission");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n")
+        .write("easypp.conf", "[dependencies]\nold = {path='../old'}\n");
+    let held = fs::File::open(&p.dir).unwrap();
+    held.lock().unwrap();
+    let submit = waiting_writer(&p, &["submit", "--backend", "local", "--no-provision"]);
+    p.write(
+        "easypp.conf",
+        "[dependencies]\ncurrent = {path='../current'}\n",
+    );
+    drop(held);
+    let out = submit.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("dependencies.current"),
+        "{}",
+        text(&out)
+    );
+    assert!(!p.exists(".easypp-experiments"));
+}
+
+#[test]
 fn waiting_build_sees_the_first_manifest_published_by_deps_add() {
     let p = Project::temporary("waiting-build");
     p.write("src/bin/main.c", "int main(void) { return 0; }\n");

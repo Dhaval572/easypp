@@ -113,8 +113,10 @@ the small files. Archives always verify the contents independently.
 Reuse depends on trustworthy private records and a filesystem that
 reports changes through file metadata.
 
-Editing the original sources, changing `hpc.conf` or cleaning the checkout
-after submission leaves the queued inputs unchanged.
+Submission holds the project lock while it reads dependency declarations
+and snapshots the checkout. It releases the lock before contacting Slurm
+or starting a local worker. Editing the original sources, changing `hpc.conf`
+or cleaning the checkout after submission leaves the queued inputs unchanged.
 
 - The submission also keeps a read-only copy of the running easypp
   executable. With two or more available CPUs, easypp can snapshot the

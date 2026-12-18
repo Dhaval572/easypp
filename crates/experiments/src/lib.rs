@@ -164,6 +164,9 @@ pub fn submit(request: Submission) -> Result<String, String> {
     } = request;
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
     let root = layout::find_root(&cwd)?;
+    // Keep the manifests and the copies they select together through freeze.
+    // Release before talking to the scheduler or starting a local worker.
+    let source_lock = layout::lock(&root)?;
     if !root.join(layout::BIN_DIR).is_dir() {
         return Err("submit requires a native executable under src/bin".into());
     }
@@ -181,9 +184,6 @@ pub fn submit(request: Submission) -> Result<String, String> {
     // Capture external checkouts now, including uncommitted local changes.
     let sources = easypp_core::project_config::Sources::new(&root)?;
     use easypp_provision::dependency::sources::{self, Mode};
-    let source_lock = (!sources.is_empty())
-        .then(|| layout::lock(&root))
-        .transpose()?;
     let config = sources::prepare(&root, sources, Mode::for_build(provision))?;
     if !cluster {
         args.splice(0..0, ["--backend".into(), "local".into()]);

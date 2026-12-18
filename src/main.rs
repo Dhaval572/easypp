@@ -306,6 +306,40 @@ fn run_action(
     if selected_build && opts.board.is_some() {
         return Err("--board cannot be combined with --libs, --binaries, or --test".into());
     }
+    // Slurm must start its build step before we take the project lock.
+    #[cfg(target_os = "linux")]
+    if opts.cross.is_none()
+        && opts.board.is_none()
+        && root.join(BIN_DIR).is_dir()
+        && let Actions::Run {
+            program: args,
+            backend,
+        } = &action
+    {
+        if let Some(plan) = slurm::prepared(&root)? {
+            return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
+        }
+        if *backend != Some(cli::Backend::Local)
+            && let Some(status) = slurm::run(&root, backend.is_some())?
+        {
+            return Ok(process::exit_code(status));
+        }
+    }
+
+    // A waiting command must select targets, dependencies and generators
+    // from the same project state it will build.
+    opts.lock_project(&root)?;
+    // A concurrent local task may have published the launch plan while
+    // we waited. Recheck before installing dependencies or running hooks.
+    #[cfg(target_os = "linux")]
+    if let Actions::Run { program: args, .. } = &action
+        && slurm::experiment_bundle(&root).is_some()
+        && let Some(plan) = slurm::prepared(&root)?
+    {
+        opts.release_project();
+        return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
+    }
+
     let debug = matches!(action, Actions::Debug(_));
     let executables = match action {
         Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
@@ -376,24 +410,6 @@ fn run_action(
     } else {
         None
     };
-    #[cfg(target_os = "linux")]
-    if opts.cross.is_none()
-        && opts.board.is_none()
-        && root.join(BIN_DIR).is_dir()
-        && let Actions::Run {
-            program: args,
-            backend,
-        } = &action
-    {
-        if let Some(plan) = slurm::prepared(&root)? {
-            return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
-        }
-        if *backend != Some(cli::Backend::Local)
-            && let Some(status) = slurm::run(&root, backend.is_some())?
-        {
-            return Ok(process::exit_code(status));
-        }
-    }
     let firmware = cfg!(target_os = "linux")
         && opts.cross.is_none()
         && (opts.board.is_some() || root.join(firmware::SOURCE_DIR).is_dir())
@@ -456,7 +472,6 @@ fn run_action(
     {
         let sources = project_config::Sources::new(&root)?;
         if !sources.is_empty() {
-            opts.lock_project(&root)?;
             let mode =
                 sources::Mode::for_build(builds_project && opts.provision && expected.is_none());
             #[cfg(target_os = "linux")]
@@ -486,11 +501,6 @@ fn run_action(
         }
     }
 
-    // A previous writer may publish the first Conan manifest or replace
-    // profile metadata while we wait. Select the manager under the lock.
-    if opts.project_lock().is_none() {
-        opts.lock_project(&root)?;
-    }
     let add_package = matches!(
         action,
         Actions::Deps {
@@ -501,16 +511,6 @@ fn run_action(
     if matches!(action, Actions::Watch) {
         opts.release_project();
         watch::run(&root, &mut opts);
-    }
-    // A concurrent local task may have published the launch plan while
-    // we waited. Recheck before installing dependencies or running hooks.
-    #[cfg(target_os = "linux")]
-    if let Actions::Run { program: args, .. } = &action
-        && slurm::experiment_bundle(&root).is_some()
-        && let Some(plan) = slurm::prepared(&root)?
-    {
-        opts.release_project();
-        return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
     }
     match action {
         Actions::Deps { action } => {
@@ -550,6 +550,7 @@ fn run_action(
         dependency::ensure_installed(&root, &opts)?;
     }
     let generation = match action {
+        _ if expected.is_some() => Generation::Skip,
         _ if builds_project || matches!(action, Actions::Lint | Actions::KernelTest { .. }) => {
             Generation::Build
         }
