@@ -1,0 +1,764 @@
+{
+  "metadata": {
+    "revision": "83b869fecf4edfd7b4f22ea75489568abd656aea",
+    "catalog": "2c3b92ab9e715a695cbdf93c5406b71ecc69b38a",
+    "easypp_sha256": "5df3cac7ae14396b458d6c8287fe8bd20021f4c17ba388915dfe36a8816e0792",
+    "host": "Linux-7.3.8-arch1-1-x86_64-with-glibc2.44",
+    "cpu": "13th Gen Intel(R) Core(TM) i7-1360P",
+    "tools": {
+      "clang++": "clang version 23.1.7",
+      "cmake": "cmake version 4.5.1",
+      "make": "GNU Make 4.4.1",
+      "ninja": "1.13.2",
+      "mpirun": "mpirun (Open MPI) 5.0.11",
+      "pkg-config": "3.0.11"
+    },
+    "packages": {
+      "ompi": "5.0.11",
+      "fftw3": "3.3.11",
+      "hdf5": "2.3.0",
+      "libxxhash": "0.8.4"
+    },
+    "wrapper": "clang++ -I/usr/include -Wl,-rpath -Wl,/usr/lib -Wl,--enable-new-dtags -lmpi"
+  },
+  "projects": {
+    "stencil": {
+      "lines": {
+        "make": 5,
+        "cmake": 10,
+        "easypp": 0
+      },
+      "samples": [
+        {
+          "block": 1,
+          "tool": "make",
+          "ms": {
+            "fresh": 839.063284,
+            "unchanged": 15.835197,
+            "edit": 871.503619
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 1,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 878.700291,
+            "unchanged": 19.075764,
+            "edit": 884.268269
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 1,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1524.613094,
+            "unchanged": 2.585382,
+            "edit": 862.790941
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 2,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 878.833454,
+            "unchanged": 17.271572,
+            "edit": 873.027744
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 2,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1507.74321,
+            "unchanged": 3.065496,
+            "edit": 851.605094
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 2,
+          "tool": "make",
+          "ms": {
+            "fresh": 855.353729,
+            "unchanged": 21.715542,
+            "edit": 866.415222
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 3,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 894.623843,
+            "unchanged": 18.846272,
+            "edit": 885.980534
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 3,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1548.576997,
+            "unchanged": 4.681576,
+            "edit": 858.376038
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 3,
+          "tool": "make",
+          "ms": {
+            "fresh": 844.585291,
+            "unchanged": 25.298019,
+            "edit": 847.626191
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 4,
+          "tool": "make",
+          "ms": {
+            "fresh": 870.053607,
+            "unchanged": 18.665647,
+            "edit": 885.776112
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 4,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 874.86086,
+            "unchanged": 19.955439,
+            "edit": 866.188073
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 4,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1554.455372,
+            "unchanged": 3.327487,
+            "edit": 846.944417
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 5,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1577.649085,
+            "unchanged": 3.663603,
+            "edit": 864.673073
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 5,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 901.087917,
+            "unchanged": 22.437097,
+            "edit": 878.502359
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 5,
+          "tool": "make",
+          "ms": {
+            "fresh": 846.98243,
+            "unchanged": 24.55971,
+            "edit": 860.451493
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 6,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1554.329686,
+            "unchanged": 3.397635,
+            "edit": 870.892765
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 6,
+          "tool": "make",
+          "ms": {
+            "fresh": 869.667089,
+            "unchanged": 18.595377,
+            "edit": 880.101099
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 6,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 916.463651,
+            "unchanged": 22.004088,
+            "edit": 902.842742
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 7,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 887.002516,
+            "unchanged": 20.537655,
+            "edit": 898.705694
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 7,
+          "tool": "make",
+          "ms": {
+            "fresh": 908.987504,
+            "unchanged": 19.18939,
+            "edit": 864.362371
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 7,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1523.070562,
+            "unchanged": 3.091094,
+            "edit": 843.876511
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 8,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1624.257819,
+            "unchanged": 3.615561,
+            "edit": 848.705234
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 8,
+          "tool": "make",
+          "ms": {
+            "fresh": 875.661758,
+            "unchanged": 27.403441,
+            "edit": 873.267871
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 8,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 854.389267,
+            "unchanged": 26.472156,
+            "edit": 891.097208
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 9,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 888.164437,
+            "unchanged": 25.617434,
+            "edit": 903.505233
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 9,
+          "tool": "make",
+          "ms": {
+            "fresh": 892.927272,
+            "unchanged": 21.636656,
+            "edit": 893.690436
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 9,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1595.521561,
+            "unchanged": 4.103039,
+            "edit": 853.490733
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 10,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1586.027676,
+            "unchanged": 3.818098,
+            "edit": 851.788202
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 10,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 908.10313,
+            "unchanged": 23.023914,
+            "edit": 883.884128
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 10,
+          "tool": "make",
+          "ms": {
+            "fresh": 839.415283,
+            "unchanged": 24.132339,
+            "edit": 886.041798
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 11,
+          "tool": "make",
+          "ms": {
+            "fresh": 883.622487,
+            "unchanged": 22.933964,
+            "edit": 860.929969
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 11,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1526.400263,
+            "unchanged": 3.487921,
+            "edit": 855.850323
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 11,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 888.862921,
+            "unchanged": 25.611558,
+            "edit": 897.837887
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 12,
+          "tool": "make",
+          "ms": {
+            "fresh": 867.47484,
+            "unchanged": 18.342404,
+            "edit": 859.77582
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 12,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1545.681002,
+            "unchanged": 3.439801,
+            "edit": 846.981111
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        },
+        {
+          "block": 12,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 899.933152,
+            "unchanged": 19.607012,
+            "edit": 915.2665
+          },
+          "output": "1027 cells, 100 steps on 2 MPI ranks, max error 4.44089e-15"
+        }
+      ]
+    },
+    "spectral": {
+      "lines": {
+        "make": 12,
+        "cmake": 19,
+        "easypp": 0
+      },
+      "samples": [
+        {
+          "block": 1,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1180.124632,
+            "unchanged": 46.069283,
+            "edit": 555.510284
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 1,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1919.101748,
+            "unchanged": 4.197104,
+            "edit": 501.396603
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 1,
+          "tool": "make",
+          "ms": {
+            "fresh": 860.238444,
+            "unchanged": 19.910791,
+            "edit": 549.567069
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 2,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1950.22036,
+            "unchanged": 3.821674,
+            "edit": 522.53052
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 2,
+          "tool": "make",
+          "ms": {
+            "fresh": 872.680262,
+            "unchanged": 24.444276,
+            "edit": 507.138038
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 2,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1229.853078,
+            "unchanged": 38.693267,
+            "edit": 520.97467
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 3,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1891.357442,
+            "unchanged": 2.659237,
+            "edit": 515.000716
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 3,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1194.478976,
+            "unchanged": 39.85686,
+            "edit": 532.635914
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 3,
+          "tool": "make",
+          "ms": {
+            "fresh": 840.452498,
+            "unchanged": 28.023504,
+            "edit": 510.724911
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 4,
+          "tool": "make",
+          "ms": {
+            "fresh": 862.341349,
+            "unchanged": 23.622572,
+            "edit": 494.016127
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 4,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1222.287483,
+            "unchanged": 41.684189,
+            "edit": 516.824579
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 4,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1900.557075,
+            "unchanged": 2.589332,
+            "edit": 498.428999
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 5,
+          "tool": "make",
+          "ms": {
+            "fresh": 866.336242,
+            "unchanged": 20.86453,
+            "edit": 497.054842
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 5,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1944.105683,
+            "unchanged": 3.911177,
+            "edit": 499.842607
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 5,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1238.710175,
+            "unchanged": 39.06609,
+            "edit": 546.383707
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 6,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1228.192762,
+            "unchanged": 35.184642,
+            "edit": 548.051295
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 6,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1909.255415,
+            "unchanged": 4.135939,
+            "edit": 500.647276
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 6,
+          "tool": "make",
+          "ms": {
+            "fresh": 866.989753,
+            "unchanged": 27.928167,
+            "edit": 522.641581
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 7,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1908.083011,
+            "unchanged": 3.328282,
+            "edit": 513.161326
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 7,
+          "tool": "make",
+          "ms": {
+            "fresh": 847.839312,
+            "unchanged": 33.612833,
+            "edit": 502.540896
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 7,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1207.412958,
+            "unchanged": 54.333916,
+            "edit": 555.281903
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 8,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1909.909603,
+            "unchanged": 3.988267,
+            "edit": 497.688421
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 8,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1211.362674,
+            "unchanged": 52.213623,
+            "edit": 572.268382
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 8,
+          "tool": "make",
+          "ms": {
+            "fresh": 858.054974,
+            "unchanged": 33.096193,
+            "edit": 506.381173
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 9,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1228.85325,
+            "unchanged": 49.884323,
+            "edit": 543.908601
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 9,
+          "tool": "make",
+          "ms": {
+            "fresh": 885.875819,
+            "unchanged": 32.536471,
+            "edit": 514.45442
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 9,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1993.006983,
+            "unchanged": 3.543244,
+            "edit": 494.96937
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 10,
+          "tool": "make",
+          "ms": {
+            "fresh": 874.495538,
+            "unchanged": 21.48314,
+            "edit": 514.808875
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 10,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1184.448175,
+            "unchanged": 46.145398,
+            "edit": 554.851931
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 10,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1957.136179,
+            "unchanged": 4.019823,
+            "edit": 500.526446
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 11,
+          "tool": "make",
+          "ms": {
+            "fresh": 862.785778,
+            "unchanged": 27.386434,
+            "edit": 509.19794
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 11,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1902.517072,
+            "unchanged": 4.111188,
+            "edit": 506.449871
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 11,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1231.2912,
+            "unchanged": 46.731414,
+            "edit": 542.854053
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 12,
+          "tool": "easypp",
+          "ms": {
+            "fresh": 1224.950746,
+            "unchanged": 60.073239,
+            "edit": 589.573577
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 12,
+          "tool": "make",
+          "ms": {
+            "fresh": 889.203504,
+            "unchanged": 21.286648,
+            "edit": 506.924452
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        },
+        {
+          "block": 12,
+          "tool": "cmake",
+          "ms": {
+            "fresh": 1948.242968,
+            "unchanged": 3.706949,
+            "edit": 513.033782
+          },
+          "output": "103x257 grid on 2 MPI ranks, max error 2.44249e-15, xxh64 2186db0fa90c57e4, wrote heat.h5"
+        }
+      ]
+    }
+  }
+}
