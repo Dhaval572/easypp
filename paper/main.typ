@@ -43,9 +43,10 @@
   across #easypp, Make with `mpicxx` and CMake with Ninja. For the MPI
   program using FFTW and HDF5, median fresh builds took 1224 ms with
   #easypp, 865 ms with Make and 1915 ms with CMake including configuration.
-  Ninja had the lowest median time on unchanged trees. With a local
-  EasyBuild installation, loading a recorded Lmod module saved a median
-  969 ms over automatic discovery in 12 paired builds. The compression
+  Ninja had the lowest median time on unchanged trees. In 12 paired
+  trials per package, reducing repeated discovery in #easypp saved a
+  median 298 ms for Random123 and 323 ms for zlib on new checkouts
+  reusing EasyBuild installations. The compression
   test passed with two zlib versions. Restoring the module at launch
   selected the requested version in both workflows.
 
@@ -81,9 +82,9 @@ cost to preserve the inputs of queued experiments? We contribute
   testing and framework code generation (@sec-design).
 + A comparison of project tools (@sec-landscape) and a controlled change
   to a game built with CMake, Meson, Make and #easypp (@sec-eval).
-+ Paired measurements of MPI builds (@sec-mpi) and package installation
-  and reuse (@sec-hpc-modules, @sec-zlib), followed by a comparison of
-  four input retention policies (@sec-retention).
++ Paired measurements of MPI builds (@sec-mpi), package installation
+  and reuse (@sec-hpc-modules, @sec-zlib), and a change to dependency
+  discovery (@sec-replay). We compare four input retention policies (@sec-retention).
   We publish the baselines, scripts and individual observations.
 
 = The C++ build landscape <sec-landscape>
@@ -712,9 +713,8 @@ MPI/OpenMP fixture on Aion with two ranks and four OpenMP threads inside
 an existing Slurm step. It also wrote the launcher. The post-split Iris
 allocation timed out before the GPU check started.
 
-These are functional observations from earlier revisions. The following
-comparisons use a single Linux host and distinguish real MPI execution
-from recorded submission requests.
+The cluster checks were functional demonstrations. The comparisons below
+used one Linux host and #easypp `83b869f`, with a second revision in @sec-replay.
 
 #include "hpc.typ"
 
@@ -839,9 +839,9 @@ less time on fresh builds than CMake with Ninja. Make had the lowest
 median fresh time and Ninja the lowest unchanged time.
 
 Both the shell workflow and #easypp reused EasyBuild installations
-across projects. The shell workflow was faster. #easypp recorded the
-discovered module and could restore a
-project's module selection at launch. The zlib experiment shows why a
+across projects. The shell workflow was faster in the original comparison.
+#easypp recorded the discovered module and could restore the selection
+at launch. The zlib experiment shows why a
 reproducibility check should record loaded library versions alongside results.
 
 The rsync workflow achieved the lowest storage cost among policies that

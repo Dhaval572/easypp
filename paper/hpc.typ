@@ -265,6 +265,99 @@ search @ld-so. Recording both versions makes that difference observable
 even when the two libraries agree on the result.
 
 #pagebreak(weak: true)
+== Reducing repeated discovery <sec-replay>
+
+The measurements in @sec-hpc-modules and @sec-zlib include the cost of
+identifying available headers. An execution trace of a pinned zlib build
+showed that the same compiler and package queries ran on both sides of
+a process restart. A fresh project could repeat those queries a third
+time while constructing the build graph.
+
+*Change.* We moved the initial header check after activation of the
+pinned stack. The probe and the native build can then share a validated
+host snapshot (@sec-cache). We also skipped `module use` when the
+EasyBuild module directory already headed the search path. Candidate
+modules still require fresh validation. Both revisions check the
+EasyBuild plan before provisioning a missing module.
+
+*Comparison.* We compared the original release binary (`83b869f`) with
+revision `94bb577` on the same host. Both read identical project files
+and selected the same module and recipe. Each used its own installation
+prefix with the module directory first on `MODULEPATH`. For each package
+we discarded a warm-up block and measured 12 blocks. Both execution
+orders occurred six times each, shuffled separately for installation
+and reuse. This comparison pairs the two revisions directly. The
+earlier shell measurements were collected separately.
+
++ *Install* starts from an empty prefix, installs the dependency and
+  builds the application.
++ *Reuse* builds a fresh checkout with the installed package, an empty
+  discovery cache and provisioning disabled.
++ *Unchanged* repeats the reuse command in the same checkout with its
+  caches intact. We verified that the executable timestamp did not change.
+
+#let philox-pairs = json("eval/hpc/philox-paired.json").samples
+#let zlib-pairs = json("eval/hpc/roundtrip-paired.json").samples
+#let comparison(data, phase) = {
+  let step = if phase == "unchanged" { "reuse" } else { phase }
+  let key = if phase == "unchanged" { "unchanged_ms" } else { "ms" }
+  let old = runs("baseline", step, data: data)
+  let new = runs("pinned", step, data: data)
+  let deltas = old.zip(new).map(pair => {
+    let (a, b) = pair
+    assert(a.block == b.block and a.output == b.output)
+    assert(a.at("direct", default: none) == b.at("direct", default: none))
+    a.at(key) - b.at(key)
+  })
+  let column(rows) = interval(rows.map(r => r.at(key)))
+  (column(old), column(new), str(calc.round(quantile(deltas, .5))),
+   [#deltas.filter(d => d > 0).len()/12])
+}
+#figure(
+  table(
+    columns: (auto, auto, 1fr, 1fr, auto, auto),
+    align: (left, left, right, right, right, right),
+    inset: (x: 4pt, y: 5pt),
+    table.header[*Package*][*Phase*][*Original*][*Revised*][*Saved*][*Faster*],
+    [Random123], [Install], ..comparison(philox-pairs, "install"),
+    [], [Reuse], ..comparison(philox-pairs, "reuse"),
+    [], [Unchanged], ..comparison(philox-pairs, "unchanged"),
+    table.hline(stroke: .8pt + luma(100)),
+    [zlib], [Install], ..comparison(zlib-pairs, "install"),
+    [], [Reuse], ..comparison(zlib-pairs, "reuse"),
+    [], [Unchanged], ..comparison(zlib-pairs, "unchanged"),
+  ),
+  caption: [Wall times in milliseconds, median (25th–75th percentiles).
+    Saved is the median of the within-block time differences, original
+    minus revised. Faster counts blocks in which the revised command
+    took less time.],
+) <tab-replay>
+
+#let residual = paired(
+  runs("baseline", "install", data: zlib-pairs),
+  runs("pinned", "install", data: zlib-pairs),
+  r => r.ms - 1000 * r.eb_build_s,
+)
+*Results.* The revised binary was faster in every reuse and unchanged
+trial (@tab-replay). The median paired saving on first installation was
+324 ms for Random123 and 148 ms for zlib. The latter was more variable.
+In two blocks the revised zlib workflow took longer.
+
+To examine the first zlib build, we subtracted
+EasyBuild's reported recipe time from each observation before pairing
+the revisions. The median reduction in the remaining time was #residual ms.
+This estimate includes EasyBuild startup, plan validation, module loading,
+dependency discovery and the application build. It cannot separate the
+contribution of each change.
+
+*Checks.* Both revisions produced the same sampler counts and recovered
+the original bytes after decompression. The zlib applications again
+reported 1.3.2 at launch through #easypp. Installed files retained their
+identities and change timestamps across reuse. These results apply to
+pinned modules on one host. The benchmark excludes interactive module
+selection, source downloads and shared filesystem contention.
+
+#pagebreak(weak: true)
 == Queued revisions and storage <sec-retention>
 
 We compared `easypp submit` with three ways to stage Spectral for Slurm.
