@@ -102,7 +102,8 @@ impl Prepared {
         let mut verified = objects::Verified::load(staging);
         self.verify_files(staging, exe, |file, relative| {
             verified.digest(file, relative).map(|(hash, _)| hash)
-        })?;
+        })
+        .map_err(|e| e.to_string())?;
         verified
             .save(staging)
             .map_err(|e| format!("cannot record verified launch files: {e}"))
@@ -113,22 +114,41 @@ impl Prepared {
         staging: &Path,
         exe: &Path,
         mut digest: impl FnMut(&Path, &Path) -> io::Result<String>,
-    ) -> Result<(), String> {
+    ) -> io::Result<()> {
         if exe.parent() != Some(Path::new("bin")) || !self.sha256.contains_key(exe) {
-            return Err("untracked executable in launch plan".into());
+            return Err(io::Error::other("untracked executable in launch plan"));
         }
-        for (relative, expected) in &self.sha256 {
-            let file = staging.join(relative);
-            if !relative
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-                || !digest(&file, relative).is_ok_and(|hash| hash == *expected)
-            {
-                return Err(format!(
-                    "launch file failed SHA-256 verification: {}",
-                    file.display()
-                ));
+        // The loader and XDG search these directories. An extra file can
+        // change the program even if every recorded hash still matches.
+        let mut pending = vec![PathBuf::new()];
+        let mut seen = 0;
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(staging.join(&dir))? {
+                let entry = entry?;
+                let relative = dir.join(entry.file_name());
+                if dir.as_os_str().is_empty()
+                    && !matches!(relative.to_str(), Some("bin" | "lib" | "gen"))
+                {
+                    continue;
+                }
+                if entry.file_type()?.is_dir() {
+                    pending.push(relative);
+                    continue;
+                }
+                let expected = self.sha256.get(&relative).ok_or_else(|| {
+                    io::Error::other(format!("untracked launch file: {}", relative.display()))
+                })?;
+                if !digest(&entry.path(), &relative).is_ok_and(|hash| hash == *expected) {
+                    return Err(io::Error::other(format!(
+                        "launch file failed SHA-256 verification: {}",
+                        entry.path().display()
+                    )));
+                }
+                seen += 1;
             }
+        }
+        if seen != self.sha256.len() {
+            return Err(io::Error::other("missing file in launch directory"));
         }
         Ok(())
     }
@@ -151,7 +171,6 @@ pub fn verify_archived_launch(staging: &Path, expected: &str) -> io::Result<()> 
     plan.verify_files(staging, &exe, |path, _| {
         generated::digest_file(generated::open_generated(path)?)
     })
-    .map_err(io::Error::other)
 }
 
 // Freeze under the build lock. Never link to mutable linker outputs.
@@ -171,10 +190,12 @@ fn snapshot(
             snapshot(base, staging, store, &entry?.path(), hashes)?;
         }
     } else if meta.is_file() {
-        fs::create_dir_all(dest.parent().unwrap())?;
+        generated::ensure_directory(dest.parent().unwrap())?;
         // A cancelled preparer can leave read-only files without a published plan.
-        if dest.try_exists()? {
-            fs::remove_file(&dest)?;
+        if let Err(error) = fs::remove_file(&dest)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
         }
         let hash = if let Some(store) = store {
             objects::freeze(store, source, &dest)?.0
@@ -196,19 +217,45 @@ fn snapshot(
     Ok(())
 }
 
+#[cfg(test)]
+fn test_plan(staging: &Path, sha256: BTreeMap<PathBuf, String>) -> Prepared {
+    Prepared {
+        executable: staging.join("bin/run"),
+        sha256,
+        qml: false,
+        mpi: false,
+        modules: vec![],
+        module_path: None,
+    }
+}
+
+#[test]
+fn launch_rejects_untracked_runtime_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path();
+    let executable = staging.join("bin/run");
+    fs::create_dir(staging.join("bin")).unwrap();
+    fs::write(&executable, "program").unwrap();
+    let hash = generated::digest(&executable).unwrap();
+    let plan = test_plan(staging, BTreeMap::from([("bin/run".into(), hash.clone())]));
+    fs::write(staging.join(PLAN_FILE), serde_json::to_vec(&plan).unwrap()).unwrap();
+    plan.verify(staging).unwrap();
+    for extra in ["lib/stale.so", "gen/share/translations/stale.mo"] {
+        let file = staging.join(extra);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "left over").unwrap();
+        assert!(plan.verify(staging).unwrap_err().contains(extra));
+        assert!(verify_archived_launch(staging, &hash).is_err());
+        fs::remove_file(file).unwrap();
+    }
+}
+
 #[test]
 fn launch_plan_rejects_a_symlink_to_another_record() {
     let dir = tempfile::tempdir().unwrap();
     let record = dir.path().join("record.json");
     let path = dir.path().join(PLAN_FILE);
-    let plan = Prepared {
-        executable: dir.path().join("bin/run"),
-        sha256: BTreeMap::new(),
-        qml: false,
-        mpi: false,
-        modules: vec![],
-        module_path: None,
-    };
+    let plan = test_plan(dir.path(), BTreeMap::new());
     fs::write(&record, serde_json::to_vec(&plan).unwrap()).unwrap();
     std::os::unix::fs::symlink(&record, &path).unwrap();
     assert!(Prepared::read(&path).is_err());
@@ -229,14 +276,7 @@ fn shared_runtime_data_is_verified_again_after_replacement() {
         let staging = dir.path().join(name);
         let mut sha256 = BTreeMap::new();
         snapshot(&base, &staging, Some(&store), &base, &mut sha256).unwrap();
-        let plan = Prepared {
-            executable: staging.join("bin/run"),
-            sha256,
-            qml: false,
-            mpi: false,
-            modules: vec![],
-            module_path: None,
-        };
+        let plan = test_plan(&staging, sha256);
         plan.verify(&staging).unwrap();
         (staging, plan)
     };
@@ -263,6 +303,16 @@ fn shared_runtime_data_is_verified_again_after_replacement() {
     fs::rename(b.join("gen"), &moved).unwrap();
     std::os::unix::fs::symlink(&moved, b.join("gen")).unwrap();
     assert!(second.verify(&b).is_err());
+    assert!(
+        snapshot(
+            &base,
+            &b,
+            Some(&store),
+            &base.join(data),
+            &mut BTreeMap::new()
+        )
+        .is_err()
+    );
 }
 
 pub fn save(

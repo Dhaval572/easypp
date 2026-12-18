@@ -132,7 +132,9 @@ copies, so rebuilding or cleaning it leaves saved launches intact.
 Before a local task starts or Slurm invokes `run.slurm`, easypp checks the
 launch files against the SHA-256 hashes in the plan. Slurm checks once per
 launch, even with many MPI ranks. Large files use the same verified hash
-cache as the inputs. A missing or changed file stops the launch. Keep the
+cache as the inputs. A missing or changed file stops the launch. Easypp also
+rejects extra files in the staged `bin/`, `lib/` and `gen/` directories
+because they can change which libraries and runtime data the program uses. Keep the
 plans and verification records private. These checks detect file changes
 and assume the records themselves are trustworthy.
 
