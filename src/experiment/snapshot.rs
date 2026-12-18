@@ -303,25 +303,56 @@ impl<'a> Tree<'a> {
         }
     }
 
-    fn record(&mut self, path: &'a Path, file: Option<&fs::Metadata>) {
+    // Both statat and the open descriptor must supply the same fields.
+    // Device and inode also identify the expected workspace hard link.
+    fn record(&mut self, path: &'a Path, file: Option<[u64; 8]>) {
         self.stamp.update(path.as_os_str().as_encoded_bytes());
         self.stamp.update([0, u8::from(file.is_some())]);
-        let link = file.map(|meta| {
-            for field in [
-                meta.dev(),
-                meta.ino(),
-                meta.size(),
-                meta.mode() as u64,
-                meta.ctime() as u64,
-                meta.ctime_nsec() as u64,
-                meta.mtime() as u64,
-                meta.mtime_nsec() as u64,
-            ] {
+        let link = file.map(|fields| {
+            for field in fields {
                 self.stamp.update(field.to_le_bytes());
             }
-            (meta.dev(), meta.ino())
+            (fields[0], fields[1])
         });
         self.links.insert(path, link);
+    }
+
+    // Open each parent without following symlinks, then stat just the final
+    // names. Keep at most one parent open even on very wide input trees.
+    fn inspect(&mut self, source: &Path, entries: &'a [(PathBuf, fs::FileType)]) -> io::Result<()> {
+        use rustix::fs::{AtFlags, FileType, statat};
+        let root = generated::open_directory(source, false)?;
+        for group in entries.chunk_by(|a, b| a.0.parent() == b.0.parent()) {
+            let parent = generated::open_subdirectory(&root, group[0].0.parent().unwrap(), false)?;
+            for (path, kind) in group {
+                if kind.is_dir() {
+                    self.record(path, None);
+                    continue;
+                }
+                let stat = statat(
+                    &parent,
+                    path.file_name().unwrap(),
+                    AtFlags::SYMLINK_NOFOLLOW,
+                )?;
+                if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+                    return Err(changed(path));
+                }
+                self.record(
+                    path,
+                    Some([
+                        stat.st_dev,
+                        stat.st_ino,
+                        stat.st_size as u64,
+                        stat.st_mode as u64,
+                        stat.st_ctime as u64,
+                        stat.st_ctime_nsec as u64,
+                        stat.st_mtime as u64,
+                        stat.st_mtime_nsec as u64,
+                    ]),
+                );
+            }
+        }
+        Ok(())
     }
 }
 
@@ -339,7 +370,21 @@ fn verify_files<'a>(
             Some(verified.digest(&source.join(path), path)?)
         };
         if let Some(tree) = tree.as_mut() {
-            tree.record(path, input.as_ref().map(|(_, meta)| meta));
+            tree.record(
+                path,
+                input.as_ref().map(|(_, meta)| {
+                    [
+                        meta.dev(),
+                        meta.ino(),
+                        meta.size(),
+                        meta.mode() as u64,
+                        meta.ctime() as u64,
+                        meta.ctime_nsec() as u64,
+                        meta.mtime() as u64,
+                        meta.mtime_nsec() as u64,
+                    ]
+                }),
+            );
         }
         files.insert(
             path.as_path(),
@@ -371,14 +416,7 @@ fn checked_inputs<'a>(
         entries.sort_unstable_by(|a, b| a.0.as_os_str().cmp(b.0.as_os_str()));
         if let Ok(saved) = generated::read_text(&cache) {
             let mut tree = Tree::new(expected);
-            for (path, kind) in entries.iter() {
-                let meta = if kind.is_dir() {
-                    None
-                } else {
-                    Some(generated::open_generated_with_metadata(&source.join(path))?.1)
-                };
-                tree.record(path, meta.as_ref());
-            }
+            tree.inspect(&source, entries)?;
             if saved == format!("{:x}", tree.stamp.finalize()) {
                 return Ok(tree.links);
             }
@@ -478,7 +516,8 @@ fn array_verification_reuses_only_an_unchanged_tree() {
     let work = dir.path().join("project");
     fs::create_dir(&work).unwrap();
     fs::write(work.join("a"), "original").unwrap();
-    fs::write(work.join("b"), "other").unwrap();
+    fs::create_dir(work.join("data")).unwrap();
+    fs::write(work.join("data/b"), "other").unwrap();
     fs::create_dir(work.join("empty")).unwrap();
     let expected =
         freeze_inputs(&work, dir.path(), None, &objects::open(dir.path()).unwrap()).unwrap();
@@ -501,6 +540,15 @@ fn array_verification_reuses_only_an_unchanged_tree() {
     assert_eq!(fs::read(&cache).unwrap(), stamp);
 
     assert!(checked_inputs("different", dir.path(), &mut entries, true).is_err());
+    // A redirect between enumeration and lookup still points to the exact
+    // same input. It must fail even when the file metadata matches.
+    let data = source.join("data");
+    let moved = source.join("moved");
+    fs::rename(&data, &moved).unwrap();
+    symlink(&moved, &data).unwrap();
+    assert!(check(&mut entries).is_err());
+    fs::remove_file(&data).unwrap();
+    fs::rename(&moved, &data).unwrap();
     fs::remove_dir(source.join("empty")).unwrap();
     assert!(check(&mut snapshot_entries(&source).unwrap()).is_err());
     fs::create_dir(source.join("empty")).unwrap();
