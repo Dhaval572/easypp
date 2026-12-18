@@ -103,6 +103,16 @@ timestamp changes caused by linking. The workspace becomes available
 only after verification succeeds. One worker computes missing hashes
 while the others wait, then each checks the file metadata again.
 
+For arrays with at least 64 input files and directories combined, easypp
+also saves one 64-byte record in `tree.sha256`. It binds the submitted
+digest to the sorted paths, entry types and file metadata listed above,
+including modification times. Later tasks check these values and the
+workspace hard links before reusing verification. If the record is
+missing or differs, easypp checks the manifest again, including reading
+the small files. Archives always verify the contents independently.
+Reuse depends on trustworthy private records and a filesystem that
+reports changes through file metadata.
+
 Editing the original sources, changing `hpc.conf` or cleaning the checkout
 after submission leaves the queued inputs unchanged.
 

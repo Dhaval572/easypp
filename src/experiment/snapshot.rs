@@ -2,38 +2,12 @@
 use super::*;
 use easypp_hpc::objects::{self, Verified};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const ENV: &str = ".easypp-submit.env";
-type Manifest = BTreeMap<PathBuf, Option<Input>>;
-
-// Only the digest and executable bit belong to the portable manifest.
-// Keep the opened file's identity for workspace checks on this worker.
-#[derive(Serialize, Deserialize)]
-#[serde(transparent)]
-struct Input {
-    content: (String, bool),
-    #[serde(skip)]
-    link: Option<(u64, u64)>,
-}
-
-impl Input {
-    fn freeze(store: &Path, from: &Path, to: &Path, verified: &mut Verified) -> io::Result<Self> {
-        Ok(Self {
-            content: objects::freeze_input(store, from, to, verified)?,
-            link: None,
-        })
-    }
-
-    fn check_link(&self, path: &Path) -> io::Result<()> {
-        let cached = path.symlink_metadata()?;
-        if !cached.is_file() || self.link != Some((cached.dev(), cached.ino())) {
-            return Err(changed(path));
-        }
-        Ok(())
-    }
-}
+type Manifest<P = PathBuf> = BTreeMap<P, Option<(String, bool)>>;
+type Links<'a> = HashMap<&'a Path, Option<(u64, u64)>>;
 
 fn excluded(name: &str) -> bool {
     matches!(
@@ -79,7 +53,7 @@ fn visit_tree(
     Ok(())
 }
 
-fn identity(files: &Manifest) -> io::Result<String> {
+fn identity(files: &Manifest<impl Serialize>) -> io::Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(files)?)))
 }
 
@@ -113,7 +87,7 @@ pub(super) fn freeze(
 
 fn freeze_inputs(root: &Path, dir: &Path, env: Option<&Path>, store: &Path) -> io::Result<String> {
     let source = dir.join("source");
-    let mut files = Manifest::new();
+    let mut files = Manifest::<PathBuf>::new();
     let mut verified = Verified::load(dir, &source);
     fs::create_dir(&source)?;
     visit_tree(root, Path::new(""), true, &mut |path, kind| {
@@ -122,7 +96,7 @@ fn freeze_inputs(root: &Path, dir: &Path, env: Option<&Path>, store: &Path) -> i
             fs::create_dir(dest)?;
             None
         } else {
-            Some(Input::freeze(
+            Some(objects::freeze_input(
                 store,
                 &root.join(&path),
                 &dest,
@@ -138,7 +112,7 @@ fn freeze_inputs(root: &Path, dir: &Path, env: Option<&Path>, store: &Path) -> i
             .map_err(|e| io::Error::other(format!("cannot snapshot {}: {e}", path.display())))?;
         files.insert(
             ENV.into(),
-            Some(Input::freeze(
+            Some(objects::freeze_input(
                 store,
                 &path,
                 &source.join(ENV),
@@ -201,7 +175,7 @@ fn changed(path: &Path) -> io::Error {
 }
 
 // Check for missing and extra files as well as replaced hard links.
-fn check_workspace(root: &Path, files: &Manifest) -> io::Result<()> {
+fn check_workspace(root: &Path, files: &Links) -> io::Result<()> {
     let mut pending = vec![PathBuf::new()];
     let mut seen = 0;
     while let Some(dir) = pending.pop() {
@@ -214,14 +188,19 @@ fn check_workspace(root: &Path, files: &Manifest) -> io::Result<()> {
                     excluded(s)
                         || (s.starts_with(".easypp-")
                             && s.ends_with(".tmp")
-                            && !files.contains_key(&path))
+                            && !files.contains_key(path.as_path()))
                 })
             {
                 continue;
             }
-            match files.get(&path) {
+            match files.get(path.as_path()) {
                 Some(None) if entry.file_type()?.is_dir() => pending.push(path),
-                Some(Some(input)) => input.check_link(&entry.path())?,
+                Some(Some(link)) => {
+                    let cached = entry.metadata()?;
+                    if !cached.is_file() || *link != (cached.dev(), cached.ino()) {
+                        return Err(changed(&entry.path()));
+                    }
+                }
                 _ => return Err(changed(&entry.path())),
             }
             seen += 1;
@@ -247,7 +226,7 @@ fn snapshot_entries(source: &Path) -> io::Result<Vec<(PathBuf, fs::FileType)>> {
 // aliases of the same file, and keep the new tree private until verified.
 fn workspace(job: &Job, dir: &Path, base: &Path) -> io::Result<(PathBuf, String)> {
     let source = dir.join("source");
-    let entries = snapshot_entries(&source)?;
+    let mut entries = snapshot_entries(&source)?;
     let key = build_key(job, &entries, base);
     let bundle = dir.join("launches").join(&key);
     generated::ensure_directory(&bundle)?;
@@ -274,8 +253,9 @@ fn workspace(job: &Job, dir: &Path, base: &Path) -> io::Result<(PathBuf, String)
             creating = Some((temp, lock));
         }
     }
-    let mut verified = Verified::load(dir, &source);
-    let files = checked_inputs(job, &source, entries, &mut verified)?;
+    // Only amortize the extra record and sorting over substantial arrays.
+    let reuse = job.array.is_some() && entries.len() >= 64;
+    let files = checked_inputs(&job.sha256, dir, &mut entries, reuse)?;
     if let Some((temp, _lock)) = creating {
         check_workspace(temp.path(), &files)?;
         // A different submission may have published the same build key.
@@ -288,7 +268,6 @@ fn workspace(job: &Job, dir: &Path, base: &Path) -> io::Result<(PathBuf, String)
     } else {
         check_workspace(&root, &files)?;
     }
-    verified.save()?;
     storage::mark_build(&root, &key)?;
     Ok((root, key))
 }
@@ -309,50 +288,118 @@ fn inputs(source: &Path, work: &Path, cwd: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn verify_files(
+// A single record per array, independent of the number of inputs. Bind the
+// metadata to the manifest verified on the same open file descriptors.
+struct Tree<'a> {
+    links: Links<'a>,
+    stamp: Sha256,
+}
+
+impl<'a> Tree<'a> {
+    fn new(expected: &str) -> Self {
+        Self {
+            links: Links::new(),
+            stamp: Sha256::new_with_prefix(expected),
+        }
+    }
+
+    fn record(&mut self, path: &'a Path, file: Option<&fs::Metadata>) {
+        self.stamp.update(path.as_os_str().as_encoded_bytes());
+        self.stamp.update([0, u8::from(file.is_some())]);
+        let link = file.map(|meta| {
+            for field in [
+                meta.dev(),
+                meta.ino(),
+                meta.size(),
+                meta.mode() as u64,
+                meta.ctime() as u64,
+                meta.ctime_nsec() as u64,
+                meta.mtime() as u64,
+                meta.mtime_nsec() as u64,
+            ] {
+                self.stamp.update(field.to_le_bytes());
+            }
+            (meta.dev(), meta.ino())
+        });
+        self.links.insert(path, link);
+    }
+}
+
+fn verify_files<'a>(
     source: &Path,
-    entries: Vec<(PathBuf, fs::FileType)>,
+    entries: &'a [(PathBuf, fs::FileType)],
     verified: &mut Verified,
-) -> io::Result<Manifest> {
-    let mut files = Manifest::new();
+    mut tree: Option<&mut Tree<'a>>,
+) -> io::Result<Manifest<&'a Path>> {
+    let mut files = BTreeMap::new();
     for (path, kind) in entries {
-        let item = if kind.is_dir() {
+        let input = if kind.is_dir() {
             None
         } else {
-            let (hash, meta) = verified.digest(&source.join(&path), &path)?;
-            Some(Input {
-                content: (hash, meta.mode() & 0o111 != 0),
-                link: Some((meta.dev(), meta.ino())),
-            })
+            Some(verified.digest(&source.join(path), path)?)
         };
-        files.insert(path, item);
+        if let Some(tree) = tree.as_mut() {
+            tree.record(path, input.as_ref().map(|(_, meta)| meta));
+        }
+        files.insert(
+            path.as_path(),
+            input.map(|(hash, meta)| (hash, meta.mode() & 0o111 != 0)),
+        );
     }
     Ok(files)
 }
 
-fn checked_inputs(
-    job: &Job,
-    source: &Path,
-    entries: Vec<(PathBuf, fs::FileType)>,
-    verified: &mut Verified,
-) -> io::Result<Manifest> {
-    let files = verify_files(source, entries, verified)?;
-    if identity(&files)? != job.sha256 {
+fn check_identity(expected: &str, files: &Manifest<&Path>) -> io::Result<()> {
+    if identity(files)? != expected {
         return Err(io::Error::other(
             "experiment source snapshot failed SHA-256 verification",
         ));
     }
-    Ok(files)
+    Ok(())
+}
+
+fn checked_inputs<'a>(
+    expected: &str,
+    dir: &Path,
+    entries: &'a mut [(PathBuf, fs::FileType)],
+    reuse: bool,
+) -> io::Result<Links<'a>> {
+    let source = dir.join("source");
+    let cache = dir.join("tree.sha256");
+    if reuse {
+        // Directory iteration order may differ across compute nodes.
+        entries.sort_unstable_by(|a, b| a.0.as_os_str().cmp(b.0.as_os_str()));
+        if let Ok(saved) = generated::read_text(&cache) {
+            let mut tree = Tree::new(expected);
+            for (path, kind) in entries.iter() {
+                let meta = if kind.is_dir() {
+                    None
+                } else {
+                    Some(generated::open_generated_with_metadata(&source.join(path))?.1)
+                };
+                tree.record(path, meta.as_ref());
+            }
+            if saved == format!("{:x}", tree.stamp.finalize()) {
+                return Ok(tree.links);
+            }
+        }
+    }
+    let mut tree = Tree::new(expected);
+    let mut verified = Verified::load(dir, &source);
+    let files = verify_files(&source, entries, &mut verified, Some(&mut tree))?;
+    check_identity(expected, &files)?;
+    verified.save()?;
+    if reuse {
+        generated::publish(&cache, &format!("{:x}", tree.stamp.finalize()), true)?;
+    }
+    Ok(tree.links)
 }
 
 pub(super) fn verify_archive(job: &Job, dir: &Path) -> io::Result<()> {
     let source = dir.join("source");
-    checked_inputs(
-        job,
-        &source,
-        snapshot_entries(&source)?,
-        &mut Verified::default(),
-    )?;
+    let entries = snapshot_entries(&source)?;
+    let files = verify_files(&source, &entries, &mut Verified::default(), None)?;
+    check_identity(&job.sha256, &files)?;
     if identity(&read::<Manifest>(&dir.join("files.json"))?)? != job.sha256
         || generated::digest_file(generated::open_generated(&dir.join("easypp"))?)?
             != job.easypp_sha256
@@ -404,23 +451,69 @@ fn workspace_links_must_match_the_file_that_was_verified() {
     let cached = cache.join("input");
     fs::write(&input, "original").unwrap();
     fs::hard_link(&input, &cached).unwrap();
-    let files = verify_files(
-        &source,
-        snapshot_entries(&source).unwrap(),
-        &mut Verified::default(),
-    )
-    .unwrap();
+    let entries = snapshot_entries(&source).unwrap();
+    let mut tree = Tree::new("");
+    let files = verify_files(&source, &entries, &mut Verified::default(), Some(&mut tree)).unwrap();
     let digest = generated::digest(&input).unwrap();
     assert_eq!(
         serde_json::to_value(&files).unwrap(),
         json!({"input": [digest, false]})
     );
-    check_workspace(&cache, &files).unwrap();
+    check_workspace(&cache, &tree.links).unwrap();
 
     // Replacing both names still leaves them pointing at the same inode.
     fs::rename(&input, dir.path().join("old")).unwrap();
     fs::write(&input, "replacement").unwrap();
     fs::remove_file(&cached).unwrap();
     fs::hard_link(&input, &cached).unwrap();
-    assert!(check_workspace(&cache, &files).is_err());
+    assert!(check_workspace(&cache, &tree.links).is_err());
+}
+
+#[test]
+fn array_verification_reuses_only_an_unchanged_tree() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let cache = dir.path().join("tree.sha256");
+    let work = dir.path().join("project");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("a"), "original").unwrap();
+    fs::write(work.join("b"), "other").unwrap();
+    fs::create_dir(work.join("empty")).unwrap();
+    let expected =
+        freeze_inputs(&work, dir.path(), None, &objects::open(dir.path()).unwrap()).unwrap();
+    let mut entries = snapshot_entries(&source).unwrap();
+    let check = |items: &mut [(PathBuf, fs::FileType)]| {
+        checked_inputs(&expected, dir.path(), items, true).map(drop)
+    };
+    check(&mut entries).unwrap();
+    let record = fs::File::open(&cache).unwrap();
+    let stamp = fs::read(&cache).unwrap();
+    assert_eq!(stamp.len(), 64);
+    entries.reverse();
+    check(&mut entries).unwrap();
+    assert_eq!(
+        record.metadata().unwrap().ino(),
+        cache.metadata().unwrap().ino()
+    );
+    fs::write(&cache, "damaged").unwrap();
+    check(&mut entries).unwrap();
+    assert_eq!(fs::read(&cache).unwrap(), stamp);
+
+    assert!(checked_inputs("different", dir.path(), &mut entries, true).is_err());
+    fs::remove_dir(source.join("empty")).unwrap();
+    assert!(check(&mut snapshot_entries(&source).unwrap()).is_err());
+    fs::create_dir(source.join("empty")).unwrap();
+    let input = source.join("a");
+    let mtime = input.metadata().unwrap().modified().unwrap();
+    fs::set_permissions(&input, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&input, "tampered").unwrap();
+    fs::File::open(&input).unwrap().set_modified(mtime).unwrap();
+    fs::set_permissions(&input, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(check(&mut entries).is_err());
+    assert_eq!(fs::read(&cache).unwrap(), stamp);
+
+    fs::remove_file(&input).unwrap();
+    symlink(work.join("a"), &input).unwrap();
+    assert!(check(&mut entries).is_err());
 }

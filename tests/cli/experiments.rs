@@ -731,6 +731,9 @@ int main(void) {
 }"#,
     );
     p.write("data/input", "A");
+    for i in 0..64 {
+        p.write(&format!("data/part-{i}"), &i.to_string());
+    }
     let id = submit(&p, &["--backend", "local", "--array", "0-2%2", "--release"]);
     let dir = p.dir.join(".easypp-experiments").join(&id);
     let input = fs::metadata(dir.join("source/data/input")).unwrap();
@@ -753,6 +756,7 @@ int main(void) {
         );
         assert!(!work.join("build").exists());
     }
+    assert_eq!(fs::metadata(dir.join("tree.sha256")).unwrap().len(), 64);
     let launch = fs::read_dir(dir.join("launches"))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
