@@ -234,10 +234,14 @@ pub enum Actions {
     },
     /// Print the project's latest log or a specific job's log.
     #[cfg(target_os = "linux")]
-    Logs { job: Option<String> },
+    Logs {
+        job: Option<String>,
+    },
     /// Cancel a local or Slurm job, array or array task by ID.
     #[cfg(target_os = "linux")]
-    Cancel { job: String },
+    Cancel {
+        job: String,
+    },
     /// Build and debug a program or test with LLDB or GDB.
     #[command(after_help = "Example: easypp debug hello")]
     Debug(ProgramArgs),
@@ -294,7 +298,7 @@ pub enum Actions {
     /// Update compile_commands.json and generated sources as files change.
     Watch,
     /// Remove build artifacts and generated dependency metadata.
-    Clean,
+    // Clean,
     /// Print shell completion code for easypp.
     #[command(
         after_help = "Example: easypp completions bash > ~/.local/share/bash-completion/completions/easypp"
@@ -313,6 +317,8 @@ pub enum Actions {
         #[arg(long, requires = "unused")]
         dry_run: bool,
     },
+
+    Clean,
 }
 
 #[cfg(target_os = "linux")]
