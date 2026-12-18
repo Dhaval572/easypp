@@ -6,7 +6,34 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const ENV: &str = ".easypp-submit.env";
-type Manifest = BTreeMap<PathBuf, Option<(String, bool)>>;
+type Manifest = BTreeMap<PathBuf, Option<Input>>;
+
+// Only the digest and executable bit belong to the portable manifest.
+// Keep the opened file's identity for workspace checks on this worker.
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct Input {
+    content: (String, bool),
+    #[serde(skip)]
+    link: Option<(u64, u64)>,
+}
+
+impl Input {
+    fn freeze(store: &Path, from: &Path, to: &Path) -> io::Result<Self> {
+        Ok(Self {
+            content: objects::freeze(store, from, to)?,
+            link: None,
+        })
+    }
+
+    fn check_link(&self, path: &Path) -> io::Result<()> {
+        let cached = path.symlink_metadata()?;
+        if !cached.is_file() || self.link != Some((cached.dev(), cached.ino())) {
+            return Err(changed(path));
+        }
+        Ok(())
+    }
+}
 
 fn excluded(name: &str) -> bool {
     matches!(
@@ -47,9 +74,13 @@ fn copy_tree(
             None
         } else if kind.is_file() {
             Some(if let Some((to, store)) = to {
-                objects::freeze(store, &entry.path(), &to.join(&path))?
+                Input::freeze(store, &entry.path(), &to.join(&path))?
             } else {
-                verified.digest(&entry.path(), &path)?
+                let (hash, meta) = verified.digest(&entry.path(), &path)?;
+                Input {
+                    content: (hash, meta.mode() & 0o111 != 0),
+                    link: Some((meta.dev(), meta.ino())),
+                }
             })
         } else {
             return Err(io::Error::other(format!(
@@ -83,7 +114,7 @@ pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<
             .map_err(|e| io::Error::other(format!("cannot snapshot {}: {e}", path.display())))?;
         files.insert(
             ENV.into(),
-            Some(objects::freeze(&store, &path, &source.join(ENV))?),
+            Some(Input::freeze(&store, &path, &source.join(ENV))?),
         );
     }
     write(&dir.join("files.json"), &files)?;
@@ -134,15 +165,15 @@ fn build_key(job: &Job, files: &Manifest, base: &Path) -> String {
     format!("{:x}", sha.finalize())
 }
 
-// A cached directory can lose a hard link or gain a header without changing
-// the submission manifest. Compare identities without hashing datasets twice.
-fn check_workspace(root: &Path, source: &Path, files: &Manifest) -> io::Result<()> {
-    let changed = |path: &Path| {
-        io::Error::other(format!(
-            "cached experiment inputs changed at {}. Run easypp clean --unused when idle and resubmit",
-            path.display()
-        ))
-    };
+fn changed(path: &Path) -> io::Error {
+    io::Error::other(format!(
+        "cached experiment inputs changed at {}. Run easypp clean --unused when idle and resubmit",
+        path.display()
+    ))
+}
+
+// Check for missing and extra files as well as replaced hard links.
+fn check_workspace(root: &Path, files: &Manifest) -> io::Result<()> {
     let mut pending = vec![PathBuf::new()];
     let mut seen = 0;
     while let Some(dir) = pending.pop() {
@@ -162,15 +193,7 @@ fn check_workspace(root: &Path, source: &Path, files: &Manifest) -> io::Result<(
             }
             match files.get(&path) {
                 Some(None) if entry.file_type()?.is_dir() => pending.push(path),
-                Some(Some(_)) => {
-                    let cached = entry.metadata()?;
-                    let frozen = source.join(&path).symlink_metadata()?;
-                    if !cached.is_file()
-                        || (cached.dev(), cached.ino()) != (frozen.dev(), frozen.ino())
-                    {
-                        return Err(changed(&entry.path()));
-                    }
-                }
+                Some(Some(input)) => input.check_link(&entry.path())?,
                 _ => return Err(changed(&entry.path())),
             }
             seen += 1;
@@ -189,16 +212,18 @@ fn workspace(source: &Path, files: &Manifest, key: &str) -> io::Result<PathBuf> 
     generated::ensure_directory(&cache)?;
     let root = cache.join(key);
     if generated::directory_exists(&root)? {
-        check_workspace(&root, source, files)?;
+        check_workspace(&root, files)?;
     } else {
         let temp = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&cache)?;
         for (path, item) in files {
-            if item.is_none() {
-                fs::create_dir(temp.path().join(path))?;
+            let dest = temp.path().join(path);
+            if let Some(input) = item {
+                fs::hard_link(source.join(path), &dest)?;
+                input.check_link(&dest)?;
             } else {
-                fs::hard_link(source.join(path), temp.path().join(path))?;
+                fs::create_dir(dest)?;
             }
         }
         // Concurrent workers may have finished the identical tree first.
@@ -206,7 +231,7 @@ fn workspace(source: &Path, files: &Manifest, key: &str) -> io::Result<PathBuf> 
             if !generated::directory_exists(&root)? {
                 return Err(e);
             }
-            check_workspace(&root, source, files)?;
+            check_workspace(&root, files)?;
         }
     }
     storage::mark_build(&root, key)?;
@@ -243,8 +268,8 @@ fn checked_inputs(job: &Job, source: &Path, verified: &mut Verified) -> io::Resu
 
 pub(super) fn verify_archive(job: &Job, dir: &Path) -> io::Result<()> {
     let source = dir.join("source");
-    let files = checked_inputs(job, &source, &mut Verified::default())?;
-    if files != read::<Manifest>(&dir.join("files.json"))?
+    checked_inputs(job, &source, &mut Verified::default())?;
+    if identity(&read::<Manifest>(&dir.join("files.json"))?)? != job.sha256
         || generated::digest_file(generated::open_generated(&dir.join("easypp"))?)?
             != job.easypp_sha256
     {
@@ -287,4 +312,39 @@ pub(super) fn prepare(
     }
     cmd.args(args);
     Ok(cmd)
+}
+
+#[test]
+fn workspace_links_must_match_the_file_that_was_verified() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let cache = dir.path().join("cache");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&cache).unwrap();
+    let input = source.join("input");
+    let cached = cache.join("input");
+    fs::write(&input, "original").unwrap();
+    fs::hard_link(&input, &cached).unwrap();
+    let mut files = Manifest::new();
+    copy_tree(
+        &source,
+        None,
+        Path::new(""),
+        &mut files,
+        &mut Verified::default(),
+    )
+    .unwrap();
+    let digest = generated::digest(&input).unwrap();
+    assert_eq!(
+        serde_json::to_value(&files).unwrap(),
+        json!({"input": [digest, false]})
+    );
+    check_workspace(&cache, &files).unwrap();
+
+    // Replacing both names still leaves them pointing at the same inode.
+    fs::rename(&input, dir.path().join("old")).unwrap();
+    fs::write(&input, "replacement").unwrap();
+    fs::remove_file(&cached).unwrap();
+    fs::hard_link(&input, &cached).unwrap();
+    assert!(check_workspace(&cache, &files).is_err());
 }

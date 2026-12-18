@@ -109,11 +109,10 @@ impl Verified {
         Ok(())
     }
 
-    pub fn digest(&mut self, file: &Path, path: &Path) -> io::Result<(String, bool)> {
+    pub fn digest(&mut self, file: &Path, path: &Path) -> io::Result<(String, fs::Metadata)> {
         let (file, meta) = generated::open_generated_with_metadata(file)?;
-        let executable = meta.mode() & 0o111 != 0;
         if meta.size() < 1024 * 1024 {
-            return Ok((generated::digest_file(file)?, executable));
+            return Ok((generated::digest_file(file)?, meta));
         }
         let stamp = [
             meta.dev(),
@@ -126,12 +125,12 @@ impl Verified {
         if let Some((saved, hash)) = self.large.get(path)
             && saved == &stamp
         {
-            return Ok((hash.clone(), executable));
+            return Ok((hash.clone(), meta));
         }
         let hash = generated::digest_file(file)?;
         self.large.insert(path.to_owned(), (stamp, hash.clone()));
         self.changed = true;
-        Ok((hash, executable))
+        Ok((hash, meta))
     }
 }
 
@@ -142,14 +141,14 @@ fn unchanged_large_files_reuse_verified_hashes_and_replacements_do_not() {
     let path = Path::new("input");
     fs::write(&input, vec![0; 1024 * 1024]).unwrap();
     let mut verified = Verified::default();
-    let first = verified.digest(&input, path).unwrap();
+    let first = verified.digest(&input, path).unwrap().0;
     verified.save(dir.path()).unwrap();
     let mut verified = Verified::load(dir.path());
-    assert_eq!(verified.digest(&input, path).unwrap(), first);
+    assert_eq!(verified.digest(&input, path).unwrap().0, first);
     assert!(!verified.changed);
     let replacement = dir.path().join("replacement");
     fs::write(&replacement, vec![1; 1024 * 1024]).unwrap();
     fs::rename(replacement, &input).unwrap();
-    assert_ne!(verified.digest(&input, path).unwrap(), first);
+    assert_ne!(verified.digest(&input, path).unwrap().0, first);
     assert!(verified.changed);
 }
