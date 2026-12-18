@@ -87,6 +87,33 @@ fn frozen_build_detects_flag_changes_in_cached_package_metadata() {
 }
 
 #[test]
+fn test_results_survive_pruning_before_the_tests_run() {
+    let p = Project::temporary("results-pruning");
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n");
+    fs::create_dir_all(p.dir.join("build/release/tests")).unwrap();
+    let report = "build/release/tests/results.json";
+    p.ok(&["test", "--release", "--results", report]);
+    let results: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    assert_eq!(results["passed"], true);
+}
+
+#[test]
+fn test_results_never_replace_a_file_created_during_the_run() {
+    let p = Project::temporary("results-race");
+    p.write(
+        "src/tests/check.c",
+        "#include <stdio.h>\nint main(void) { FILE *f = fopen(\"results.json\", \"w\"); if (!f) return 1; fputs(\"keep\", f); return fclose(f); }\n",
+    );
+    let out = p.fails(&["test", "--release", "--results", "results.json"]);
+    assert!(out.contains("cannot write test results"), "{out}");
+    assert_eq!(
+        fs::read_to_string(p.dir.join("results.json")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
 fn test_result_directory_must_be_writable_before_building() {
     let p = Project::new("results-parent");
     let output = p.fails(&["test", "--results", "missing/results.json"]);

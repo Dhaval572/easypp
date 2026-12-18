@@ -597,7 +597,10 @@ Use `--results` to save machine-readable outcomes for a grading script.
 easypp test --release --frozen expected-tests.json --results results.json
 ```
 
-Provide a fresh path for each run. A report with `status: "completed"` contains
+Provide a fresh path for each run. Easypp checks the directory before
+building and never overwrites a file created while tests run. Keep reports
+outside `build/` if you want to retain them across builds and cleanup.
+A report with `status: "completed"` contains
 the suite status and per-test outcomes, durations, exit codes or signals, and
 bounded failure output. Easypp writes it even when a test fails or times out.
 A report with `status: "error"` contains the failing phase (`setup`, `build`,

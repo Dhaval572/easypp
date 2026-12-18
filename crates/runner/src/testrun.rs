@@ -2,7 +2,7 @@
 //! for the ones that fail.
 
 use easypp_build::project::Target;
-use easypp_core::{cross, options::Options, parallel, ui};
+use easypp_core::{cross, generated, options::Options, parallel, ui};
 #[cfg(unix)]
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 #[cfg(unix)]
@@ -13,8 +13,6 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::fd::AsFd;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -151,7 +149,6 @@ pub enum Phase {
 
 pub struct ResultFile {
     path: PathBuf,
-    staged: tempfile::NamedTempFile,
     pub phase: Phase,
 }
 
@@ -170,18 +167,16 @@ impl ResultFile {
                 ));
             }
         }
-        let directory = path.parent().ok_or("test results need a file path")?;
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
-        #[cfg(windows)]
-        builder.prefix(".easypp-test-results-");
-        let staged = builder
-            .tempfile_in(directory)
-            .map_err(|error| format!("cannot prepare test results file {display}: {error}"))?;
+        // Check writability now, but don't leave a named file around for
+        // build pruning or test cleanup to remove before publication.
+        let prepare = |error| format!("cannot prepare test results file {display}: {error}");
+        let Some((directory, name)) = path.parent().zip(path.file_name()) else {
+            return Err("test results need a file path".into());
+        };
+        let directory = directory.canonicalize().map_err(prepare)?;
+        tempfile::tempfile_in(&directory).map_err(prepare)?;
         Ok(Self {
-            path,
-            staged,
+            path: directory.join(name),
             phase: Phase::Setup,
         })
     }
@@ -260,13 +255,10 @@ impl ResultFile {
         self.write(&format!("{report:#}\n"))
     }
 
-    fn write(mut self, content: &str) -> Result<(), String> {
+    fn write(self, content: &str) -> Result<(), String> {
         let path = self.path.display();
-        let error = |error| format!("cannot write test results to {path}: {error}");
-        self.staged.write_all(content.as_bytes()).map_err(error)?;
-        self.staged
-            .persist_noclobber(&self.path)
-            .map_err(|failure| error(failure.error))?;
+        generated::publish(&self.path, content, false)
+            .map_err(|error| format!("cannot write test results to {path}: {error}"))?;
         ui::status("Wrote", &path.to_string());
         Ok(())
     }
