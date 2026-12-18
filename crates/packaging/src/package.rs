@@ -214,7 +214,12 @@ fn cmake_dep(dep: &SysDep) -> String {
             |component| format!("Qt6::{component}"),
         ),
         SysDep::Lib { name, .. } => name.clone(),
-        SysDep::OpenMp => "OpenMP::OpenMP_CXX".into(),
+        // FindOpenMP provides flags per language. A consumer of the installed
+        // package may enable just C or just C++, even for a mixed build.
+        SysDep::OpenMp => {
+            "$<TARGET_NAME_IF_EXISTS:OpenMP::OpenMP_C>;$<TARGET_NAME_IF_EXISTS:OpenMP::OpenMP_CXX>"
+                .into()
+        }
         SysDep::CudaRuntime => "CUDA::cudart".into(),
     }
 }
