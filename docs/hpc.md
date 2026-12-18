@@ -187,17 +187,32 @@ Before calling `sbatch`, easypp freezes a copy of the project, including
 Submissions by the same user in the same project share identical frozen
 inputs, executables, project libraries and generated runtime data. Each
 submission keeps its own launch plans and results. Keep the project
-directory and easypp executable accessible at the same paths on compute nodes.
+directory accessible at the same path on compute nodes. The submission
+stores its own copy of easypp, so an upgrade can proceed while jobs are
+queued. Compute nodes need Linux procfs, Bash, `sha256sum` and permission
+to run executables from the project filesystem. Jobs queued by older
+versions still need the original easypp installation.
 See [batch experiments](experiments.md) for backend selection, storage
 requirements and the limits of reproducibility.
 
 - `easypp status` shows project history. With a numeric ID it queries
   `squeue` and falls back to `sacct` after the job leaves the queue.
-  Use `--json` to see build provenance and available per-step accounting.
-- `easypp logs 123` reads `slurm-123.out` in the project root once the
-  job starts. Without an ID, easypp shows the most recently modified log.
+  If all matches are restored submissions, it reads the saved records
+  offline. This also applies to a restored array's preparation job ID.
+  Use `--json` to see build provenance and available per-step accounting
+  for all matching submissions, including IDs shared by different clusters.
+- `easypp logs 123` reads `slurm-123.out` in the submission directory.
+  Older submissions still use the project root. If a number was reused,
+  [select a submission](experiments.md#reading-logs) with `--submission`.
+  Without an ID, easypp shows the most recently modified log.
 - `easypp cancel 123` asks Slurm to cancel job 123 if it is named `easypp`.
-  Check the ID first. The name is shared across projects.
+  In a project, easypp checks for duplicate IDs and verifies the recorded
+  cluster when known. [Check the ID first](experiments.md#arrays-and-cancellation).
+  The name is shared across projects.
+- [`easypp archive 123`](experiments.md#archiving-finished-experiments)
+  saves a finished submission in a private compressed file. Use the
+  array ID for all tasks and their preparation job. The original stays
+  in place unless you pass `--remove`.
 
 For a parameter sweep, `easypp submit --array 0-15%4 --release simulation`
 queues one preparation job followed by 16 tasks with at most four running

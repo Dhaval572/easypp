@@ -7,6 +7,7 @@ use easypp_build::{
 use easypp_core::{options::Options, source::Lang, ui};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 
 mod transaction;
@@ -60,16 +61,16 @@ impl Destination {
         .flatten()
     }
 
-    pub(crate) fn recover_pending(&self) -> Result<(), String> {
+    pub(crate) fn recover_pending(&self, lock: Option<&File>) -> Result<(), String> {
         let report = |path: &Path, error: std::io::Error| {
             format!("cannot recover installation in {}: {error}", path.display())
         };
         if let Self::Staged { root, prefix } = self {
-            return transaction::recover_staged(root, prefix)
+            return transaction::recover_staged(lock, root, prefix)
                 .map_err(|e| report(&root.join(prefix), e));
         }
         self.managed_prefixes().try_for_each(|prefix| {
-            transaction::recover_pending(&prefix).map_err(|e| report(&prefix, e))
+            transaction::recover_pending(lock, &prefix).map_err(|e| report(&prefix, e))
         })
     }
 }
@@ -144,7 +145,15 @@ pub fn run(
                     .map(|(dest, text)| (dest.as_path(), Payload::Text(text))),
             )
             .chain(launcher.then_some((Path::new("launch.sh"), Payload::Launcher)));
-        install_into(prefix, installation, payloads, owner, overwrite, &cancelled)
+        install_into(
+            opts.project_lock(),
+            prefix,
+            installation,
+            payloads,
+            owner,
+            overwrite,
+            &cancelled,
+        )
     };
     let result = match destination {
         Destination::Default => install(Path::new(SYSTEM_PREFIX), Managed(&root), false),
@@ -178,7 +187,7 @@ pub fn run(
     Ok(())
 }
 
-pub fn uninstall(root: &Path, destination: &Destination) -> Result<(), String> {
+pub fn uninstall(root: &Path, destination: &Destination, lock: &File) -> Result<(), String> {
     if matches!(destination, Destination::Staged { .. }) {
         return Err("easypp uninstall requires an installed prefix. DESTDIR selects a packaging staging tree.".into());
     }
@@ -187,7 +196,7 @@ pub fn uninstall(root: &Path, destination: &Destination) -> Result<(), String> {
     let cancelled = crate::interrupt_handler("installation")?;
     let mut found = false;
     for prefix in destination.managed_prefixes() {
-        let removal = uninstall_from(&prefix, &root, owner, &cancelled)
+        let removal = uninstall_from(Some(lock), &prefix, &root, owner, &cancelled)
             .map_err(|e| format!("cannot uninstall from {}: {e}", prefix.display()))?;
         if let Some(count) = removal {
             found = true;
@@ -468,7 +477,7 @@ mod tests {
             (Path::new("share/demo/asset"), Payload::File(&asset)),
             (Path::new("launch.sh"), Payload::Launcher),
         ];
-        install_into(&prefix, Managed(dir), files, owner, false, &|| false).unwrap();
+        install_into(None, &prefix, Managed(dir), files, owner, false, &|| false).unwrap();
         let output = Command::new(prefix.join("launch.sh"))
             .args(["demo", "argument with spaces"])
             .output()
@@ -498,7 +507,7 @@ mod tests {
             (Path::new("bin/demo"), Payload::File(&source)),
             (Path::new("share/notes"), Payload::File(&source)),
         ];
-        assert!(install_into(&prefix, Managed(dir), files, owner, true, &|| false).is_err());
+        assert!(install_into(None, &prefix, Managed(dir), files, owner, true, &|| false).is_err());
         assert_eq!(
             fs::read_to_string(outside.join("notes")).unwrap(),
             "keep these notes"

@@ -10,7 +10,7 @@ use rustix::process::{Gid, Uid, geteuid};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, FileTimes};
+use std::fs::{self, File, FileTimes, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -39,41 +39,87 @@ pub(super) enum Payload<'a> {
     Remove(Signature),
 }
 
-pub(super) fn recover_pending(prefix: &Path) -> io::Result<()> {
+pub(super) fn recover_pending(project_lock: Option<&File>, prefix: &Path) -> io::Result<()> {
     match fs::symlink_metadata(prefix.join(JOURNAL)) {
-        Ok(_) => recover(&lock_prefix(prefix)?),
+        Ok(_) => recover(&lock_prefix(project_lock, prefix, &|| false)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound || permission_blocked(&e) => Ok(()),
         Err(e) => Err(e),
     }
 }
 
-fn lock_prefix(prefix: &Path) -> io::Result<File> {
-    lock_directory(open(prefix, DIR | OFlags::RDONLY, Mode::empty())?)
+fn lock_prefix(
+    project_lock: Option<&File>,
+    prefix: &Path,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<File> {
+    lock_directory(
+        project_lock,
+        open(prefix, DIR | OFlags::RDONLY, Mode::empty())?,
+        cancelled,
+    )
 }
 
-fn lock_directory(fd: OwnedFd) -> io::Result<File> {
-    // Lock the prefix inode so another project cannot recover a live transaction.
+fn lock_directory(
+    project_lock: Option<&File>,
+    fd: OwnedFd,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<File> {
+    // A second flock on the same inode through a different open file
+    // description would wait forever for our own project lock.
+    if let Some(project) = project_lock {
+        let held = fstat(project)?;
+        let prefix = fstat(&fd)?;
+        if (held.st_dev, held.st_ino) == (prefix.st_dev, prefix.st_ino) {
+            return project.try_clone();
+        }
+    }
+    // The signal handler sets a flag. A blocking lock could outlive cancellation.
     let root = File::from(fd);
-    root.lock()?;
-    Ok(root)
+    let mut waiting = false;
+    loop {
+        match root.try_lock() {
+            Ok(()) => return Ok(root),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) => {
+                check_cancelled(cancelled)?;
+                if !waiting {
+                    easypp_core::ui::status(
+                        "Waiting",
+                        "for another operation in this installation prefix",
+                    );
+                    waiting = true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
 }
 
-fn lock_staged(root: &Path, prefix: &Path, create: bool) -> io::Result<File> {
+fn lock_staged(
+    project_lock: Option<&File>,
+    root: &Path,
+    prefix: &Path,
+    create: bool,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<File> {
     if create {
         fs::create_dir_all(root)?;
     }
     let staging = open(root, DIR | OFlags::PATH, Mode::empty())?;
     let directory = open_subdirectory(&staging, prefix, create)?;
-    lock_directory(openat(
-        &directory,
-        ".",
-        DIR | OFlags::RDONLY,
-        Mode::empty(),
-    )?)
+    lock_directory(
+        project_lock,
+        openat(&directory, ".", DIR | OFlags::RDONLY, Mode::empty())?,
+        cancelled,
+    )
 }
 
-pub(super) fn recover_staged(root: &Path, prefix: &Path) -> io::Result<()> {
-    match lock_staged(root, prefix, false) {
+pub(super) fn recover_staged(
+    project_lock: Option<&File>,
+    root: &Path,
+    prefix: &Path,
+) -> io::Result<()> {
+    match lock_staged(project_lock, root, prefix, false, &|| false) {
         Ok(root) => recover(&root),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -86,6 +132,7 @@ pub(super) enum Installation<'a> {
 }
 
 pub(super) fn install_into<'a>(
+    project_lock: Option<&File>,
     prefix: &Path,
     installation: Installation<'_>,
     files: impl IntoIterator<Item = (&'a Path, Payload<'a>)>,
@@ -95,10 +142,15 @@ pub(super) fn install_into<'a>(
 ) -> io::Result<PathBuf> {
     let (path, project, lock) = match installation {
         Installation::Managed(project) => {
-            let lock = fs::create_dir_all(prefix).and_then(|_| lock_prefix(prefix));
+            let lock = fs::create_dir_all(prefix)
+                .and_then(|_| lock_prefix(project_lock, prefix, cancelled));
             (prefix.to_owned(), Some(project), lock)
         }
-        Installation::Staged(root) => (root.join(prefix), None, lock_staged(root, prefix, true)),
+        Installation::Staged(root) => (
+            root.join(prefix),
+            None,
+            lock_staged(project_lock, root, prefix, true, cancelled),
+        ),
     };
     lock.and_then(|root| {
         recover(&root)
@@ -164,12 +216,13 @@ pub(super) struct RemovalCount {
 }
 
 pub(super) fn uninstall_from(
+    project_lock: Option<&File>,
     prefix: &Path,
     project: &Path,
     owner: u32,
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<Option<RemovalCount>> {
-    let root = match lock_prefix(prefix) {
+    let root = match lock_prefix(project_lock, prefix, cancelled) {
         Ok(root) => root,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -289,6 +342,29 @@ fn transact(
 struct Identity {
     device: u64,
     inode: u64,
+    #[serde(default)]
+    version: Option<FileVersion>,
+    // Rename changes ctime. Only check it before publication.
+    #[serde(skip)]
+    changed: (i64, u32),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct FileVersion {
+    size: i64,
+    modified: (i64, u32),
+    mode: u32,
+    uid: u32,
+    gid: u32,
+}
+
+impl Identity {
+    fn matches_published(self, current: Self) -> bool {
+        // Older journals recorded only device and inode.
+        self.device == current.device
+            && self.inode == current.inode
+            && (self.version.is_none() || self.version == current.version)
+    }
 }
 
 impl From<Stat> for Identity {
@@ -296,6 +372,14 @@ impl From<Stat> for Identity {
         Self {
             device: stat.st_dev,
             inode: stat.st_ino,
+            version: Some(FileVersion {
+                size: stat.st_size,
+                modified: (stat.st_mtime, stat.st_mtime_nsec as u32),
+                mode: stat.st_mode,
+                uid: stat.st_uid,
+                gid: stat.st_gid,
+            }),
+            changed: (stat.st_ctime, stat.st_ctime_nsec as u32),
         }
     }
 }
@@ -651,6 +735,8 @@ fn recover(root: &File) -> io::Result<()> {
             if let Some(ready) = &ready {
                 let name = path.file_name().unwrap();
                 let current = file_stat(&dir, name)?.map(Identity::from);
+                let matches =
+                    |saved: Identity| current.is_some_and(|now| saved.matches_published(now));
                 if ready[index].is_none() {
                     if file_stat(&dir, &backup)?.is_some() {
                         if current.is_some() {
@@ -662,14 +748,13 @@ fn recover(root: &File) -> io::Result<()> {
                         }
                         renameat_with(&dir, &backup, &dir, name, RenameFlags::NOREPLACE)?;
                     }
-                } else if current == ready[index] {
+                } else if ready[index].is_some_and(matches) {
                     if record.original.is_some() {
                         renameat(&dir, &backup, &dir, name)?;
                     } else {
                         unlinkat(&dir, name, AtFlags::empty())?;
                     }
-                } else if record.original.is_some()
-                    && current != record.original
+                } else if record.original.is_some_and(|original| !matches(original))
                     && file_stat(&dir, &backup)?.is_some()
                     && file_stat(&dir, &new)?.is_none()
                 {

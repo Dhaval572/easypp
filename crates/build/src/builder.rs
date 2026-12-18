@@ -1,10 +1,9 @@
 //! Compiling, archiving and linking, with incremental rebuilds.
 //!
 //! Every output (object, archive, executable) gets a stamp holding the
-//! exact command that produced it. An output is rebuilt when it is missing,
-//! when its command changed, or when any input is newer than it. For objects
-//! the inputs come from the depfile clang writes (`-MD`), so editing a
-//! header rebuilds everything that includes it.
+//! command and output metadata. Rebuild when a product is missing or changed,
+//! when its command changed, or when inputs changed since the command
+//! started. For objects, track both Clang's depfile and header search paths.
 
 mod archive;
 mod compile;
@@ -32,7 +31,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const STAMPS_DIR: &str = ".easypp-stamps";
 
@@ -363,10 +362,12 @@ fn link(
     if shared {
         cmd.push("-Wl,--pop-state".into());
     }
+    let flags_start = cmd.len();
     if opts.cross.is_none() {
         cmd.extend_from_slice(toolchain::link_flags());
     }
     cmd.extend_from_slice(&build.link_flags);
+    inputs.extend(easypp_deps::system::link_inputs(&cmd[flags_start..]));
     if let LinkKind::Program(runtime) = kind {
         if let Some(runtime) = runtime {
             cmd.push(path_str(&runtime));
@@ -388,7 +389,7 @@ fn link(
         cmd.extend(native_sanitizer_flags(project.cuda.is_some()).map(String::from));
     }
     cmd.extend(["-o".into(), path_str(output)]);
-    let needed = !up_to_date(opts, output, &cmd, &inputs);
+    let needed = !up_to_date(opts, output, &[], &cmd, &inputs);
     if needed {
         ui::status("Linking", &output.display().to_string());
         run_step(output, &[], &cmd, opts, Step::Link(Some((project, build))))?;
@@ -467,7 +468,7 @@ fn link_cuda_device_code(
     cmd.extend(inputs.iter().map(|path| path_str(path)));
     cmd.extend(["-o".into(), path_str(&output)]);
     inputs.push(runtime.to_path_buf());
-    let needed = !up_to_date(opts, &output, &cmd, &inputs);
+    let needed = !up_to_date(opts, &output, &[], &cmd, &inputs);
     if needed {
         ui::status("Device linking", &target.name);
         run_step(&output, &[], &cmd, opts, Step::Link(None))?;
@@ -566,6 +567,37 @@ const PRUNE_DIR_FLAGS: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY
     .union(rustix::fs::OFlags::DIRECTORY)
     .union(rustix::fs::OFlags::NOFOLLOW)
     .union(rustix::fs::OFlags::CLOEXEC);
+
+/// Keep the parent open throughout cleanup. Shared and cross builds can be
+/// several levels below the project root, and no component may be a link.
+#[cfg(unix)]
+fn remove_build_dir(path: &Path) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, Mode, openat, unlinkat};
+
+    let parent = generated::open_directory(path.parent().unwrap(), false)?;
+    let name = path.file_name().unwrap();
+    let dir = openat(&parent, name, PRUNE_DIR_FLAGS, Mode::empty())?;
+    prune_dir(&dir, path, &HashSet::new());
+    unlinkat(&parent, name, AtFlags::REMOVEDIR)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn remove_build_dir(path: &Path) -> std::io::Result<()> {
+    generated::check_directory(path, false)?;
+    fs::remove_dir_all(path)
+}
+
+pub fn clean(opts: &Options) -> Result<(), String> {
+    let build = opts.cache_dir();
+    if let Err(error) = remove_build_dir(&build)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("cannot remove {}: {error}", build.display()));
+    }
+    ui::status("Removed", &format!("{}/", build.display()));
+    Ok(())
+}
 
 #[cfg(unix)]
 fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
@@ -666,6 +698,7 @@ pub fn run_step(
     opts: &Options,
     step: Step<'_>,
 ) -> Result<(), String> {
+    let started = SystemTime::now();
     let out = run_command(
         output,
         additional_outputs,
@@ -691,17 +724,18 @@ pub fn run_step(
             output.display()
         ));
     }
-    record_outputs(output, additional_outputs, cmd)
+    record_outputs(output, additional_outputs, cmd, started)
 }
 
 /// Publish a byte-for-byte copy using the same output and stamp checks as other steps.
 pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), String> {
     let cmd = [OsStr::new("copy"), source.as_os_str()];
-    if jobs::outputs_up_to_date(opts, output, &[], &cmd, &[source.to_path_buf()]) {
+    if up_to_date(opts, output, &[], &cmd, &[source.to_path_buf()]) {
         return Ok(());
     }
     ui::status("Copying", &output.display().to_string());
     prepare_outputs(output, &[])?;
+    let started = SystemTime::now();
     let bytes = fs::read(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
     generated::publish_bytes(output, &bytes, false).map_err(|e| {
         format!(
@@ -710,7 +744,7 @@ pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), S
             output.display()
         )
     })?;
-    record_outputs(output, &[], &cmd)
+    record_outputs(output, &[], &cmd, started)
 }
 
 fn print_diagnostics(out: &Output, capture_stdout: bool) {
@@ -868,25 +902,61 @@ fn record_outputs(
     output: &Path,
     additional_outputs: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
+    started: SystemTime,
 ) -> Result<(), String> {
-    let tool = cmd[0].as_ref().to_string_lossy();
-    for path in std::iter::once(output).chain(additional_outputs.iter().map(PathBuf::as_path)) {
+    let state = output_state(output, additional_outputs)
+        .map_err(|e| format!("`{}` {e}", cmd[0].as_ref().to_string_lossy()))?;
+    // An input edited after the compiler read it can still be older than
+    // the object. Use the start of the command as the cutoff on the next build.
+    let started = started
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let stamp = stamp_path(output);
+    generated::publish(
+        &stamp,
+        &format!("{state:016x} {started}\n{}", command_stamp(cmd)),
+        true,
+    )
+    .map_err(|e| format!("cannot record command stamp {}: {e}", stamp.display()))
+}
+
+// The depfile and module interface are part of the same compiler invocation.
+// Record the whole set so a truncated depfile cannot silently drop inputs.
+// Test snapshots hard-link executables, so link counts and ctime are volatile.
+fn output_state(output: &Path, additional: &[PathBuf]) -> Result<u64, String> {
+    let mut hash = DefaultHasher::new();
+    for path in std::iter::once(output).chain(additional.iter().map(PathBuf::as_path)) {
         let info = fs::symlink_metadata(path)
-            .map_err(|e| format!("`{tool}` did not produce {}: {e}", path.display()))?;
+            .map_err(|e| format!("did not produce {}: {e}", path.display()))?;
         if !info.is_file() {
-            return Err(format!(
-                "`{tool}` produced an irregular file at {}",
-                path.display()
-            ));
+            return Err(format!("produced an irregular file at {}", path.display()));
+        }
+        let modified = info.modified().map_err(|e| e.to_string())?;
+        path.hash(&mut hash);
+        modified.hash(&mut hash);
+        info.len().hash(&mut hash);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            (info.dev(), info.ino(), info.mode()).hash(&mut hash);
         }
     }
-    let stamp = stamp_path(output);
-    generated::publish(&stamp, &command_stamp(cmd), true)
-        .map_err(|e| format!("cannot record command stamp {}: {e}", stamp.display()))
+    Ok(hash.finish())
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
-    fs::metadata(p).and_then(|m| m.modified()).ok()
+    let (meta, changed) = process::input_metadata(p).ok()?;
+    // The test runner hard-links shared libraries, changing their ctime.
+    // Generated inputs still need ctime when a generator preserves mtime.
+    if p.starts_with(easypp_core::layout::BUILD_DIR)
+        && p.parent().is_some_and(|dir| dir.ends_with("lib"))
+        && p.extension().is_some_and(|ext| ext == "so")
+    {
+        meta.modified().ok()
+    } else {
+        Some(changed)
+    }
 }
 
 fn command_stamp(cmd: &[impl AsRef<OsStr>]) -> String {
@@ -915,16 +985,17 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
 pub fn up_to_date(
     opts: &Options,
     output: &Path,
+    additional: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
     inputs: &[PathBuf],
 ) -> bool {
-    check_freshness(opts, output, cmd, inputs, None)
+    check_freshness(opts, output, additional, cmd, inputs, None).is_some()
 }
 
 /// Reuse input observations while planning ordinary compilation. Code
 /// generation has completed and compiler jobs have not started yet.
 #[derive(Default)]
-struct Freshness {
+pub struct Freshness {
     programs: HashMap<OsString, String>,
     inputs: HashMap<PathBuf, Option<SystemTime>>,
 }
@@ -932,18 +1003,33 @@ struct Freshness {
 fn check_freshness(
     opts: &Options,
     output: &Path,
+    additional: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
     inputs: &[PathBuf],
     mut cache: Option<&mut Freshness>,
-) -> bool {
-    let Some(built) = mtime(output) else {
+) -> Option<SystemTime> {
+    let Ok(state) = output_state(output, additional) else {
         opts.explain_rebuild(output, "missing or inaccessible output");
-        return false;
+        return None;
     };
-    let Ok(recorded) = fs::read_to_string(stamp_path(output)) else {
+    let Ok(recorded) = generated::read_text(&stamp_path(output)) else {
         opts.explain_rebuild(output, "missing or unreadable command stamp");
-        return false;
+        return None;
     };
+    let parse_stamp = || {
+        let (header, command) = recorded.split_once('\n')?;
+        let (state, nanos) = header.split_once(' ')?;
+        let started = UNIX_EPOCH.checked_add(Duration::from_nanos(nanos.parse().ok()?))?;
+        Some((state, started, command))
+    };
+    let Some((saved, started, recorded)) = parse_stamp() else {
+        opts.explain_rebuild(output, "invalid command stamp");
+        return None;
+    };
+    if u64::from_str_radix(saved, 16) != Ok(state) {
+        opts.explain_rebuild(output, "output or auxiliary file changed");
+        return None;
+    }
     let stamp = match &mut cache {
         None => command_stamp(cmd),
         Some(cache) => {
@@ -981,27 +1067,79 @@ fn check_freshness(
                 opts.explain_rebuild(output, reason);
             }
         }
-        return false;
+        return None;
     }
+    // A generator can deliberately preserve an older output timestamp.
     for path in inputs {
         let modified = match &mut cache {
             None => mtime(path),
             Some(cache) => cache.modified(path),
         };
         match modified {
-            Some(time) if time <= built => continue,
+            Some(time) if time <= started => continue,
             Some(_) => opts.explain_rebuild(output, format_args!("newer input {}", path.display())),
             None => opts.explain_rebuild(
                 output,
                 format_args!("missing or inaccessible input {}", path.display()),
             ),
         }
-        return false;
+        return None;
     }
-    true
+    Some(started)
+}
+
+// A new local header can shadow a quoted include. Check the actual names
+// so e.g. exporting CMakeLists.txt beside a source doesn't invalidate it.
+fn local_header_may_have_changed(input: &Path, dir: &Path) -> bool {
+    use easypp_core::source::{MACRO_INCLUDE, include_tokens};
+    let Ok(text) = generated::open_regular(input).and_then(std::io::read_to_string) else {
+        return true;
+    };
+    text.contains("__has_include")
+        || include_tokens(&text).iter().any(|token| {
+            token == MACRO_INCLUDE
+                || token
+                    .strip_prefix('"')
+                    .is_some_and(|name| dir.join(name).is_file())
+        })
 }
 
 impl Freshness {
+    pub fn compiler_up_to_date(
+        &mut self,
+        opts: &Options,
+        output: &Path,
+        additional: &[PathBuf],
+        cmd: &[String],
+        inputs: &[PathBuf],
+    ) -> bool {
+        let Some(cutoff) = check_freshness(opts, output, additional, cmd, inputs, Some(self))
+        else {
+            return false;
+        };
+        // A depfile cannot name a header that did not exist last time.
+        // Quoted includes also search the including file's own directory.
+        let mut changed = |dir: &Path| self.modified(dir).is_some_and(|time| time > cutoff);
+        let explicit = crate::cache::include_dirs(cmd).find(|dir| changed(dir));
+        let local = || {
+            inputs.iter().find_map(|input| {
+                let dir = input.parent()?;
+                (dir.starts_with("src")
+                    && changed(dir)
+                    && local_header_may_have_changed(input, dir))
+                .then_some(dir)
+            })
+        };
+        if let Some(dir) = explicit.or_else(local) {
+            opts.explain_rebuild(
+                output,
+                format_args!("header search directory changed: {}", dir.display()),
+            );
+            return false;
+        }
+        true
+    }
+
     fn modified(&mut self, path: &Path) -> Option<SystemTime> {
         if let Some(time) = self.inputs.get(path) {
             return *time;

@@ -76,6 +76,115 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Archive and restore on December 17, 2026
+
+We ran the [offline benchmark](../tests/benchmarks/slurm-history.py) with
+the packaged binary from `51fb23a` on local tmpfs on an Intel Core
+i7-1360P. A stand-in for `sbatch` supplied job IDs. The fixture used
+grouped task records, one synthetic launch plan with a checksummed
+executable, a short repeated log and a result containing each task index.
+The archive also included the actual static Easypp worker.
+
+| Tasks | Submission entries | Archive bytes | Archive with removal | Restore |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 3,023 | 10,884,454 | 217 ms | 96 ms |
+| 10,000 | 30,095 | 11,037,499 | 486 ms | 419 ms |
+| 100,000 | 300,797 | 12,401,645 | 4,148 ms | 3,148 ms |
+
+Each time is a single observation. Archive time includes verification
+and removal. Each submission became one file. Shared objects and caches
+outside the submission directory were excluded from the entry counts.
+After restore, the driver checked every result and log and compared the
+last task's provenance with the original, allowing for the restored flag.
+The checks ran outside the timed operations. Real datasets may compress
+very differently, and shared filesystem performance remains unmeasured.
+
+```sh
+python3 tests/benchmarks/slurm-history.py /path/to/easypp \
+  --directory /tmp --archive --tasks 1000 10000 100000
+```
+
+#### Offline Slurm history on December 17, 2026
+
+We tested the Linux release build from `c1f4dcb` on an Intel Core i7-1360P
+using local tmpfs. The [benchmark](../tests/benchmarks/slurm-history.py)
+replaces `sbatch` with a local script, then populates history with a shared
+build report, grouped accounting and four entries per task (state, log,
+work directory and result). It runs no compute jobs. Each submission
+time is a single sample with an empty store. Other times are medians
+of three JSON queries with output sent to `/dev/null`.
+
+| Tasks | Submit | Last task | Builds | Full history | Storage | History inodes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 56 ms | 3.0 ms | 3.0 ms | 16 ms | 12 ms | 4,020 |
+| 10,000 | 73 ms | 3.6 ms | 2.4 ms | 63 ms | 51 ms | 40,056 |
+| 100,000 | 72 ms | 12.6 ms | 2.4 ms | 557 ms | 513 ms | 400,407 |
+
+Separate `strace` runs counted 50 file-related system calls for a single
+task and 36 for `--builds` at each size. At 100,000 tasks, full history
+made 200,828 calls and `--storage` made 500,441. These are local system
+calls. Network filesystem request counts and latency remain unmeasured.
+The largest child peak RSS reported by `wait4` was 24.5 MiB, including
+memory inherited from the Python driver before exec.
+
+We repeated the benchmark on the same machine with `8ca5b29` after
+adding [task grouping](experiments.md#measuring-and-reclaiming-space).
+The first full read includes the one-time compaction and was measured
+once. Subsequent reads use the grouped records. The benchmark checked
+that the last task's JSON matched byte for byte before and after the
+first full read.
+
+| Tasks | First full read | Later full read | Last task | Later full read file calls | History inodes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 10 ms | 12 ms | 3.2 ms | 62 | 3,024 |
+| 10,000 | 90 ms | 49 ms | 2.5 ms | 206 | 30,096 |
+| 100,000 | 800 ms | 347 ms | 4.3 ms | 1,610 | 300,798 |
+
+At 100,000 tasks, 391 group files replaced 100,000 state files. Allocated
+file data fell from 1,262,383,104 to 873,459,712 bytes. The remaining
+per-task entries are logs, work directories and results. The storage
+scan still visited those entries, taking 362 ms and 400,832 file calls.
+Peak child RSS was 23 MiB with the same measurement caveat.
+
+To repeat, use a temporary filesystem with room for the original files
+and the group being published. Allow over 400,407 inodes and about
+1.3 GB of file data plus directory and filesystem overhead. Omit
+`--trace` to skip syscall counting.
+
+```sh
+cargo build --locked --release --bin easypp
+python3 tests/benchmarks/slurm-history.py target/release/easypp \
+  --directory /tmp --tasks 1000 10000 100000 --trace
+```
+
+#### Local replay of Slurm restarts on December 17, 2026
+
+The static Linux binary from `48a2b99` had SHA-256
+`13cfedb1ca4d1e7e1a44eae370f627ea2337bc19269b936ec216b96754942ae4`.
+We captured the batch script and arguments with a local stand-in for
+`sbatch`, removed the submitting installation, then ran the script three
+times with the same job ID and restart counts 0, 1 and 2. The program
+exited with code 3 on the first attempt and succeeded on both retries.
+Each attempt created a new result file and log. The final JSON record
+retained all three sets of results and matched the offline export after
+removing the simulated accounting service.
+
+The CLI tests also replayed a preparation job and an interrupted array
+task, and checked that a substituted worker failed before execution.
+Live scheduler preemption and requeue remain unverified.
+
+#### Slurm log isolation on December 17, 2026
+
+On Aion, the static Linux binary from `eadce03` ran the array sum fixture.
+Preparation job `16864372` and both tasks in array `16864373` completed
+successfully. Both tasks reported the expected sum of 267386880.
+All three logs were in the same private submission directory. The project
+root had no Slurm output files. For each job, `easypp logs` with and without
+`--submission` matched the file reported by `status --json` byte for byte.
+The three logs remained available offline after `clean --unused`. The new
+reader also matched the original project-root log for task `16863985_1`.
+Local tests simulated repeated job IDs on the same and different clusters.
+
 #### Build reuse reports on December 17, 2026
 
 The static Linux binary from `fec7139` had SHA-256
@@ -289,6 +398,55 @@ to check whether students
 can build and run a project, diagnose a missing dependency, and share test
 feedback. The instructor exercise checks that a submission can be graded
 from a separate checkout with the recorded environment.
+
+### Linux rehearsal on December 17, 2026
+
+The x86-64 Linux development package from `51fb23a` reports version
+`0.1.0`. It uses example catalog `2c3b92a`. Packaging the same static
+binary twice produced byte-identical archives.
+The packaging script rejected a mismatched `v1.0.0` tag, and the smoke
+script rejected a truncated copy before extraction.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `easypp-0.1.0-linux-x86_64.tar.gz` | `7b1c9a9f922a8b0a8b616beed131161fb823e16aa23be73cdbf63ee1b772bd14` |
+| Extracted `bin/easypp` | `86e708a4b6b6e5081eed2790bd1e1798207b7da6233510494d9cc27093d79d80` |
+
+The same archive passed the student, staging and grading scripts in
+Ubuntu 24.04 with Clang 18.1.3 and Arch Linux with Clang 23.1.7. Each
+container ran with networking disabled. Both compiled separate clients
+against the staged static and shared libraries. On the Arch host, the
+candidate upgraded and uninstalled projects built by development binaries
+from `48e39bc` and `48a2b99`. A published predecessor was unavailable.
+In a separate networked Arch container, the Conan example passed with
+an empty cache. It built and tested against zlib, nlohmann/json and
+GoogleTest from Conan.
+
+On the Arch host, formatting and release Clippy with warnings denied
+passed. The locked release workspace suite passed all 279 tests, including
+84 unit tests, 194 CLI tests and the native Linux smoke test. The run
+included normally ignored tests, the pinned LLVM-MOS toolchain, the
+libgba installation and the example catalog. Native macOS and Windows
+checks remain separate from this Linux rehearsal.
+
+#### Review of experiment integrity and offline history
+
+Two regressions were reproduced with disposable projects.
+
+- A replaced executable survived export and import with a stale hash in
+  the build report. `6d2847c` shares launch verification between execution
+  and archival. Archive and restore rehash the staged files without relying
+  on the compute node's cache. The packaged binary rejected the old
+  inconsistent archive. Replacing a shared library also blocked
+  `archive --remove` and preserved the original submission.
+- A restored array's preparation ID could display a live scheduler job
+  with the same number. `f005f3c` resolves that lookup from saved history.
+  The regression test checks that no scheduler command runs and that the
+  preparation ID cannot select the array for removal.
+
+These checks assume the project and its recorded manifests are trusted.
+An archive contains private inputs and can consume substantial space on
+extraction. The rehearsal did not exercise a live cluster or preemption.
 
 ### Linux rehearsal on December 16, 2026
 

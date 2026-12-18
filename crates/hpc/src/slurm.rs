@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 mod batch;
-pub use batch::{Submission, accounting, cancel, latest_log, logs, status, submit};
+pub use batch::{
+    Submission, Submitted, accounting, cancel, check_job, cluster_name, latest_log, log_path,
+    status, submit,
+};
 
 const LAUNCHER: &str = "run.slurm";
 const SCRIPT: &str = include_str!("run.slurm");
@@ -95,18 +98,30 @@ impl Prepared {
             .executable
             .strip_prefix(staging)
             .map_err(|_| "executable outside the launch directory")?;
+        let mut verified = objects::Verified::load(staging);
+        self.verify_files(staging, exe, |file, relative| {
+            verified.digest(file, relative).map(|(hash, _)| hash)
+        })?;
+        verified
+            .save(staging)
+            .map_err(|e| format!("cannot record verified launch files: {e}"))
+    }
+
+    fn verify_files(
+        &self,
+        staging: &Path,
+        exe: &Path,
+        mut digest: impl FnMut(&Path, &Path) -> io::Result<String>,
+    ) -> Result<(), String> {
         if exe.parent() != Some(Path::new("bin")) || !self.sha256.contains_key(exe) {
             return Err("untracked executable in launch plan".into());
         }
-        let mut verified = objects::Verified::load(staging);
         for (relative, expected) in &self.sha256 {
             let file = staging.join(relative);
             if !relative
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
-                || !verified
-                    .digest(&file, relative)
-                    .is_ok_and(|(hash, _)| hash == *expected)
+                || !digest(&file, relative).is_ok_and(|hash| hash == *expected)
             {
                 return Err(format!(
                     "launch file failed SHA-256 verification: {}",
@@ -114,10 +129,29 @@ impl Prepared {
                 ));
             }
         }
-        verified
-            .save(staging)
-            .map_err(|e| format!("cannot record verified launch files: {e}"))
+        Ok(())
     }
+}
+
+/// Archived plans retain the absolute path from the compute node. Only
+/// read files under the supplied directory, ignoring the old digest cache.
+pub fn verify_archived_launch(staging: &Path, expected: &str) -> io::Result<()> {
+    let file = generated::open_generated(&staging.join(PLAN_FILE))?;
+    let plan: Prepared = serde_json::from_reader(io::BufReader::new(file))?;
+    let name = plan
+        .executable
+        .file_name()
+        .ok_or_else(|| io::Error::other("missing executable name"))?;
+    let exe = Path::new("bin").join(name);
+    if !plan.executable.ends_with(&exe)
+        || plan.sha256.get(&exe).map(String::as_str) != Some(expected)
+    {
+        return Err(io::Error::other("launch plan disagrees with build report"));
+    }
+    plan.verify_files(staging, &exe, |path, _| {
+        generated::digest_file(generated::open_generated(path)?)
+    })
+    .map_err(io::Error::other)
 }
 
 // Freeze under the build lock. Never link to mutable linker outputs.
@@ -339,7 +373,11 @@ pub fn experiment_work(root: &Path) -> Option<PathBuf> {
 }
 
 pub fn build_only(root: &Path) -> bool {
-    experiment_work(root).is_some_and(|path| path.ends_with("prepare.work"))
+    experiment_work(root).is_some_and(|path| {
+        path.file_stem()
+            .and_then(OsStr::to_str)
+            .is_some_and(|s| s == "prepare" || s.starts_with("prepare-r"))
+    })
 }
 
 pub fn experiment_bundle(root: &Path) -> Option<PathBuf> {
@@ -519,7 +557,7 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
 
     // Verify once for this launch before srun fans out across MPI ranks.
     plan.verify(staging)?;
-    let path = launcher(root)?;
+    let mut launch = launcher(root, bundle.is_some())?;
     let mode = if plan.mpi { "mpi" } else { "single" };
     ui::status("Launching", &format!("Slurm job {}", job.to_string_lossy()));
     let thread_limit = env::var("OMP_THREAD_LIMIT")
@@ -530,7 +568,6 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         .min(cpus);
     // Use srun's environment interface so existing and edited launchers
     // receive the same defaults and can override them with explicit flags.
-    let mut launch = Command::new("bash");
     if plan.mpi {
         launch.env("SLURM_MPI_TYPE", mpi_type?);
     }
@@ -553,13 +590,12 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         .env(PHASE, "launch")
         .env("SLURM_EXPORT_ENV", "ALL")
         .env("SRUN_EXPORT_ENV", "ALL")
-        .arg(&path)
         .arg(mode)
         .arg(program)
         .args(env::args_os().skip(1))
         .status()
         .map(Some)
-        .map_err(|e| format!("cannot run {}: {e}", path.display()))
+        .map_err(|e| format!("cannot run {LAUNCHER}: {e}"))
 }
 
 fn prepare_step(
@@ -613,11 +649,18 @@ fn current_program() -> Result<PathBuf, String> {
     env::current_exe().map_err(|e| format!("cannot locate easypp: {e}"))
 }
 
-fn launcher(root: &Path) -> Result<PathBuf, String> {
+fn launcher(root: &Path, batch: bool) -> Result<Command, String> {
     let path = root.join(LAUNCHER);
+    let mut bash = Command::new("bash");
     match fs::symlink_metadata(&path) {
         Ok(_) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // The default launcher is already frozen in the batch worker.
+            // Do not add a new input to a shared build workspace.
+            if batch {
+                bash.args(["-c", SCRIPT, LAUNCHER]);
+                return Ok(bash);
+            }
             match generated::publish(&path, SCRIPT, false) {
                 Ok(()) => ui::status("Wrote", LAUNCHER),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
@@ -626,5 +669,6 @@ fn launcher(root: &Path) -> Result<PathBuf, String> {
         }
         Err(e) => return Err(format!("cannot inspect {}: {e}", path.display())),
     }
-    Ok(path)
+    bash.arg(path);
+    Ok(bash)
 }

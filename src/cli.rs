@@ -218,6 +218,23 @@ pub enum Actions {
         #[command(flatten)]
         program: ProgramArgs,
     },
+    /// Save a finished submission, including inputs, logs and results, as a private tar.zst.
+    #[cfg(target_os = "linux")]
+    Archive {
+        job: String,
+        /// Select the submission directory name when a Slurm job ID is ambiguous.
+        #[arg(long, value_name = "NAME")]
+        submission: Option<String>,
+        /// Write a new file here. Defaults to .easypp-experiments/archives/.
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// Remove the original after verification. Ensure Slurm will not requeue it.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Import an archived experiment into this project's offline history.
+    #[cfg(target_os = "linux")]
+    Restore { archive: PathBuf },
     /// List experiments or inspect a job or array task.
     #[cfg(target_os = "linux")]
     Status {

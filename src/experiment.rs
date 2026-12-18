@@ -1,10 +1,15 @@
 //! Project-local batch jobs. Only the supervisor that spawned a process may signal it.
+mod accounting;
+mod archive;
 mod array;
+mod attempts;
 mod history;
 mod local;
+mod records;
 mod snapshot;
 mod storage;
 
+pub use archive::{archive, restore};
 pub use history::status;
 pub use storage::{clean, usage};
 
@@ -28,12 +33,26 @@ const LOCAL: &str = "local-";
 #[derive(Serialize, Deserialize)]
 struct Job {
     id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    restored: bool,
+    // Older sbatch scripts write to the checkout, even if they start after an upgrade.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    submission_logs: bool,
+    // Frozen workers from older submissions can only restart from loose files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    grouped_tasks: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cluster: Option<String>,
     build_job_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build_cluster: Option<String>,
     backend: String,
     git_commit: Option<String>,
     target: Option<String>,
     run_args: Vec<Value>,
     easypp_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    easypp_sha256: String,
     sha256: String,
     environment: bool,
     submitted: u64,
@@ -41,8 +60,28 @@ struct Job {
     array: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+impl Job {
+    fn task_id(&self, index: Option<u32>) -> String {
+        index.map_or_else(|| self.id.clone(), |i| format!("{}_{i}", self.id))
+    }
+
+    fn slurm_log(&self, root: &Path, dir: &Path, id: &str, task: &Task) -> PathBuf {
+        if self.submission_logs {
+            return task.log(dir, id);
+        }
+        slurm::log_path(root, id)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct Task {
+    #[serde(default)]
+    restart_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    previous_attempts: Vec<Value>,
+    // Compaction must round-trip fields from newer workers.
+    #[serde(flatten)]
+    extra: std::collections::BTreeMap<String, Value>,
     state: String,
     started: Option<u64>,
     finished: Option<u64>,
@@ -61,7 +100,7 @@ fn now() -> u64 {
 }
 
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let file = generated::open_regular(path)?;
+    let file = generated::open_generated(path)?;
     Ok(serde_json::from_reader(io::BufReader::new(file))?)
 }
 
@@ -71,6 +110,16 @@ fn write(path: &Path, data: &impl Serialize) -> io::Result<()> {
 
 fn project() -> Result<PathBuf, String> {
     layout::find_root(&env::current_dir().map_err(|e| e.to_string())?)
+}
+
+fn ensure_history(history: &Path) -> io::Result<()> {
+    generated::ensure_directory(history)?;
+    if let Err(e) = generated::publish(&history.join(".gitignore"), "*\n", false)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub fn submit(
@@ -101,29 +150,28 @@ pub fn submit(
     let history = root.join(HISTORY);
     let cwd = cwd.strip_prefix(&root).unwrap().to_path_buf();
     let (dir, mut job) = (|| -> io::Result<_> {
-        generated::ensure_directory(&history)?;
+        ensure_history(&history)?;
         storage::collect_if_due(&history);
         let _lease = storage::lease(&history)?;
-        let ignore = history.join(".gitignore");
-        if let Err(e) = generated::publish(&ignore, "*\n", false)
-            && e.kind() != io::ErrorKind::AlreadyExists
-        {
-            return Err(e);
-        }
         let dir = tempfile::Builder::new()
             .prefix(if cluster { "slurm-" } else { LOCAL })
             .rand_bytes(12)
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&history)?;
-        let sha256 = snapshot::freeze(&root, dir.path(), env_file.as_deref())?;
+        let (sha256, easypp_sha256) = snapshot::freeze(&root, dir.path(), env_file.as_deref())?;
         let job = Job {
+            restored: false,
             id: dir
                 .path()
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
                 .into_owned(),
+            cluster: None,
+            submission_logs: cluster,
+            grouped_tasks: cluster && array.is_some(),
             build_job_id: None,
+            build_cluster: None,
             submitted: now(),
             backend: if cluster { "slurm" } else { "local" }.into(),
             target: target.or_else(|| {
@@ -136,6 +184,7 @@ pub fn submit(
                 names.next().is_none().then_some(name)
             }),
             easypp_version: env!("CARGO_PKG_VERSION").into(),
+            easypp_sha256,
             run_args: args
                 .iter()
                 .map(|s| {
@@ -155,7 +204,9 @@ pub fn submit(
             sha256,
             environment: env_file.is_some(),
         };
-        write(&dir.path().join("job.json"), &job)?;
+        if cluster {
+            write(&dir.path().join("job.json"), &job)?;
+        }
         Ok((dir, job))
     })()
     .map_err(|e| format!("cannot snapshot project: {e}"))?;
@@ -170,33 +221,48 @@ pub fn submit(
         if job.array.is_some() {
             args.insert(1, "--build-only".into());
         }
-        let first = slurm::submit(&root, dir.path(), &args, kind)?;
+        let first = slurm::submit(&root, dir.path(), &job.easypp_sha256, &args, kind)?;
         // Once the first request succeeds the scheduler owns a reference to
         // this snapshot, even if the second submission is rejected.
         let dir = dir.keep();
-        let accepted = |id: Option<u64>| {
+        let accepted = |id: Option<slurm::Submitted>| {
             id.ok_or_else(|| format!(
             "sbatch succeeded but returned an unexpected job ID. Snapshot retained at {}. Check squeue before resubmitting.",dir.display()))
         };
-        let mut id = accepted(first)?;
+        let mut submitted = accepted(first)?;
         if let Some(indices) = job.array.as_deref() {
+            let id = submitted.id;
             job.build_job_id = Some(id);
-            eprintln!("Slurm build job {id}, log slurm-{id}.out");
+            job.build_cluster = submitted.cluster;
+            eprintln!(
+                "Slurm build job {id}, log {}",
+                slurm::log_path(&dir, &id.to_string()).display()
+            );
             write(&dir.join("job.json"), &job)
                 .map_err(|e| format!("build job {id} submitted but cannot record it: {e}"))?;
             args.remove(1);
-            id = accepted(
-                slurm::submit(&root, &dir, &args, Submission::Array(indices, id)).map_err(|e| {
+            submitted = accepted(
+                slurm::submit(
+                    &root,
+                    &dir,
+                    &job.easypp_sha256,
+                    &args,
+                    Submission::Array(indices, id),
+                )
+                .map_err(|e| {
                     format!("build job {id} was accepted, array submission failed: {e}")
                 })?,
             )?;
         }
+        let id = submitted.id;
         job.id = id.to_string();
+        job.cluster = submitted.cluster;
         if let Err(e) = write(&dir.join("job.json"), &job) {
             eprintln!("Slurm accepted job {id}, but saving the job ID failed: {e}");
         }
     } else {
-        local::submit(dir.path(), args).map_err(|e| format!("cannot submit local job: {e}"))?;
+        local::submit(dir.path(), &job, args)
+            .map_err(|e| format!("cannot submit local job: {e}"))?;
         let _ = dir.keep();
     }
     Ok(job.id)
@@ -209,12 +275,15 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
             .ok_or_else(|| io::Error::other("missing experiment history"))?,
     )?;
     let job: Job = read(&dir.join("job.json"))?;
+    if job.restored {
+        return Err(io::Error::other("restored experiments are offline"));
+    }
     if job.id.starts_with(LOCAL) {
         local::worker(&dir, &job, &args)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let (base, args) = if args.first().is_some_and(|arg| arg == "--build-only") {
-        (dir.join("prepare"), &args[1..])
+    let (base, index, args) = if args.first().is_some_and(|arg| arg == "--build-only") {
+        (dir.join("prepare"), None, &args[1..])
     } else {
         let index = job
             .array
@@ -226,23 +295,27 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
                     .map_err(io::Error::other)
             })
             .transpose()?;
-        (task_path(&dir, index), args.as_slice())
+        (task_path(&dir, index), index, args.as_slice())
     };
-    let mut task = Task {
-        started: Some(now()),
-        allocation: Some(allocation()),
-        state: "RUNNING".into(),
-        ..Task::default()
-    };
-    let path = base.with_extension("json");
-    write(&path, &task)?;
-    let result = snapshot::prepare(&job, &base, args, &mut task).and_then(|mut cmd| cmd.status());
+    let mut task = attempts::begin(&job, &dir, &base, index)?;
+    let result =
+        snapshot::prepare(&job, &base, index, args, &mut task).and_then(|mut cmd| cmd.status());
     task.finish(result.as_ref().ok());
-    write(&path, &task)?;
+    records::save(&base, index, &task)?;
     result.map(crate::exit_code)
 }
 
 impl Task {
+    fn load(base: &Path) -> io::Result<Self> {
+        match read(&base.with_extension("json")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Task {
+                state: "PENDING".into(),
+                ..Task::default()
+            }),
+            other => other,
+        }
+    }
+
     fn finish(&mut self, status: Option<&std::process::ExitStatus>) {
         self.finished = Some(now());
         self.exit = status.and_then(|s| s.code());
@@ -261,23 +334,31 @@ fn task_path(dir: &Path, index: Option<u32>) -> PathBuf {
 
 pub fn cancel(id: &str) -> Result<ExitCode, String> {
     if !id.starts_with(LOCAL) {
+        if let Ok(root) = project() {
+            history::check_cancel_target(&root, id).map_err(|e| e.to_string())?;
+        }
         return slurm::cancel(id).map(crate::exit_code);
     }
     local::cancel(&project()?, id).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn logs(id: Option<&str>) -> Result<ExitCode, String> {
+pub fn logs(id: Option<&str>, submission: Option<&str>) -> Result<ExitCode, String> {
     let root = project()?;
-    if id.is_some_and(|s| !s.starts_with(LOCAL)) {
-        slurm::logs(&root, id)?;
+    let path = if let Some(job) = id.filter(|s| !s.starts_with(LOCAL)) {
+        history::slurm_log(&root, job, submission)?
+    } else if submission.is_some() {
+        return Err("--submission requires a Slurm job ID".into());
     } else {
-        latest_log(&root, id).map_err(|e| e.to_string())?;
-    }
+        latest_log(&root, id).map_err(|e| e.to_string())?
+    };
+    let mut log = generated::open_generated(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    io::copy(&mut log, &mut io::stdout().lock()).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn latest_log(root: &Path, id: Option<&str>) -> io::Result<()> {
+fn latest_log(root: &Path, id: Option<&str>) -> io::Result<PathBuf> {
     let mut files = vec![];
     if id.is_none()
         && let Some(path) = slurm::latest_log(root)?
@@ -286,6 +367,11 @@ fn latest_log(root: &Path, id: Option<&str>) -> io::Result<()> {
     }
     for (dir, job, index) in history::records(root, id)? {
         if job.backend != "local" {
+            if job.submission_logs
+                && let Some(path) = slurm::latest_log(&dir)?
+            {
+                files.push(path);
+            }
             continue;
         }
         for task in history::tasks(&job, index)? {
@@ -295,15 +381,10 @@ fn latest_log(root: &Path, id: Option<&str>) -> io::Result<()> {
             }
         }
     }
-    let path = files
+    files
         .into_iter()
         .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
-        .ok_or_else(|| io::Error::other("no experiment output available yet"))?;
-    io::copy(
-        &mut generated::open_regular(&path)?,
-        &mut io::stdout().lock(),
-    )?;
-    Ok(())
+        .ok_or_else(|| io::Error::other("no experiment output available yet"))
 }
 
 pub fn record_build(

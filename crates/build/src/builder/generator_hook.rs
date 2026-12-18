@@ -1,7 +1,7 @@
 //! Optional project-owned generators run before ordinary source discovery.
 
 use super::{
-    jobs::{Job, JobRunner, outputs_up_to_date},
+    jobs::{Job, JobRunner},
     prune_outputs,
 };
 use crate::project::BuildSelection;
@@ -178,16 +178,11 @@ fn plan_fingerprint(
     environment.hash(&mut key);
     for path in std::iter::once(Path::new(SCRIPT)).chain(inputs.iter().map(PathBuf::as_path)) {
         path.hash(&mut key);
-        match root.join(path).metadata() {
-            Ok(metadata) => {
-                let modified = metadata.modified().ok()?;
-                if started.is_some_and(|start| modified > start) {
-                    return None;
-                }
-                (modified, metadata.len(), metadata.is_dir()).hash(&mut key);
-            }
-            Err(_) => return None,
+        let (metadata, modified) = process::input_metadata(&root.join(path)).ok()?;
+        if started.is_some_and(|start| modified > start) {
+            return None;
         }
+        (modified, metadata.len(), metadata.is_dir()).hash(&mut key);
     }
     Some(key.finish())
 }
@@ -209,7 +204,7 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
         .ok_or_else(|| format!("{SCRIPT} needs Python 3 on PATH"))?;
     let cache = root.join(opts.dir()).join("generator-plan-v1.json");
     if opts.cache
-        && let Some(cached) = crate::cache::read_json::<CachedPlan<GeneratorPlan>>(&cache)
+        && let Some(cached) = generated::read_cache::<CachedPlan<GeneratorPlan>>(&cache)
         && cached
             .plan
             .plan_inputs
@@ -262,10 +257,13 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
                 .then(|| plan_fingerprint(root, &python, &plan.plan_inputs, Some(started)))
                 .flatten()
                 .and_then(|fingerprint| {
-                    serde_json::to_string(&CachedPlan {
-                        fingerprint,
-                        plan: &plan,
-                    })
+                    generated::encode_cache(
+                        &cache,
+                        &CachedPlan {
+                            fingerprint,
+                            plan: &plan,
+                        },
+                    )
                     .ok()
                 });
             (plan.jobs, plan.plan_inputs, stored)
@@ -418,7 +416,7 @@ fn generation_job(
         root.join(&plan.directory).into_os_string(),
         easypp.as_os_str().to_owned(),
     ];
-    let stale = !outputs_up_to_date(opts, &output, &additional_outputs, &cmd, &inputs);
+    let stale = !super::up_to_date(opts, &output, &additional_outputs, &cmd, &inputs);
     Ok(stale.then(|| Job {
         verb: "Generating",
         label: format!("{SCRIPT} ({name})"),

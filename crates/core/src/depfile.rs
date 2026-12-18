@@ -1,6 +1,19 @@
 //! Dependency paths from Makefile-style compiler depfiles.
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// A compiler rule must name at least the source file itself.
+pub fn read(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let inputs = paths(&crate::generated::read_text(path)?);
+    if inputs.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty dependency list",
+        ));
+    }
+    Ok(inputs)
+}
 
 pub fn paths(text: &str) -> Vec<PathBuf> {
     let text = text.replace("\\\r\n", " ").replace("\\\n", " ");

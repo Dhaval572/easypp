@@ -1,6 +1,59 @@
 use super::support::*;
 
 #[test]
+fn clean_never_descends_through_a_linked_build_directory() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::new("clean-link");
+    let outside = tempfile::tempdir().unwrap();
+    let marker = outside.path().join("shared/keep");
+    fs::create_dir(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "keep").unwrap();
+    let build = p.dir.join("build");
+    symlink(outside.path(), &build).unwrap();
+    let clean = ["clean", "--linkage", "shared"];
+    let result = p.run(&clean);
+    assert!(marker.exists(), "clean followed the build link");
+    assert!(!result.status.success(), "{}", text(&result));
+    fs::remove_file(&build).unwrap();
+    p.ok(&clean);
+    p.write("build/shared/debug/obj/demo.o", "temporary")
+        .write("build/debug/keep", "other profile");
+    symlink(outside.path(), build.join("shared/link")).unwrap();
+    p.ok(&clean);
+    assert!(!p.exists("build/shared"));
+    assert!(p.exists("build/debug/keep"));
+    assert!(marker.exists());
+}
+
+#[test]
+fn generator_can_build_a_host_tool_but_cannot_wait_on_its_parent_project() {
+    if !have("python3") {
+        return;
+    }
+    let p = Project::temporary("recursive-generator");
+    let main = "int main(void) { return 0; }\n";
+    p.write("src/bin/demo.c", main)
+        .write("tool/src/bin/host.c", main)
+        .write(
+            "easypp/generate.py",
+            r#"import json, subprocess, sys
+from pathlib import Path
+if sys.argv[1] == "plan":
+    print(json.dumps([dict(name="host", component="src/bin/demo.c", outputs=["demo.h"])]))
+else:
+    subprocess.run([sys.argv[4], "build", "--release"], cwd="tool", check=True, timeout=15)
+    subprocess.run([sys.argv[4], "clean"], cwd="src/bin", check=True, timeout=4)
+"#,
+        );
+    let error = p.fails(&["build", "--release"]);
+    assert!(p.exists("tool/build/release/bin/host"), "{error}");
+    assert!(error.contains("recursive easypp"), "{error}");
+    assert!(!error.contains("TimeoutExpired"), "{error}");
+    p.ok(&["clean"]);
+}
+
+#[test]
 fn clean_waits_for_the_project_writer_lock() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;

@@ -338,6 +338,56 @@ fn header_only_libraries_install_upgrade_and_uninstall() {
 }
 
 #[test]
+fn uninstall_can_be_interrupted_while_waiting_for_a_busy_prefix() {
+    let p = Project::temporary("busy-prefix");
+    p.write("src/bin/demo.c", "int main(void) { return 0; }\n");
+    let prefix = p.dir.join("prefix");
+    fs::create_dir(&prefix).unwrap();
+    let held = fs::File::open(&prefix).unwrap();
+    held.lock().unwrap();
+    // Send SIGTERM while we still hold the lock. Bound a stuck waiter with SIGKILL.
+    let output = Command::new("timeout")
+        .args(["--preserve-status", "-k", "2", "1"])
+        .arg(easypp())
+        .current_dir(&p.dir)
+        .env_remove("DESTDIR")
+        .args(["uninstall", "--prefix"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(text(&output).contains("installation interrupted"));
+}
+
+#[test]
+fn project_root_can_also_be_the_installation_prefix() {
+    let p = Project::temporary("install-at-root");
+    p.write("src/bin/demo.c", "int main(void) { return 0; }\n");
+    for (action, staged) in [("install", false), ("uninstall", false), ("install", true)] {
+        // Bound the regression where the installer waited for its own project lock.
+        let mut command = Command::new("timeout");
+        command
+            .args(["-k", "2", "10"])
+            .arg(easypp())
+            .current_dir(p.dir.join("src/bin"))
+            .args([action, "--release", "--prefix"]);
+        if staged {
+            command.env("DESTDIR", &p.dir).arg("/");
+        } else {
+            command.env_remove("DESTDIR").arg(&p.dir);
+        }
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{action}: {:?} {}",
+            out.status,
+            text(&out)
+        );
+        assert_eq!(p.exists("bin/demo"), action == "install");
+    }
+}
+
+#[test]
 fn an_explicit_prefix_supports_managed_uninstall() {
     let project = Project::temporary("install-prefix");
     project.write("src/bin/demo.cpp", "int main() { return 0; }\n");

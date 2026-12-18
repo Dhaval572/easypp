@@ -127,6 +127,23 @@ fn run() -> Result<ExitCode, String> {
             println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }
+        Actions::Archive {
+            job,
+            submission,
+            output,
+            remove,
+        } => {
+            let path = experiment::archive(&job, submission.as_deref(), output, remove)
+                .map_err(|e| format!("cannot archive experiment: {e}"))?;
+            println!("{}", path.display());
+            return Ok(ExitCode::SUCCESS);
+        }
+        Actions::Restore { archive } => {
+            let path = experiment::restore(&archive)
+                .map_err(|e| format!("cannot restore experiment: {e}"))?;
+            println!("{}", path.display());
+            return Ok(ExitCode::SUCCESS);
+        }
         Actions::Status {
             storage: true,
             json,
@@ -135,7 +152,9 @@ fn run() -> Result<ExitCode, String> {
         Actions::Status {
             job, json, builds, ..
         } => return experiment::status(job.as_deref(), json, builds),
-        Actions::Logs { job } => return experiment::logs(job.as_deref()),
+        Actions::Logs { job, submission } => {
+            return experiment::logs(job.as_deref(), submission.as_deref());
+        }
         Actions::Cancel { job } => return experiment::cancel(&job),
         _ => {}
     }
@@ -182,8 +201,8 @@ fn run_action(
         let destination = install::Destination::resolve(prefix.as_deref())?;
         let current = std::env::current_dir().map_err(|e| e.to_string())?;
         let root = layout::find_root(&current).unwrap_or(current);
-        let _lock = layout::lock(&root)?;
-        install::uninstall(&root, &destination)?;
+        let lock = layout::lock(&root)?;
+        install::uninstall(&root, &destination, &lock)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Actions::Test(args) = &action
@@ -466,12 +485,7 @@ fn run_action(
             return Ok(ExitCode::SUCCESS);
         }
         Actions::Clean { .. } => {
-            let build = opts.cache_dir();
-            if build.exists() {
-                std::fs::remove_dir_all(&build)
-                    .map_err(|e| format!("cannot remove {}: {e}", build.display()))?;
-            }
-            ui::status("Removed", &format!("{}/", build.display()));
+            builder::clean(&opts)?;
             return Ok(ExitCode::SUCCESS);
         }
         Actions::Fmt { check } => {
@@ -490,7 +504,7 @@ fn run_action(
     }
     #[cfg(target_os = "linux")]
     if let Some(destination) = &destination {
-        destination.recover_pending()?;
+        destination.recover_pending(opts.project_lock())?;
     }
     if prepare_host && selection.userspace.is_some() {
         dependency::ensure_installed(&root, &opts)?;

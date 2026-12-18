@@ -36,6 +36,198 @@ fn executable_names_cannot_collide_with_command_stamps() {
 }
 
 #[test]
+fn catches_a_header_edited_between_compilation_and_object_publication() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("edit-during-compile");
+    p.write("src/bin/value.h", "#define VALUE 11\n")
+        .write(
+            "src/bin/app.c",
+            "#include \"value.h\"\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+        )
+        .write("clang", r#"#!/bin/sh
+clang "$@" || exit 1
+case " $* " in
+    *" -c src/bin/app.c "*)
+        if [ ! -e changed ]; then
+            echo '#define VALUE 42' >src/bin/value.h
+            touch changed
+            touch build/release/obj/bin/app.c.o
+        fi ;;
+esac
+"#);
+    let compiler = p.dir.join("clang");
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = || {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .args(["run", "--release"])
+            .env("CC", &compiler)
+            .env("CCACHE_DISABLE", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    assert!(run().contains("11\n"));
+    assert!(p.exists("changed"));
+    let rebuilt = run();
+    assert!(rebuilt.contains("42\n"), "{rebuilt}");
+    assert!(!run().contains("Compiling"));
+}
+
+#[test]
+fn newly_visible_headers_change_optional_and_shadowed_includes() {
+    for (include, added) in [
+        ("#include \"value.h\"", "src/bin/value.h"),
+        ("#include <value.h>", "first/value.h"),
+        (
+            "#if __has_include(\"optional.h\")\n#include \"optional.h\"\n#else\n#define VALUE 11\n#endif",
+            "src/bin/optional.h",
+        ),
+    ] {
+        let p = Project::temporary("new-header");
+        p.write("fallback/value.h", "#define VALUE 11\n").write(
+            "src/bin/app.c",
+            &format!(
+                "{include}\n#include <stdio.h>\nint main(void) {{ printf(\"%d\\n\", VALUE); }}\n"
+            ),
+        );
+        let run = || {
+            let out = Command::new(easypp())
+                .current_dir(&p.dir)
+                .args(["run", "--release"])
+                .env("CPPFLAGS", "-Ifirst -Ifallback")
+                .env("CCACHE_DIR", p.dir.join("ccache"))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+            text(&out)
+        };
+        assert!(run().contains("11\n"));
+        if include.starts_with("#include") {
+            p.write("src/bin/CMakeLists.txt", "# unrelated sibling\n");
+            assert!(!run().contains("Compiling"));
+        }
+        p.write(added, "#define VALUE 42\n");
+        let changed = run();
+        assert!(changed.contains("42\n"), "{include}: {changed}");
+        assert!(!run().contains("Compiling"));
+        p.remove(added);
+        assert!(run().contains("11\n"));
+    }
+}
+
+#[test]
+fn rebuilds_after_dependency_file_is_truncated() {
+    let p = Project::temporary("short-depfile");
+    p.write("src/bin/value.h", "#define VALUE 11\n");
+    p.write(
+        "src/bin/app.c",
+        "#include \"value.h\"\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+    );
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("11\n"));
+    // The remaining rule still parses, but no longer mentions value.h.
+    p.write("build/release/obj/bin/app.c.o.d", "app.o: src/bin/app.c\n");
+    p.write("src/bin/value.h", "#define VALUE 42\n");
+    let changed = run();
+    assert!(changed.contains("42\n"), "{changed}");
+    assert!(!run().contains("Compiling"));
+}
+
+#[test]
+fn rebuilds_replaced_outputs_without_following_symlinks() {
+    use std::os::unix::fs::symlink;
+    let p = Project::temporary("replaced-outputs");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nint main(void) { puts(\"original\"); }\n",
+    );
+    p.write(
+        "src/bin/other.c",
+        "#include <stdio.h>\nint main(void) { puts(\"other\"); }\n",
+    );
+    let build = || p.ok(&["build", "--release"]);
+    build();
+    let bin = p.dir.join("build/release/bin");
+    let app = bin.join("app");
+    fs::copy(bin.join("other"), &app).unwrap();
+    let repaired = build();
+    assert!(
+        repaired.contains("Linking build/release/bin/app"),
+        "{repaired}"
+    );
+    assert!(!repaired.contains("Compiling"), "{repaired}");
+    let other = fs::read(bin.join("other")).unwrap();
+    fs::remove_file(&app).unwrap();
+    symlink("other", &app).unwrap();
+    build();
+    assert!(!app.is_symlink());
+    assert_eq!(fs::read(bin.join("other")).unwrap(), other);
+    assert!(p.ok(&["run", "--release", "app"]).contains("original\n"));
+    p.write("build/release/obj/bin/app.c.o", "");
+    let repaired = build();
+    assert!(repaired.contains("Compiling src/bin/app.c"), "{repaired}");
+    assert!(
+        !repaired.contains("Compiling src/bin/other.c"),
+        "{repaired}"
+    );
+    assert!(!build().contains("Linking"));
+}
+
+#[test]
+fn relinks_when_external_archives_change_or_disappear() {
+    let p = Project::temporary("external-link");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nint value(void);\nint main(void) { printf(\"%d\\n\", value()); }\n",
+    );
+    let archive = |value| {
+        p.write(
+            "sdk/value.c",
+            &format!("int value(void) {{ return {value}; }}"),
+        );
+        for (program, args) in [
+            ("clang", &["-c", "value.c"][..]),
+            ("ar", &["rcs", "libexternal.a", "value.o"][..]),
+        ] {
+            assert!(
+                Command::new(program)
+                    .args(args)
+                    .current_dir(p.dir.join("sdk"))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    };
+    for flags in [
+        "sdk/libexternal.a",
+        "-Lsdk -lexternal",
+        "-L sdk -l:libexternal.a",
+    ] {
+        let run = || {
+            Command::new(easypp())
+                .current_dir(&p.dir)
+                .env("LDFLAGS", flags)
+                .args(["run", "--release"])
+                .output()
+                .unwrap()
+        };
+        archive(11);
+        assert_eq!(run().stdout, b"11\n");
+        assert!(!text(&run()).contains("Linking"));
+        archive(42);
+        let changed = run();
+        assert_eq!(changed.stdout, b"42\n", "{flags}: {}", text(&changed));
+        assert!(!text(&changed).contains("Compiling"));
+        p.remove("sdk/libexternal.a");
+        assert!(!run().status.success(), "{flags}");
+    }
+}
+
+#[test]
 fn escaped_depfile_paths_stay_incremental() {
     let p = Project::temporary("escaped-depfile");
     p.write(
@@ -95,6 +287,49 @@ fn tracks_external_headers_in_depfiles() {
         "{rebuilt}"
     );
     assert!(run(&["run", "--release", "main"]).contains("value=42"));
+}
+
+#[test]
+fn restored_timestamps_invalidate_objects_and_library_discovery() {
+    let p = Project::temporary("restore-mtime");
+    let main = |lib: &str| {
+        format!(
+            "#include \"{lib}/api.h\"\n#include <stdio.h>\nint main(void) {{ printf(\"%d\\n\", {lib}()); }}\n"
+        )
+    };
+    for lib in ["one", "two"] {
+        p.write(
+            &format!("src/libs/{lib}/api.h"),
+            &format!("int {lib}(void);\n"),
+        );
+        p.write(
+            &format!("src/libs/{lib}/value.c"),
+            &format!("#include \"value.h\"\nint {lib}(void) {{ return VALUE; }}\n"),
+        );
+    }
+    let header = "src/libs/one/value.h";
+    let src = "src/bin/app.c";
+    p.write(header, "#define VALUE 11\n")
+        .write("src/libs/two/value.h", "#define VALUE 73\n")
+        .write(src, &main("one"));
+    let replace = |path: &str, contents: &str| {
+        let file = fs::File::options()
+            .write(true)
+            .open(p.dir.join(path))
+            .unwrap();
+        let original = file.metadata().unwrap().modified().unwrap();
+        p.write(path, contents);
+        file.set_modified(original).unwrap();
+    };
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("11\n"));
+    replace(header, "#define VALUE 42\n");
+    let changed = run();
+    assert!(changed.contains("42\n"), "{changed}");
+    replace(src, &main("two"));
+    let switched = run();
+    assert!(switched.contains("73\n"), "{switched}");
+    assert!(!run().contains("Compiling"));
 }
 
 #[test]

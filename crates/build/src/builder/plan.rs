@@ -4,7 +4,7 @@ use super::compile::{
     CompileClass, CompileMode, base_includes, compile_class_flags, compile_command, compile_units,
     source_flags,
 };
-use super::jobs::{Job, auxiliary_outputs, outputs_up_to_date, run_jobs};
+use super::jobs::{Job, auxiliary_outputs, run_jobs};
 use super::{mtime, object_path, path_str};
 use crate::project::{BuildInputs, Kind, Project, Target};
 use easypp_core::{
@@ -56,12 +56,15 @@ impl DatabaseStamp {
         if let Ok(info) = fs::symlink_metadata(COMPILE_DB)
             && info.is_file()
             && let Ok(modified) = info.modified()
-            && let Ok(content) = serde_json::to_string(&Self {
-                entries,
-                modified,
-                size: info.len(),
-                preserved,
-            })
+            && let Ok(content) = generated::encode_cache(
+                path,
+                &Self {
+                    entries,
+                    modified,
+                    size: info.len(),
+                    preserved,
+                },
+            )
         {
             let _ = generated::write_if_changed(path, &content);
         }
@@ -303,7 +306,7 @@ impl<'a> BuildPlan<'a> {
         // Older versions wrote it under build/, where a stale copy can confuse editors.
         let _ = generated::remove_file(&Path::new(BUILD_DIR).join(COMPILE_DB));
         if opts.cache
-            && let Some(previous) = crate::cache::read_json::<DatabaseStamp>(&stamp)
+            && let Some(previous) = generated::read_cache::<DatabaseStamp>(&stamp)
             && previous.current(key, &project.root)
         {
             return Ok(None);
@@ -436,10 +439,17 @@ pub(super) fn run_codegen(
 }
 
 fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
-    if outputs_up_to_date(opts, &s.output, &s.additional_outputs, &s.cmd, &s.inputs) {
+    if let Some(cutoff) = super::check_freshness(
+        opts,
+        &s.output,
+        &s.additional_outputs,
+        &s.cmd,
+        &s.inputs,
+        None,
+    ) {
         if s.depfile
             .as_ref()
-            .is_some_and(|path| depfile_stale(path, &s.output, s.tool))
+            .is_some_and(|path| depfile_stale(path, cutoff, s.tool))
             || (s.track_auxiliary
                 && auxiliary_outputs(&s.output)
                     .is_none_or(|paths| paths.iter().any(|path| !path.is_file())))
@@ -463,11 +473,11 @@ fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
     })
 }
 
-fn depfile_stale(path: &Path, output: &Path, tool: &str) -> bool {
-    let (Some(built), Ok(contents)) = (mtime(output), fs::read_to_string(path)) else {
+fn depfile_stale(path: &Path, cutoff: SystemTime, tool: &str) -> bool {
+    let Ok(contents) = generated::read_text(path) else {
         return true;
     };
-    let stale = |input: &Path| mtime(input).is_none_or(|modified| modified > built);
+    let stale = |input: &Path| mtime(input).is_none_or(|modified| modified > cutoff);
     match tool {
         "protoc" => protobuf::depfile_paths(&contents).is_none_or(|mut inputs| inputs.any(stale)),
         "qsb" => qt::shaders::depfile_paths(&contents).is_none_or(|mut inputs| inputs.any(stale)),

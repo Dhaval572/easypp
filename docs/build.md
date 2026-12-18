@@ -202,7 +202,9 @@ The script runs from the project root. On `generate`, it writes the job's
 declared files to the absolute `OUTPUT_DIR` under the current build profile.
 The `EASYPP` argument is the absolute path to the running Easypp executable.
 A hook can use it to build a host tool in a separate Easypp project and then
-use that tool during generation.
+use that tool during generation. The parent build holds the project lock
+while the hook runs. Easypp reports a recursive command if a hook tries to
+build or clean that same project.
 
 Easypp orders the jobs, runs independent jobs in parallel, and reruns jobs
 when their declarations, scripts, or inputs change or an output is missing.
@@ -445,9 +447,26 @@ To select the settings from a separate file for one build, run
   a new `ui_form.h` exists as soon as `form.ui` is saved.
   Commands that update one project take turns, including builds, watch
   refreshes, and cleanup.
+- Before reusing a result, Easypp checks the recorded command and metadata
+  for its outputs, including dependency files. If an input changes while
+  a command runs, **run the build again**. The next build compares input
+  times with the start of that command. On Unix, Easypp also checks inode
+  change times for ordinary source files, so restoring their modification
+  times usually still triggers a rebuild.
+- Adding a header beside the source that includes it or directly inside an
+  explicit include directory can change which header the compiler selects.
+  Easypp checks those directories even if the previous depfile omitted the
+  new header. The linker also tracks explicit object and library paths and
+  library candidates in directories supplied through `-L`.
+- Use `easypp clean` after changing implicit toolchain search paths, replacing
+  a sysroot, or adding headers deep inside an existing include tree if you
+  suspect a stale result. The checks use filesystem metadata. Keep the build
+  directory private and discard it if you cannot trust its contents.
 - easypp uses a **compiler cache** automatically when `ccache` or `sccache`
   is on `PATH`. With both installed, easypp uses `ccache` for ordinary compilation
-  and `sccache` for C++ modules and header units. Module cache entries are
+  and `sccache` for C++ modules and header units. Easypp disables `ccache`
+  direct mode so preprocessing can detect newly visible headers on cache hits.
+  Module cache entries are
   scoped to a checkout because compiled interfaces can embed absolute paths.
   When neither is available,
   the first compilation prints `Missing cached build, building from scratch`.
@@ -458,9 +477,12 @@ To select the settings from a separate file for one build, run
   can reuse host discovery through the user cache directory
   (`$XDG_CACHE_HOME/easypp/toolchains` when set). Cross-target settings, Conan
   metadata, and explicit compiler flags use project-local discovery.
-  Easypp refreshes discovery when the toolchain or its search paths change.
+  Easypp refreshes discovery when the toolchain, its search paths, or
+  pkg-config files change, including edits made in place.
   Named modules also cache Clang's dependency scan and track its source and
-  header inputs. `--no-cache` bypasses discovery caches.
+  header inputs. Easypp checksums discovery records and generator plans.
+  A checksum mismatch triggers fresh discovery or planning.
+  `--no-cache` bypasses discovery caches.
 
 ## Comparing build environments
 
@@ -581,6 +603,8 @@ Build both ways to produce both variants. The flag also works with
 `--release`, Linux cross targets, and `export-cmake`. Use
 `easypp clean --linkage shared` to remove just the shared build for the
 selected target. Plain `easypp clean` removes the entire `build/` tree.
+Keep `build/` and the directories leading to the selected target as real
+directories. Cleanup refuses to follow symbolic links along that path.
 CUDA projects currently use static linkage.
 
 With static linkage, `run`, `debug`, and `test` compile the libraries required
@@ -733,6 +757,17 @@ the backups. If an existing file is a symbolic link, only the link is
 replaced. A successful install removes its backups. If the installer is
 forcibly killed, the next install or uninstall in that prefix recovers the
 interrupted transaction before proceeding.
+
+Install and uninstall commands that share a prefix take turns. You can
+press Ctrl+C while waiting without interrupting the current installer.
+If you use `--prefix "$PWD"` at the project root, Easypp reuses the project
+lock for the installation.
+
+If a destination changes while Easypp stages an upgrade, the install stops.
+If rollback detects an edit to a file Easypp just replaced, it preserves the
+edited file and reports the location of the backup. Save the edits elsewhere,
+move the backup back to the original path, then retry the command to finish
+recovery.
 
 Run `easypp uninstall` from the original checkout to remove its installed
 files without rebuilding. Each prefix records which checkout installed each

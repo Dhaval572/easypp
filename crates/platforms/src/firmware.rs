@@ -11,7 +11,6 @@ use easypp_core::{
     ui,
 };
 use std::collections::{BTreeSet, VecDeque};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -239,7 +238,7 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     }
     cmd.extend(["-o".into(), path_string(&image)]);
     objects.extend(linker);
-    if !builder::up_to_date(opts, &image, &cmd, &objects) {
+    if !builder::up_to_date(opts, &image, &[], &cmd, &objects) {
         ui::status("Linking", &image.display().to_string());
         builder::run_step(&image, &[], &cmd, opts, builder::Step::Link(None))?;
     }
@@ -256,7 +255,7 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
             path_string(&image),
             path_string(&converted),
         ];
-        if !builder::up_to_date(opts, &converted, &cmd, std::slice::from_ref(&image)) {
+        if !builder::up_to_date(opts, &converted, &[], &cmd, std::slice::from_ref(&image)) {
             ui::status("Converting", &converted.display().to_string());
             builder::run_step(&converted, &[], &cmd, opts, builder::Step::Link(None))?;
         }
@@ -345,21 +344,20 @@ fn compile(
         builder::run_step(object, &[], &cmd, opts, builder::Step::Compile)?;
         return Ok(Vec::new());
     }
-    let dependencies = || fs::read_to_string(&depfile).map(|text| depfile::paths(&text));
-    match dependencies() {
-        Ok(inputs) if builder::up_to_date(opts, object, &cmd, &inputs) => return Ok(inputs),
+    let additional = std::slice::from_ref(&depfile);
+    match depfile::read(&depfile) {
+        Ok(inputs)
+            if builder::Freshness::default()
+                .compiler_up_to_date(opts, object, additional, &cmd, &inputs) =>
+        {
+            return Ok(inputs);
+        }
         Err(_) => opts.explain_rebuild(object, "missing or unreadable dependency file"),
         _ => {}
     }
     ui::status("Compiling", &source.display().to_string());
-    builder::run_step(
-        object,
-        std::slice::from_ref(&depfile),
-        &cmd,
-        opts,
-        builder::Step::Compile,
-    )?;
-    dependencies().map_err(|e| format!("cannot read {}: {e}", depfile.display()))
+    builder::run_step(object, additional, &cmd, opts, builder::Step::Compile)?;
+    depfile::read(&depfile).map_err(|e| format!("cannot read {}: {e}", depfile.display()))
 }
 
 fn is_source(path: &Path) -> bool {

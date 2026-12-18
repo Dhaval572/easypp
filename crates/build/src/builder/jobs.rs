@@ -1,10 +1,10 @@
 //! Run compiler and generator processes and collect their diagnostics.
 
-use super::{prune_outputs, record_outputs, run_command, up_to_date};
+use super::{prune_outputs, record_outputs, run_command};
 use crate::{hints, project::Project};
 use easypp_core::{generated, options::Options, parallel, ui};
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -19,28 +19,6 @@ pub(super) struct Job {
     pub(super) cmd: Vec<OsString>,
     pub(super) stdout: bool,
     pub(super) track_auxiliary: bool,
-}
-
-pub(super) fn outputs_up_to_date(
-    opts: &Options,
-    output: &Path,
-    additional_outputs: &[PathBuf],
-    cmd: &[impl AsRef<OsStr>],
-    inputs: &[PathBuf],
-) -> bool {
-    up_to_date(opts, output, cmd, inputs)
-        && std::iter::once(output)
-            .chain(additional_outputs.iter().map(PathBuf::as_path))
-            .all(|path| {
-                let regular = fs::symlink_metadata(path).is_ok_and(|info| info.is_file());
-                if !regular {
-                    opts.explain_rebuild(
-                        output,
-                        format_args!("missing or irregular output {}", path.display()),
-                    );
-                }
-                regular
-            })
 }
 
 pub(super) fn run_jobs(
@@ -102,6 +80,7 @@ impl<'a> JobRunner<'a> {
         if job.track_auxiliary {
             prune_outputs(job.output.parent().unwrap(), &HashSet::new());
         }
+        let started = std::time::SystemTime::now();
         let out = run_command(
             &job.output,
             &job.additional_outputs,
@@ -133,7 +112,7 @@ impl<'a> JobRunner<'a> {
         if job.track_auxiliary {
             record_auxiliary(&job.output, &job.additional_outputs)?;
         }
-        record_outputs(&job.output, &job.additional_outputs, &job.cmd)?;
+        record_outputs(&job.output, &job.additional_outputs, &job.cmd, started)?;
         Ok(true)
     }
 
@@ -171,7 +150,7 @@ pub(super) fn auxiliary_manifest(output: &Path) -> PathBuf {
 }
 
 pub(super) fn auxiliary_outputs(output: &Path) -> Option<Vec<PathBuf>> {
-    let names: Vec<String> = crate::cache::read_json(&auxiliary_manifest(output))?;
+    let names: Vec<String> = generated::read_cache(&auxiliary_manifest(output))?;
     names
         .iter()
         .map(|name| {
@@ -205,6 +184,10 @@ fn record_auxiliary(output: &Path, additional: &[PathBuf]) -> Result<(), String>
     let files =
         list_files().map_err(|error| format!("cannot list {}: {error}", directory.display()))?;
     let manifest = auxiliary_manifest(output);
-    generated::publish(&manifest, &serde_json::to_string(&files).unwrap(), false)
-        .map_err(|error| format!("cannot write {}: {error}", manifest.display()))
+    generated::publish(
+        &manifest,
+        &generated::encode_cache(&manifest, &files).unwrap(),
+        false,
+    )
+    .map_err(|error| format!("cannot write {}: {error}", manifest.display()))
 }

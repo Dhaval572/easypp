@@ -74,25 +74,13 @@ impl Signature {
             return Ok(None);
         }
         let mut file = File::from(openat(dir, name, READ_FILE, Mode::empty())?);
-        let fingerprint = |s: Stat| {
-            (
-                Identity::from(s),
-                s.st_size,
-                s.st_mtime,
-                s.st_mtime_nsec,
-                s.st_ctime,
-                s.st_ctime_nsec,
-                s.st_mode,
-                s.st_uid,
-            )
-        };
-        let expected = fingerprint(stat);
-        if fingerprint(fstat(&file)?) != expected {
+        let expected = Identity::from(stat);
+        if Identity::from(fstat(&file)?) != expected {
             return Ok(None);
         }
         let mut digest = Sha256::new();
         io::copy(&mut file.by_ref().take(stat.st_size as u64), &mut digest)?;
-        Ok((fingerprint(fstat(&file)?) == expected).then(|| Self {
+        Ok((Identity::from(fstat(&file)?) == expected).then(|| Self {
             digest: digest.finalize().into(),
             mode: stat.st_mode,
             owner: stat.st_uid,

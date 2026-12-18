@@ -71,6 +71,11 @@ impl Launcher {
     }
 
     pub fn configure(&self, command: &mut Command, args: &[impl AsRef<OsStr>]) -> io::Result<()> {
+        // Direct hits only validate previously included files. Preprocess
+        // again so newly visible headers cannot resurrect a stale object.
+        if self.name == "ccache" {
+            command.env("CCACHE_NODIRECT", "1");
+        }
         let modules = self.name == "sccache" && uses_modules(args);
         let environment = std::env::var_os(ENV_FILE_ID);
         let cluster = crate::toolchain::cluster::identity();

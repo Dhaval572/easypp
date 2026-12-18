@@ -1,16 +1,13 @@
 //! Compiler commands and incremental compilation of sources, modules, and header units.
 
 use super::jobs::{Job, JobRunner, run_jobs};
-use super::{
-    bmi_path, check_freshness, depfile_path, native_sanitizer_flags, object_path, path_str,
-};
+use super::{bmi_path, depfile_path, native_sanitizer_flags, object_path, path_str};
 use crate::project::Project;
 use easypp_core::{
     depfile, generated, layout::LIBS_DIR, options::Options, parallel, source::Lang, toolchain,
 };
 use easypp_deps::grammar;
 use std::collections::HashMap;
-use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -90,13 +87,14 @@ fn compiler_job(
     freshness: Option<&mut super::Freshness>,
     describe: impl FnOnce() -> (&'static str, String),
 ) -> Option<Job> {
-    let depfile = depfile_path(&output);
-    if let Some(path) = bmi.as_ref().filter(|path| !path.is_file()) {
-        opts.explain_rebuild(&output, format_args!("missing module {}", path.display()));
-    } else if let Ok(text) = fs::read_to_string(&depfile) {
-        let mut inputs = depfile::paths(&text);
+    let mut additional_outputs = vec![depfile_path(&output)];
+    additional_outputs.extend(bmi);
+    if let Ok(mut inputs) = depfile::read(&additional_outputs[0]) {
         inputs.extend(module_inputs);
-        if check_freshness(opts, &output, &cmd, &inputs, freshness) {
+        if freshness
+            .unwrap_or(&mut super::Freshness::default())
+            .compiler_up_to_date(opts, &output, &additional_outputs, &cmd, &inputs)
+        {
             return None;
         }
     } else {
@@ -107,7 +105,7 @@ fn compiler_job(
         verb,
         label,
         output,
-        additional_outputs: std::iter::once(depfile).chain(bmi).collect(),
+        additional_outputs,
         cmd: cmd.into_iter().map(Into::into).collect(),
         stdout: false,
         track_auxiliary: false,

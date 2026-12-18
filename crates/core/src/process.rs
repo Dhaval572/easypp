@@ -3,7 +3,7 @@
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{ffi::OsStr, fs};
 
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
@@ -155,15 +155,45 @@ pub fn program_identity(program: impl AsRef<OsStr>) -> String {
     )
 }
 
-/// "mtime size" of a file or folder, or "missing".
+/// Copying or restoring a file can preserve its mtime. Unix ctime still
+/// records the edit, except that adding a link also changes ctime on the
+/// read-only objects shared between experiment snapshots.
+pub fn input_time(meta: &fs::Metadata) -> io::Result<SystemTime> {
+    let modified = meta.modified()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !(meta.is_file() && meta.nlink() > 1 && meta.permissions().readonly())
+            && let Ok(seconds) = u64::try_from(meta.ctime())
+            && let Some(changed) =
+                UNIX_EPOCH.checked_add(Duration::new(seconds, meta.ctime_nsec() as u32))
+        {
+            return Ok(modified.max(changed));
+        }
+    }
+    Ok(modified)
+}
+
+/// Replacing a symlink can select a target older than the last build.
+/// Ordinary inputs still need only one metadata lookup.
+pub fn input_metadata(path: &Path) -> io::Result<(fs::Metadata, SystemTime)> {
+    let entry = fs::symlink_metadata(path)?;
+    let changed = input_time(&entry)?;
+    if !entry.is_symlink() {
+        return Ok((entry, changed));
+    }
+    let target = fs::metadata(path)?;
+    let modified = input_time(&target)?;
+    Ok((target, changed.max(modified)))
+}
+
+/// Input time and size of a file or folder, or "missing".
 pub fn file_stamp(path: Option<&Path>) -> String {
-    let Some(meta) = path.and_then(|p| fs::metadata(p).ok()) else {
+    let Some((meta, changed)) = path.and_then(|p| input_metadata(p).ok()) else {
         return "missing".into();
     };
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+    let mtime = changed
+        .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!("{mtime} {}", meta.len())
 }

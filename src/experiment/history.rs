@@ -1,10 +1,34 @@
+use super::accounting::Accounting;
+use super::records::Records;
 use super::*;
-use std::collections::BTreeMap;
 use std::io::Write;
+
+const UNKNOWN: &str = "unknown job or array task in this project";
+
+impl Job {
+    fn is_preparation(&self, id: &str) -> bool {
+        self.build_job_id
+            .is_some_and(|build| build.to_string() == id)
+    }
+}
 
 pub(super) fn records(
     root: &Path,
     filter: Option<&str>,
+) -> io::Result<Vec<(PathBuf, Job, Option<u32>)>> {
+    let rows = matching(root, filter, false)?;
+    if rows.is_empty() && filter.is_some() {
+        return Err(io::Error::other(UNKNOWN));
+    }
+    Ok(rows)
+}
+
+// A preparation ID can select a historical status report, but must never
+// select its entire parent submission for archive --remove.
+fn matching(
+    root: &Path,
+    filter: Option<&str>,
+    include_restored_preparations: bool,
 ) -> io::Result<Vec<(PathBuf, Job, Option<u32>)>> {
     let history = root.join(HISTORY);
     let mut jobs = Vec::new();
@@ -21,6 +45,11 @@ pub(super) fn records(
                 other => other?,
             };
             let index = match filter {
+                Some(id)
+                    if include_restored_preparations && job.restored && job.is_preparation(id) =>
+                {
+                    None
+                }
                 Some(id) if id != job.id => {
                     let Some(task) = id
                         .strip_prefix(&job.id)
@@ -36,16 +65,16 @@ pub(super) fn records(
                 }
                 _ => None,
             };
-            if index.is_some() && !Array::parse(job.array.as_deref())?.tasks.contains(&index) {
+            if index.is_some()
+                && Array::parse(job.array.as_deref())?
+                    .tasks
+                    .binary_search(&index)
+                    .is_err()
+            {
                 continue;
             }
             jobs.push((dir, job, index));
         }
-    }
-    if jobs.is_empty() && filter.is_some() {
-        return Err(io::Error::other(
-            "unknown job or array task in this project",
-        ));
     }
     jobs.sort_by_key(|(_, job, _)| job.submitted);
     Ok(jobs)
@@ -59,14 +88,118 @@ pub(super) fn tasks(job: &Job, index: Option<u32>) -> io::Result<Vec<Option<u32>
     }
 }
 
-pub(super) fn state(base: &Path) -> io::Result<Task> {
-    match read(&base.with_extension("json")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Task {
-            state: "PENDING".into(),
-            ..Task::default()
-        }),
-        other => other,
+// A numeric ID can name a different job on another scheduler, or be reused
+// on the same one. Include preparation jobs even if array submission failed.
+fn slurm_jobs(root: &Path, id: &str) -> io::Result<Vec<(PathBuf, Job, bool)>> {
+    let parent = id.split('_').next().unwrap();
+    Ok(records(root, None)?
+        .into_iter()
+        .filter_map(|(dir, job, _)| {
+            let preparation = job.is_preparation(parent);
+            (job.backend == "slurm" && (preparation || job.id == parent)).then_some((
+                dir,
+                job,
+                preparation,
+            ))
+        })
+        .collect())
+}
+
+pub(super) fn slurm_log(
+    root: &Path,
+    id: &str,
+    submission: Option<&str>,
+) -> Result<PathBuf, String> {
+    slurm::check_job(id)?;
+    let mut jobs = slurm_jobs(root, id).map_err(|e| e.to_string())?;
+    if let Some(name) = submission {
+        jobs.retain(|(dir, _, _)| dir.file_name().is_some_and(|s| s == name));
+        if jobs.is_empty() {
+            return Err(format!("unknown submission {name:?} for Slurm job {id}"));
+        }
     }
+    match jobs.as_slice() {
+        [] => Ok(slurm::log_path(root, id)),
+        [(dir, job, preparation)] => {
+            let index = id.split_once('_').and_then(|(_, n)| n.parse().ok());
+            let base = if *preparation {
+                dir.join("prepare")
+            } else {
+                task_path(dir, index)
+            };
+            let mut task = Records::load(&base, index).map_err(|e| e.to_string())?;
+            attempts::Failures::read(dir)
+                .map_err(|e| e.to_string())?
+                .apply(&base, id, &mut task);
+            Ok(job.slurm_log(root, dir, id, &task))
+        }
+        _ => {
+            let mut message = format!("ambiguous Slurm job {id}. Choose a submission:");
+            for (dir, job, preparation) in jobs {
+                let name = dir.file_name().unwrap().to_string_lossy();
+                let cluster = if preparation {
+                    &job.build_cluster
+                } else {
+                    &job.cluster
+                };
+                message.push_str(&format!(
+                    "\n  easypp logs {id} --submission {name}  # {} submitted={}",
+                    cluster.as_deref().unwrap_or("unknown cluster"),
+                    job.submitted
+                ));
+            }
+            Err(message)
+        }
+    }
+}
+
+pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
+    let (parent, index) = match id.split_once('_') {
+        Some((job, task)) => (job, Some(task.parse::<u32>().map_err(io::Error::other)?)),
+        None => (id, None),
+    };
+    let mut jobs = slurm_jobs(root, id)?.into_iter();
+    let Some((dir, job, preparation)) = jobs.next() else {
+        return Ok(());
+    };
+    if jobs.next().is_some() {
+        return Err(io::Error::other(format!(
+            "ambiguous Slurm job {id} in project history. Check squeue on the intended cluster before cancelling."
+        )));
+    }
+    if job.restored {
+        return Err(io::Error::other("cannot cancel a restored experiment"));
+    }
+    if index.is_some() && (preparation || tasks(&job, None)?.binary_search(&index).is_err()) {
+        return Err(io::Error::other(format!(
+            "unknown task {id} for recorded Slurm job {parent}"
+        )));
+    }
+    let mut expected = if preparation {
+        job.build_cluster
+    } else {
+        job.cluster
+    };
+    if expected.is_none() {
+        // Older records may only identify the cluster inside an allocation.
+        let base = if preparation || (index.is_none() && job.array.is_some()) {
+            dir.join("prepare")
+        } else {
+            task_path(&dir, index)
+        };
+        expected = accounting::cluster_of(&Records::load(&base, index)?).map(str::to_owned);
+    }
+    if let Some(expected) = expected {
+        let current = slurm::cluster_name().ok_or_else(|| io::Error::other(format!(
+            "cannot verify the active Slurm cluster for job {id} on {expected}. Check scontrol show config and SLURM_CLUSTERS."
+        )))?;
+        if current != expected {
+            return Err(io::Error::other(format!(
+                "Slurm job {id} was recorded on {expected}. Refusing to cancel it on {current}."
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn status(id: Option<&str>, json: bool, builds: bool) -> Result<ExitCode, String> {
@@ -75,98 +208,29 @@ pub fn status(id: Option<&str>, json: bool, builds: bool) -> Result<ExitCode, St
         return Ok(ExitCode::SUCCESS);
     }
     let local = id.is_some_and(|s| s.starts_with(LOCAL));
-    if !json && !local && id.is_some() && process::in_path("squeue") {
-        slurm::status(id)?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    let root = project();
-    if let Ok(root) = root {
-        let listed = list(&root, id, json).map_err(|e| e.to_string())?;
-        if listed || json || !process::in_path("squeue") {
-            return Ok(ExitCode::SUCCESS);
+    match project() {
+        Ok(root) => {
+            let jobs = matching(&root, id, true).map_err(|e| e.to_string())?;
+            let scheduler = !json && !local && process::in_path("squeue");
+            let use_history =
+                !jobs.is_empty() && (id.is_none() || jobs.iter().all(|(_, job, _)| job.restored));
+            if !scheduler || use_history {
+                if jobs.is_empty() && id.is_some() {
+                    return Err(UNKNOWN.into());
+                }
+                list(&root, id, json, &jobs).map_err(|e| e.to_string())?;
+                return Ok(ExitCode::SUCCESS);
+            }
         }
-    } else if json || local {
-        return Err(root.unwrap_err());
+        Err(e) if json || local => return Err(e),
+        Err(_) => {}
     }
     slurm::status(id)?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn terminal(record: &Value) -> bool {
-    matches!(
-        record["state"].as_str(),
-        Some("COMPLETED" | "FAILED" | "CANCELLED" | "TIMEOUT" | "OUT_OF_MEMORY" | "NODE_FAIL")
-    )
-}
-
-fn task_id(job: &Job, index: Option<u32>) -> String {
-    index.map_or_else(|| job.id.clone(), |i| format!("{}_{i}", job.id))
-}
-
-// Only status writes accounting. Merge partial sacct responses under a short
-// lock so concurrent queries for different indices preserve each other.
-fn accounting_group(
-    dir: &Path,
-    job: &str,
-    group: u32,
-    indices: &[Option<u32>],
-    live: &BTreeMap<String, Value>,
-) -> io::Result<BTreeMap<String, Value>> {
-    let path = dir.join(format!("accounting-{group}.json"));
-    let updates = indices
-        .iter()
-        .flatten()
-        .take_while(|&&i| Array::group(i) == group)
-        .filter_map(|i| live.get_key_value(&format!("{job}_{i}")))
-        .filter(|(_, record)| terminal(record))
-        .collect::<Vec<_>>();
-    let lock = fs::File::from(generated::open_directory(dir, false)?);
-    let writable = !updates.is_empty() && lock.lock().is_ok();
-    let mut saved: BTreeMap<String, Value> = match read(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
-        other => other?,
-    };
-    let mut changed = false;
-    for (id, value) in updates {
-        if saved.get(id) != Some(value) {
-            saved.insert(id.clone(), value.clone());
-            changed = true;
-        }
-    }
-    if changed
-        && (!writable
-            || generated::publish_bytes(&path, &serde_json::to_vec(&saved)?, true).is_err())
-    {
-        easypp_core::ui::warn(&format!(
-            "could not save Slurm accounting in {}",
-            path.display()
-        ));
-    }
-    Ok(saved)
-}
-
-fn apply_accounting(
-    base: &Path,
-    task: &mut Task,
-    record: Option<&Value>,
-    grouped: bool,
-) -> io::Result<()> {
-    let path = base.with_extension("slurm.json");
-    if let Some(record) = record {
-        if !grouped && terminal(record) && !path.exists() {
-            let _ = write(&path, record);
-        }
-        task.usage = Some(record.clone());
-    } else if path.exists() {
-        task.usage = Some(read(&path)?);
-    }
-    if let Some(usage) = &task.usage
-        && let Some(s) = usage["state"].as_str()
-    {
-        task.state = s.to_owned();
-    }
-
-    Ok(())
+fn cluster_label(cluster: Option<&str>) -> String {
+    cluster.map_or_else(String::new, |name| format!(" cluster={name}"))
 }
 
 // A compatible array can have 100,000 tasks and only one build report.
@@ -211,19 +275,6 @@ fn work_summary(work: &Value) -> String {
     }
 }
 
-fn task_state(
-    dir: &Path,
-    job: &Job,
-    index: Option<u32>,
-    packed: &mut local::Records,
-) -> io::Result<Task> {
-    if job.backend == "local" {
-        packed.state(dir, index)
-    } else {
-        state(&task_path(dir, index))
-    }
-}
-
 // Each launch directory holds one report, even when thousands of tasks use it.
 // Listing builds needs neither a scheduler query nor a scan of task states.
 fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
@@ -234,14 +285,14 @@ fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
     let mut rows = json.then(|| serializer.serialize_seq(None)).transpose()?;
     for (dir, job, index) in jobs {
         let selected = if index.is_some() {
-            let task = task_state(&dir, &job, index, &mut local::Records::default())?;
+            let task = Records::load(&task_path(&dir, index), index)?;
             let Some(key) = task.build_key else { continue };
             Some(key)
         } else {
             None
         };
         let prepared = if job.build_job_id.is_some() {
-            state(&dir.join("prepare"))?.build_key
+            Task::load(&dir.join("prepare"))?.build_key
         } else {
             None
         };
@@ -265,17 +316,27 @@ fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
                 other => other?,
             };
             let preparation = prepared.as_deref() == Some(key);
+            let cluster = if preparation {
+                &job.build_cluster
+            } else {
+                &job.cluster
+            }
+            .as_deref()
+            .or_else(|| report["allocation"]["SLURM_CLUSTER_NAME"].as_str());
             if let Some(rows) = &mut rows {
-                rows.serialize_element(&json!({"schema_version":1, "job":job.id,
-                    "build_key":key,"preparation":preparation,"build":report}))?;
+                rows.serialize_element(
+                    &json!({"schema_version":1, "job":job.id,"cluster":cluster,
+                    "build_key":key,"preparation":preparation,"build":report}),
+                )?;
             } else {
                 let role = if preparation { "preparation" } else { "task" };
                 let cpu = report["cpu"].as_str().unwrap_or("unknown CPU");
                 println!(
-                    "{} {} {role} {}  {cpu}",
+                    "{} {} {role} {}  {cpu}{}",
                     job.id,
                     &key[..12],
-                    work_summary(&report["work"])
+                    work_summary(&report["work"]),
+                    cluster_label(cluster)
                 );
             }
         }
@@ -288,39 +349,75 @@ fn list_builds(root: &Path, id: Option<&str>, json: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
-    let jobs = records(root, id)?;
-    let ids = jobs
-        .iter()
-        .filter(|(_, job, _)| job.backend == "slurm" && job.id.bytes().all(|c| c.is_ascii_digit()))
-        .flat_map(|(_, job, index)| {
-            std::iter::once(task_id(job, *index)).chain(job.build_job_id.map(|n| n.to_string()))
-        })
-        .collect::<Vec<_>>();
-    let accounting = slurm::accounting(&ids);
+// Earlier attempts store absolute paths from the original checkout.
+fn relocate_attempts(dir: &Path, task: &mut Task) {
+    for attempt in &mut task.previous_attempts {
+        for key in ["log", "work"] {
+            if let Some(name) = attempt[key].as_str().and_then(|s| Path::new(s).file_name()) {
+                attempt[key] = json!(dir.join(name));
+            }
+        }
+    }
+}
+
+fn list(
+    root: &Path,
+    id: Option<&str>,
+    json: bool,
+    jobs: &[(PathBuf, Job, Option<u32>)],
+) -> io::Result<()> {
+    let live = accounting::query(jobs);
+    let offline = Default::default();
     let mut out = io::BufWriter::new(io::stdout());
     if json {
         write!(out, "[")?;
     }
     let mut build = BuildReport::default();
     for (n, (dir, job, index)) in jobs.iter().enumerate() {
+        let mut accounting = Accounting::new(dir, if job.restored { &offline } else { &live });
+        let failures = if job.submission_logs {
+            attempts::Failures::read(dir)?
+        } else {
+            Default::default()
+        };
         let mut preparation = None;
         if let Some(id) = job.build_job_id {
             let base = dir.join("prepare");
-            let mut task = state(&base)?;
-            apply_accounting(&base, &mut task, accounting.get(&id.to_string()), false)?;
+            let mut task = Task::load(&base)?;
+            if job.restored {
+                relocate_attempts(dir, &mut task);
+            }
+            failures.apply(&base, &id.to_string(), &mut task);
+            accounting.apply(
+                &base,
+                &mut task,
+                &id.to_string(),
+                job.build_cluster.as_deref(),
+                None,
+            )?;
             if json {
                 preparation = Some(format!(
                     r#"{{"id":{id},"execution":{},"log":{},"build":{}}}"#,
                     json!(task),
-                    json!(root.join(format!("slurm-{id}.out"))),
+                    json!(job.slurm_log(root, dir, &id.to_string(), &task)),
                     build.load(dir, &base, &task)?
                 ));
             } else {
-                println!("{id} slurm build {} for {}", task.state, job.id);
+                println!(
+                    "{id} slurm build {} for {}{}",
+                    task.state,
+                    job.id,
+                    cluster_label(job.build_cluster.as_deref())
+                );
             }
         }
-        let stopped = job.backend == "local" && !local::active(dir)?;
+        let stopped = job.backend == "local"
+            && match local::active(dir) {
+                Ok(active) => !active,
+                // Older versions published job.json before creating worker.log.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                Err(e) => return Err(e),
+            };
         if json {
             if n > 0 {
                 write!(out, ",")?;
@@ -333,24 +430,25 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 preparation.as_deref().unwrap_or("null")
             )?;
         }
-        let mut local_records = local::Records::default();
-        let indices = tasks(job, *index)?;
-        let mut saved = BTreeMap::new();
+        let mut packed = Records::default();
+        let indices = if id.is_some_and(|id| id != job.id && job.is_preparation(id)) {
+            vec![]
+        } else {
+            tasks(job, *index)?
+        };
         for (row, &i) in indices.iter().enumerate() {
             let base = task_path(dir, i);
-            let mut task = task_state(dir, job, i, &mut local_records)?;
+            let mut task = packed.next(dir, &indices[row..], job.grouped_tasks)?;
+            if job.restored {
+                relocate_attempts(dir, &mut task);
+            }
             if stopped && task.finished.is_none() {
                 task.state = "INTERRUPTED".into();
             }
-            let task_id = task_id(job, i);
+            let task_id = job.task_id(i);
             if job.backend == "slurm" {
-                if let Some(group) = i.map(Array::group)
-                    && (row == 0 || indices[row - 1].map(Array::group) != Some(group))
-                {
-                    saved = accounting_group(dir, &job.id, group, &indices[row..], &accounting)?;
-                }
-                let record = accounting.get(&task_id).or_else(|| saved.get(&task_id));
-                apply_accounting(&base, &mut task, record, i.is_some())?;
+                failures.apply(&base, &task_id, &mut task);
+                accounting.apply(&base, &mut task, &task_id, job.cluster.as_deref(), i)?;
             }
             let elapsed = task
                 .started
@@ -364,7 +462,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                 let log = if job.backend == "local" {
                     base.with_extension("out")
                 } else {
-                    root.join(format!("slurm-{task_id}.out"))
+                    job.slurm_log(root, dir, &task_id, &task)
                 };
                 if row > 0 {
                     write!(out, ",")?;
@@ -375,7 +473,7 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                     json!(task_id),
                     json!(task),
                     elapsed,
-                    json!(base.with_extension("work")),
+                    json!(task.work(&base)),
                     json!(log),
                     build.load(dir, &base, &task)?
                 )?;
@@ -390,13 +488,15 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
                     .and_then(|c| c.get(..8))
                     .unwrap_or("-");
                 println!(
-                    "{task_id} {} {target} {} {elapsed}s exit={exit} git={commit} source={}",
+                    "{task_id} {} {target} {} {elapsed}s exit={exit} git={commit} source={}{}",
                     job.backend,
                     task.state,
-                    job.sha256.chars().take(12).collect::<String>()
+                    job.sha256.chars().take(12).collect::<String>(),
+                    cluster_label(job.cluster.as_deref())
                 );
             }
         }
+        accounting.flush();
         if json {
             write!(out, "]}}")?;
         }
@@ -405,5 +505,5 @@ fn list(root: &Path, id: Option<&str>, json: bool) -> io::Result<bool> {
         writeln!(out, "]")?;
         out.flush()?;
     }
-    Ok(!jobs.is_empty())
+    Ok(())
 }
