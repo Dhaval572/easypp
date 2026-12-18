@@ -139,7 +139,8 @@ fn markdown_text(text: &str) -> String {
 }
 
 fn write_code_block(markdown: &mut String, text: &str) {
-    for line in text.lines() {
+    // Markdown also treats a bare carriage return as a line break.
+    for line in text.lines().flat_map(|line| line.split('\r')) {
         writeln!(markdown, "    {line}").unwrap();
     }
     markdown.push('\n');
@@ -651,10 +652,18 @@ fn describe(status: ExitStatus) -> String {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn markdown_keeps_progress_lines_inside_failure_output() {
+        let mut output = String::new();
+        write_code_block(&mut output, "progress\r# detail\r\nstep 2\n");
+        assert_eq!(output, "    progress\n    # detail\n    step 2\n\n");
+    }
+
+    #[cfg(unix)]
     #[test]
     #[cfg_attr(miri, ignore = "launches a subprocess")]
     fn retains_completed_tests_and_each_execution_error() {
