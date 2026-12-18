@@ -265,28 +265,7 @@ pub fn snapshot(
         "toolchain_environment": environment,
         "loaded_modules": modules.split(':').filter(|module| !module.is_empty()).collect::<Vec<_>>(),
     });
-    let mut responses = if opts.cross.is_none() {
-        toolchain::host_response_files()
-    } else {
-        toolchain::response_files(
-            [Lang::C, Lang::Cpp]
-                .into_iter()
-                .flat_map(|lang| toolchain::driver(opts, lang).args()),
-        )
-    };
-    let components = project
-        .libs
-        .values()
-        .map(|lib| &lib.build)
-        .chain(targets.iter().map(|t| &t.build));
-    responses.extend(toolchain::response_files(components.flat_map(|build| {
-        build.cflags.iter().chain(&build.link_flags).chain(
-            build
-                .sources
-                .iter()
-                .flat_map(|src| project.compile_options(src)),
-        )
-    })));
+    let responses = project.response_files(opts, targets.iter().copied());
     if !responses.is_empty() {
         report["response_files"] = json!(responses.into_iter().collect::<Vec<_>>());
     }

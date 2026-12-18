@@ -26,7 +26,7 @@ use easypp_core::{
     options::Options,
     project_config,
     source::{Lang, executable_name, thirdparty_files},
-    ui,
+    toolchain, ui,
 };
 use easypp_deps::{
     codegen, dependency, gettext, grammar, qt,
@@ -187,6 +187,38 @@ pub struct Project {
 impl Project {
     pub fn compile_options<'a>(&'a self, source: &'a Path) -> impl Iterator<Item = &'a String> {
         project_config::compile_options(&self.compile, source)
+    }
+
+    /// Compiler and linker response files used by the selected targets and
+    /// libraries. Keep missing paths so watch can notice their creation.
+    pub fn response_files<'a>(
+        &'a self,
+        opts: &Options,
+        targets: impl IntoIterator<Item = &'a Target>,
+    ) -> BTreeMap<PathBuf, Option<String>> {
+        let mut responses = if opts.cross.is_none() {
+            toolchain::host_response_files()
+        } else {
+            toolchain::response_files(
+                [Lang::C, Lang::Cpp]
+                    .into_iter()
+                    .flat_map(|lang| toolchain::driver(opts, lang).args()),
+            )
+        };
+        let components = self
+            .libs
+            .values()
+            .map(|lib| &lib.build)
+            .chain(targets.into_iter().map(|t| &t.build));
+        responses.extend(toolchain::response_files(components.flat_map(|build| {
+            build.cflags.iter().chain(&build.link_flags).chain(
+                build
+                    .sources
+                    .iter()
+                    .flat_map(|src| self.compile_options(src)),
+            )
+        })));
+        responses
     }
 
     /// Handwritten and generated inputs for a source component.

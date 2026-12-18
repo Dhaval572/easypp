@@ -77,6 +77,7 @@ fn regenerate(
         &project::BuildSelection::USERSPACE,
         project::Generation::Watch(inputs),
     )?;
+    inputs.extend(project.response_files(opts, project.targets()).into_keys());
     for binding in project.codegen_inputs().flat_map(|inputs| &inputs.soap) {
         let files =
             std::iter::once(binding.path()).chain(binding.imports().iter().map(PathBuf::as_path));

@@ -474,7 +474,8 @@ To select the settings from a separate file for one build, run
   times usually still triggers a rebuild.
 - Easypp tracks compiler and linker response files such as `@flags.rsp`
   and `-Wl,@link.rsp`, including nested references with shell-style quoting.
-  Changing a linker response file alone triggers a relink. Build reports
+  `easypp watch` repeats discovery when a response file changes. Changing
+  a linker response file alone triggers a relink. Build reports
   record the paths and SHA-256 digests so `--frozen` detects edits.
 - Adding a header can change which file the compiler selects even if the
   previous depfile omitted it. Easypp checks explicit include directories

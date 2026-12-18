@@ -37,6 +37,35 @@ fn watch_refreshes_external_pkg_config_flags_and_search_order() {
 }
 
 #[test]
+fn watch_rediscovers_libraries_from_nested_response_files() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("watch-response");
+    p.write("src/bin/main.c", "#include HEADER\nint main(void) { return 0; }\n")
+        .write("src/libs/left/value.h", "#include <rspdemo.h>\n")
+        .write("src/libs/right/value.h", "int value(void);\n")
+        .write("sdk/include/rspdemo.h", "")
+        .write("sdk/pkgconfig/rspdemo.pc", "Name: rspdemo\nDescription: fixture\nVersion: 1\nCflags: -I${pcfiledir}/../include -DUSES_LEFT\n")
+        .write("flags.rsp", "@nested.rsp\n")
+        .write("nested.rsp", "-DHEADER='<left/value.h>'\n");
+    let mut command = Command::new(easypp());
+    command
+        .env("PKG_CONFIG_PATH", p.dir.join("sdk/pkgconfig"))
+        .env("CFLAGS", "@flags.rsp");
+    let mut watch = Watch::start(&p, command);
+    let uses_left = |expected| {
+        fs::read_to_string(p.dir.join("compile_commands.json"))
+            .is_ok_and(|db| db.contains("-DUSES_LEFT") == expected)
+    };
+    watch.until(|_| uses_left(true));
+    p.write("nested.rsp", "-DHEADER='<right/value.h>'\n");
+    watch.until(|_| uses_left(false));
+    p.write("nested.rsp", "-DHEADER='<left/value.h>'\n");
+    watch.until(|_| uses_left(true));
+}
+
+#[test]
 fn fmt_check_reports_and_fmt_fixes() {
     if !have("clang-format") {
         return;
