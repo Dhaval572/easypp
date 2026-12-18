@@ -543,7 +543,12 @@ fn run_action(
         && opts.environment.as_deref() != Some("local")
         && let Some(executables) = &selection.userspace
     {
-        hpc::resolve(&root, executables, &opts)?;
+        hpc::resolve(&root, Some(executables), &opts)?;
+    } else if opts.named_environment().is_some()
+        && opts.cross.is_none()
+        && matches!(action, Actions::Deps { .. })
+    {
+        hpc::resolve(&root, None, &opts)?;
     }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 
@@ -730,8 +735,10 @@ fn build_project<'a>(
 ) -> Result<builder::BuildResult<'a>, String> {
     let result = builder::build(project, opts, targets, libraries)?;
     #[cfg(target_os = "linux")]
-    if opts.environment.is_none() && slurm::experiment_bundle(&project.root).is_none() {
-        hpc::record(&project.root)?;
+    if opts.environment.as_deref() != Some("local")
+        && slurm::experiment_bundle(&project.root).is_none()
+    {
+        hpc::record(&project.root, opts.environment.as_deref())?;
     }
     Ok(result)
 }

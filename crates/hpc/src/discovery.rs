@@ -235,7 +235,7 @@ pub(super) fn resolve(
                     .map(|(name, _, _)| name.as_str())
                     .collect();
                 ambiguity = Some(format!(
-                    "Several Lmod modules supply {label}. Load one of {} or list it in hpc.conf.",
+                    "Several Lmod modules supply {label}. Load one of {} or list it in the selected easypp.conf environment.",
                     names.join(", ")
                 ));
             } else if !requirement.families.is_empty() {

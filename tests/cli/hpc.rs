@@ -301,7 +301,8 @@ touch "$EASYBUILD_PREFIX/modules/all/second"
     let run = |expected, extra: &[&str]| run_from(&p.dir, expected, extra);
     let first = run(1, &["--no-provision"]);
     assert!(first.status.success(), "{}", text(&first));
-    let generated = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
+    assert!(!p.exists("hpc.conf"));
+    let generated = fs::read_to_string(p.dir.join("easypp.lock")).unwrap();
     assert!(generated.contains("modules = ["), "{generated}");
     let replayed = run(1, &["--no-provision"]);
     assert!(replayed.status.success(), "{}", text(&replayed));
@@ -546,8 +547,11 @@ esac
     ] {
         assert!(diagnostics.contains(line), "{diagnostics}");
     }
-    let recorded = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
-    assert!(recorded.contains("# Keep this comment"), "{recorded}");
+    assert_eq!(
+        fs::read_to_string(p.dir.join("hpc.conf")).unwrap(),
+        "# Keep this comment\n[lmod]\nmodules = []\n"
+    );
+    let recorded = fs::read_to_string(p.dir.join("easypp.lock")).unwrap();
     assert!(recorded.contains("io/Archive/1"), "{recorded}");
     assert!(recorded.contains("math/Transform/1"), "{recorded}");
     assert!(!recorded.contains("math/Transform/2"), "{recorded}");
@@ -558,8 +562,8 @@ esac
     p.write("hpc.conf", "[lmod]\nmodules = [\"io/Archive/1\"]\n");
     let partial = run();
     assert!(partial.status.success(), "{}", text(&partial));
-    let merged = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
-    assert_eq!(merged.matches("io/Archive/1").count(), 1);
+    let merged = fs::read_to_string(p.dir.join("easypp.lock")).unwrap();
+    assert!(!merged.contains("io/Archive/1"));
     assert!(merged.contains("math/Transform/1"), "{merged}");
 
     p.remove("hpc.conf");
@@ -715,7 +719,7 @@ esac
     let compatible = run("pmix");
     assert!(compatible.status.success(), "{}", text(&compatible));
     assert!(
-        fs::read_to_string(p.dir.join("hpc.conf"))
+        fs::read_to_string(p.dir.join("easypp.lock"))
             .unwrap()
             .contains("mpi/MPICH/4")
     );

@@ -259,7 +259,7 @@ pub enum Actions {
     /// Build and run an executable from src/bin.
     #[command(after_help = "Example: easypp run hello -- --greeting Alice")]
     Run {
-        /// Select the execution backend. Defaults to local outside Slurm unless hpc.conf requests it.
+        /// Select the execution backend. Defaults to local outside Slurm unless the project requests it.
         #[cfg(target_os = "linux")]
         #[arg(long)]
         backend: Option<Backend>,

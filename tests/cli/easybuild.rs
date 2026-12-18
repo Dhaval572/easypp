@@ -21,8 +21,8 @@ fn provisions_a_unique_easybuild_recipe_after_lmod_misses() {
         ),
     );
     p.write(
-        "hpc.conf",
-        "# User note\n[slurm]\nnodes = 2 # preserve this\n",
+        "easypp.conf",
+        "# User note\n[environment.hpc.slurm]\nnodes = 2 # preserve this\n",
     );
     p.write(
         "tools/lmod",
@@ -175,10 +175,14 @@ fi
         fs::read_to_string(p.dir.join("calls")).unwrap(),
         "dry-run\ndry-run\ninstall\n"
     );
-    let config = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easypp.conf")).unwrap(),
+        "# User note\n[environment.hpc.slurm]\nnodes = 2 # preserve this\n"
+    );
+    assert!(!p.exists("hpc.conf"));
+    let config = fs::read_to_string(p.dir.join("easypp.lock")).unwrap();
     for entry in [
-        "# User note",
-        "nodes = 2 # preserve this",
+        "[environment.hpc]",
         "tools/TinyProbe/1-GCCcore-13.2.0",
         "TinyProbe-1-GCCcore-13.2.0.eb",
     ] {

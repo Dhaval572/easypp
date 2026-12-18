@@ -78,51 +78,80 @@ pub(super) fn valid_name(name: &str) -> bool {
     })
 }
 
-impl Config {
-    pub fn merge_discovery(&self, path: &Path) -> Result<(String, bool), String> {
-        use toml_edit::{Array, DocumentMut, Item, Table, value};
+const LOCK: &str = "easypp.lock";
 
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let text = toml::to_string_pretty(self)
-                    .map_err(|error| format!("cannot serialize {CONFIG}: {error}"))?;
-                return Ok((text, false));
-            }
-            Err(error) => return Err(format!("cannot read {CONFIG}: {error}")),
-        };
-        let mut document = text
-            .parse::<DocumentMut>()
-            .map_err(|error| format!("cannot edit {CONFIG}: {error}"))?;
-        for (section, key, additions) in [
-            ("lmod", "modules", &self.lmod.modules),
-            ("easybuild", "recipes", &self.easybuild.recipes),
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct Lockfile {
+    environment: std::collections::BTreeMap<String, Discovery>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Discovery {
+    inputs: String,
+    modules: Vec<String>,
+    recipes: Vec<String>,
+}
+
+impl Lockfile {
+    fn read(root: &Path) -> Result<Self, String> {
+        match easypp_core::generated::read_text(&root.join(LOCK)) {
+            Ok(text) => toml::from_str(&text).map_err(|e| format!("{LOCK}: {e}")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(format!("cannot read {LOCK}: {error}")),
+        }
+    }
+}
+
+impl Config {
+    // Changing a module or recipe invalidates earlier discovery. A change to
+    // scheduler resources alone should not force a new module search.
+    fn inputs(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let pins = serde_json::to_vec(&(&self.lmod, &self.easybuild)).unwrap();
+        format!("{:x}", Sha256::digest(pins))
+    }
+
+    pub fn with_discovery(mut self, root: &Path, name: &str) -> Result<Self, String> {
+        if let Some(record) = Lockfile::read(root)?.environment.remove(name)
+            && record.inputs == self.inputs()
+        {
+            self.lmod.modules.extend(record.modules);
+            self.easybuild.recipes.extend(record.recipes);
+            return self.validate().map_err(|e| e.replace(CONFIG, LOCK));
+        }
+        Ok(self)
+    }
+
+    pub fn record(self, root: &Path, environment: Option<&str>) -> Result<(), String> {
+        let inputs = Self::read(root, environment)?.unwrap_or_default().inputs();
+        let mut lock = Lockfile::read(root)?;
+        let record = lock
+            .environment
+            .entry(environment.unwrap_or("hpc").to_owned())
+            .or_default();
+        if record.inputs != inputs {
+            *record = Discovery {
+                inputs,
+                ..Discovery::default()
+            };
+        }
+        for (saved, additions) in [
+            (&mut record.modules, self.lmod.modules),
+            (&mut record.recipes, self.easybuild.recipes),
         ] {
-            if additions.is_empty() {
-                continue;
-            }
-            let table = document
-                .entry(section)
-                .or_insert(Item::Table(Table::new()))
-                .as_table_like_mut()
-                .ok_or_else(|| format!("{CONFIG}: {section} must be a table"))?;
-            if !table.contains_key(key) {
-                table.insert(key, value(Array::new()));
-            }
-            let entries = table
-                .get_mut(key)
-                .and_then(Item::as_array_mut)
-                .ok_or_else(|| format!("{CONFIG}: {section}.{key} must be an array"))?;
             for entry in additions {
-                if !entries
-                    .iter()
-                    .any(|current| current.as_str() == Some(entry))
-                {
-                    entries.push(entry.as_str());
+                if !saved.contains(&entry) {
+                    saved.push(entry);
                 }
             }
         }
-        Ok((document.to_string(), true))
+        let content = toml::to_string_pretty(&lock).map_err(|e| format!("{LOCK}: {e}"))?;
+        easypp_core::generated::write_if_changed(&root.join(LOCK), &content)
+            .map_err(|e| format!("cannot write {LOCK}: {e}"))?;
+        easypp_core::ui::status("Wrote", LOCK);
+        Ok(())
     }
 
     pub fn read(root: &Path, environment: Option<&str>) -> Result<Option<Self>, String> {
@@ -256,6 +285,34 @@ time = "00:05:00"
         assert_eq!(slurm.tasks().unwrap(), 6);
         assert_eq!(slurm.cpus_per_task, 1);
         assert_eq!(slurm.time.as_deref(), Some("00:05:00"));
+    }
+
+    #[test]
+    fn discovery_is_scoped_and_invalidated_by_changed_pins() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("easypp.conf");
+        let project = "[environment.hpc.lmod]\nmodules = ['cc/1']\n[environment.lab]\n";
+        fs::write(&path, project).unwrap();
+        for (name, module) in [("hpc", "mpi/1"), ("lab", "mpi/2")] {
+            let discovery = Config::parse(&format!("[lmod]\nmodules=['{module}']")).unwrap();
+            discovery.record(root, Some(name)).unwrap();
+        }
+        let modules = |name| {
+            Config::read(root, Some(name))
+                .unwrap()
+                .unwrap()
+                .with_discovery(root, name)
+                .unwrap()
+                .lmod
+                .modules
+        };
+        assert_eq!(modules("hpc"), ["cc/1", "mpi/1"]);
+        assert_eq!(modules("lab"), ["mpi/2"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), project);
+        fs::write(&path, project.replace("cc/1", "cc/2")).unwrap();
+        assert_eq!(modules("hpc"), ["cc/2"]);
+        assert_eq!(modules("lab"), ["mpi/2"]);
     }
 
     #[test]

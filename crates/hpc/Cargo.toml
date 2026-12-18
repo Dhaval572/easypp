@@ -14,5 +14,4 @@ serde_json.workspace = true
 sha2 = "0.10"
 tempfile = "3"
 toml = "1"
-toml_edit = "0.25"
 regex = "1"

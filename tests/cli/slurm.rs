@@ -209,7 +209,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     let local = run(false, &serial);
     assert!(local.status.success(), "{}", text(&local));
     assert!(!p.exists("run.slurm"));
-    p.remove("hpc.conf");
+    p.remove("easypp.lock");
     p.remove("build");
     let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 2\ngpus_per_task = 1\ngpu_bind = \"closest\"\ncpu_bind = \"cores\"\nmpi = \"pmix_v6\"\naccount = \"science\"\nmemory = \"8G\"\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
     p.write("hpc.conf", profile);
@@ -249,9 +249,11 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
         "{first}\n{second}"
     );
     assert_eq!(fs::read_to_string(p.dir.join("run.slurm")).unwrap(), edited);
-    assert_eq!(
-        fs::read_to_string(p.dir.join("hpc.conf")).unwrap(),
-        format!("{profile}\n[lmod]\nmodules = [\"mpi/OpenMPI/1\"]\n")
+    assert_eq!(fs::read_to_string(p.dir.join("hpc.conf")).unwrap(), profile);
+    assert!(
+        fs::read_to_string(p.dir.join("easypp.lock"))
+            .unwrap()
+            .contains("mpi/OpenMPI/1")
     );
     assert_eq!(
         fs::read_to_string(p.dir.join("salloc-options")).unwrap(),

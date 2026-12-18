@@ -1,9 +1,8 @@
 //! Resolve toolchains from the Lmod stack available to the invoking job.
-use crate::config::{CONFIG, Config, EasyBuild as Recipes, Lmod, valid_name};
+use crate::config::{Config, EasyBuild as Recipes, Lmod, valid_name};
 use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
-use easypp_core::{generated, layout::ExecutableSelection, options::Options, ui};
-use std::io;
+use easypp_core::{layout::ExecutableSelection, options::Options, ui};
 use std::path::{Path, PathBuf};
 
 impl Config {
@@ -47,7 +46,7 @@ impl Config {
                     }
                     let Some(root) = provision_root else {
                         return Err(format!(
-                            "{error}\nEasyBuild provisioning is disabled by --no-provision. Install the modules recorded in hpc.conf before retrying."
+                            "{error}\nEasyBuild provisioning is disabled by --no-provision. Install the required modules before retrying."
                         ));
                     };
                     if !active.missing(&lmod, name) {
@@ -110,8 +109,11 @@ pub(super) fn replay_stack(modules: Vec<String>, path: Option<&str>) -> Result<(
     environment.reexec()
 }
 
-pub fn record(root: &Path) -> Result<(), String> {
-    if std::env::var_os("EASYPP_HPC_PROJECT").as_deref() != Some(root.as_os_str()) {
+pub fn record(root: &Path, environment: Option<&str>) -> Result<(), String> {
+    if std::env::var_os("EASYPP_HPC_PROJECT").as_deref() != Some(root.as_os_str())
+        || std::env::var("EASYPP_HPC_ENVIRONMENT").ok().as_deref()
+            != Some(environment.unwrap_or("hpc"))
+    {
         return Ok(());
     }
     let modules = std::env::var("EASYPP_HPC_MODULES").unwrap_or_default();
@@ -135,19 +137,12 @@ pub fn record(root: &Path) -> Result<(), String> {
         easybuild: Recipes { recipes },
         ..Config::default()
     };
-    let path = root.join(CONFIG);
-    let (content, replace) = config.merge_discovery(&path)?;
-    match generated::publish(&path, &content, replace) {
-        Ok(()) => ui::status("Wrote", CONFIG),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-        Err(error) => return Err(format!("cannot write {CONFIG}: {error}")),
-    }
-    Ok(())
+    config.record(root, environment)
 }
 
 pub fn resolve(
     root: &Path,
-    executables: &ExecutableSelection,
+    executables: Option<&ExecutableSelection>,
     opts: &Options,
 ) -> Result<(), String> {
     let initial = Environment::current();
@@ -155,15 +150,18 @@ pub fn resolve(
     if let Some(prefix) = crate::slurm::easybuild_prefix(root)? {
         environment.set("EASYBUILD_PREFIX", prefix);
     }
-    if let Some(config) = Config::read(root, opts.environment.as_deref())? {
-        config.replay(&mut environment, opts.provision.then_some(root))?;
+    let name = opts.named_environment();
+    let mut config = Config::read(root, name)?.unwrap_or_default();
+    if environment.lmod().is_some() || name.is_some() {
+        config = config.with_discovery(root, name.unwrap_or("hpc"))?;
     }
+    config.replay(&mut environment, opts.provision.then_some(root))?;
     // Probe once, after the pinned stack has become the process environment.
-    // Discovery still runs for dependencies not covered by hpc.conf.
+    // Discovery still runs for dependencies not covered by the pinned stack.
     if environment != initial {
         return environment.reexec();
     }
-    if let Some(lmod) = environment.lmod() {
+    if let (Some(lmod), Some(executables)) = (environment.lmod(), executables) {
         let before = initial;
         let recipes;
         (environment, recipes) =
@@ -194,6 +192,7 @@ pub fn resolve(
             let modules = modules.join(":");
             environment.set("EASYPP_HPC_RECIPES", recorded_recipes.join(":"));
             environment.set("EASYPP_HPC_PROJECT", root);
+            environment.set("EASYPP_HPC_ENVIRONMENT", name.unwrap_or("hpc"));
             environment.set("EASYPP_HPC_MODULES", modules);
             return environment.reexec();
         }

@@ -208,7 +208,7 @@ impl<'a> EasyBuild<'a> {
                 .filter_map(|(path, _)| path.file_name()?.to_str())
                 .collect::<Vec<_>>();
             return Err(format!(
-                "Several EasyBuild recipes match the active stack. Pin one in hpc.conf: {}",
+                "Several EasyBuild recipes match the active stack. Pin one in the selected easypp.conf environment: {}",
                 choices.join(", ")
             ));
         }
@@ -240,7 +240,7 @@ impl<'a> EasyBuild<'a> {
             }));
         }
         let module = planned_module(&plan, &path, toolchain)
-            .ok_or_else(|| format!("EasyBuild cannot safely provision {name} automatically. Pin it in hpc.conf to review and install its dependencies."))?;
+            .ok_or_else(|| format!("EasyBuild cannot safely provision {name} automatically. Pin it in the selected easypp.conf environment to review and install its dependencies."))?;
         Ok(Some(Recipe {
             path,
             name,
