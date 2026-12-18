@@ -95,13 +95,7 @@ fn checkout(root: &Path, dest: &Path, source: &SourceDependency) -> io::Result<S
         &reference,
     ])?;
     let commit = git(&["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?;
-    if let Some(rev) = &source.rev
-        && !commit.eq_ignore_ascii_case(rev)
-    {
-        return Err(Error::other(format!(
-            "expected commit {rev}, fetched {commit}"
-        )));
-    }
+    verify_commit(source, Some(&commit))?;
     git(&["checkout", "-q", "--detach", &commit])?;
     Ok(commit)
 }
@@ -179,9 +173,27 @@ fn tree(root: &Path, selection: Option<&[String]>, copy: Option<&Path>) -> io::R
     ))
 }
 
+fn verify_commit(source: &SourceDependency, commit: Option<&str>) -> io::Result<()> {
+    // A path override can retain a Git pin in the manifest, but it describes
+    // a working tree and therefore has no resolved Git commit.
+    match (source.path.as_ref(), commit) {
+        (Some(_), None) => Ok(()),
+        (None, Some(id)) if source.git.is_some() && project_config::is_commit_id(id) => {
+            if let Some(rev) = &source.rev
+                && !id.eq_ignore_ascii_case(rev)
+            {
+                return Err(Error::other(format!("expected commit {rev}, found {id}")));
+            }
+            Ok(())
+        }
+        _ => Err(Error::other("invalid commit for source dependency")),
+    }
+}
+
 fn read_record(dest: &Path) -> io::Result<Record> {
-    let record = generated::read_text(&dest.join(RECORD))?;
-    Ok(serde_json::from_str(&record)?)
+    let record: Record = serde_json::from_str(&generated::read_text(&dest.join(RECORD))?)?;
+    verify_commit(&record.source, record.commit.as_deref())?;
+    Ok(record)
 }
 
 struct Update {
@@ -252,7 +264,11 @@ fn prepare_one(
         repo.path().to_owned()
     };
     let sha256 = tree(&input, Some(&source.files), Some(&stage))?;
-    let record = serde_json::json!({"source": source, "commit": commit, "sha256": sha256});
+    let record = Record {
+        source: source.clone(),
+        commit,
+        sha256,
+    };
     fs::write(stage.join(RECORD), serde_json::to_vec(&record)?)?;
 
     Ok(Some(Update {

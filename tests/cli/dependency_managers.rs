@@ -275,6 +275,20 @@ fn git_sources_pin_tags_reuse_offline_and_preserve_good_copies_on_failure() {
         p.fails(&["build", "--release", "--frozen", report])
             .contains("source_dependencies")
     );
+    let marker = format!("{managed}/.easypp-source.json");
+    let original = fs::read_to_string(p.dir.join(&marker)).unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&original).unwrap();
+    record["commit"] = "1111111111111111111111111111111111111111".into();
+    p.write(&marker, &record.to_string());
+    assert!(p.fails(&["deps", "install"]).contains("expected commit"));
+    assert!(
+        p.fails(&["build", "--release", "--report", "--no-provision"])
+            .contains("expected commit")
+    );
+    record["commit"] = serde_json::Value::Null;
+    p.write(&marker, &record.to_string());
+    assert!(p.fails(&["build", "--release"]).contains("invalid commit"));
+    p.write(&marker, &original);
     p.write(&format!("{managed}/include/answer.h"), "locally modified");
     assert!(p.fails(&["build"]).contains("modified dependency"));
 }

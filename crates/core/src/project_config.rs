@@ -57,6 +57,10 @@ impl Configuration {
     }
 }
 
+pub fn is_commit_id(id: &str) -> bool {
+    id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static str> {
     if !name
         .as_bytes()
@@ -112,7 +116,7 @@ fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static
             return Err("invalid Git tag");
         }
         if let Some(rev) = &source.rev
-            && (rev.len() != 40 || !rev.bytes().all(|b| b.is_ascii_hexdigit()))
+            && !is_commit_id(rev)
         {
             return Err("rev must be a full Git commit ID");
         }
