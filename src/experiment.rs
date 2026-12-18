@@ -149,6 +149,7 @@ pub fn submit(
 ) -> Result<String, String> {
     let target = program.name.clone();
     let jobs = build.jobs;
+    let provision = !build.no_provision;
     let mut args = build.batch_args(program)?;
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
     let root = layout::find_root(&cwd)?;
@@ -165,6 +166,16 @@ pub fn submit(
         }
     };
     Array::parse(array.as_deref()).map_err(|e| e.to_string())?;
+    // Capture external checkouts now, including uncommitted local changes.
+    let sources = easypp_core::project_config::read(&root)?.dependencies;
+    let _source_lock = if sources.is_empty() {
+        None
+    } else {
+        use easypp_deps::dependency::sources::{self, Mode};
+        let lock = layout::lock(&root)?;
+        sources::prepare(&root, &sources, Mode::for_build(provision))?;
+        Some(lock)
+    };
     if !cluster {
         args.splice(0..0, ["--backend".into(), "local".into()]);
     }

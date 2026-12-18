@@ -354,7 +354,7 @@ fn discover(
 ) -> Result<Project, String> {
     // Libraries.
     let mut configuration = project_config::read(root)?;
-    let mut libs = BTreeMap::new();
+    let mut libs = BTreeMap::<String, Library>::new();
     let mut inventory = HashMap::new();
     let mut system_includes = Vec::new();
     for (base, third_party) in [(LIBS_DIR, false), (THIRDPARTY_DIR, true)] {
@@ -365,7 +365,12 @@ fn discover(
         if third_party && base.is_dir() {
             system_includes.push(base.to_owned());
         }
-        for entry in sorted_entries(base) {
+        let entries = if third_party {
+            configuration.vendors(Path::new(""))
+        } else {
+            sorted_entries(base)
+        };
+        for entry in entries {
             if project_config::excluded(&configuration.exclude, &entry) {
                 continue;
             }
@@ -387,7 +392,9 @@ fn discover(
             let name = file_name(&entry);
             if third_party && libs.contains_key(&name) {
                 return Err(format!(
-                    "src/libs/{name} and src/thirdparty/{name} have the same name; rename one"
+                    "{} and {} have the same name; rename one",
+                    libs[&name].dir.display(),
+                    entry.display()
                 ));
             }
             let files = component_files(&entry, &generated, &configuration.exclude, Path::new(""));

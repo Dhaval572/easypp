@@ -2,7 +2,7 @@
 
 use crate::cond::Conditions;
 use crate::layout::{ExecutableSelection, LIBS_DIR, THIRDPARTY_DIR, sorted_entries, walk};
-use crate::project_config::{SourcePattern, excluded};
+use crate::project_config::{Configuration, excluded};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -209,13 +209,10 @@ pub struct ProjectDependencies {
 pub fn project_dependencies(
     root: &Path,
     executables: &ExecutableSelection,
-    exclude: &[SourcePattern],
+    config: &Configuration,
 ) -> ProjectDependencies {
     let thirdparty = root.join(THIRDPARTY_DIR);
-    let vendors: Vec<_> = sorted_entries(&thirdparty)
-        .into_iter()
-        .filter(|dir| dir.is_dir())
-        .collect();
+    let vendors = config.vendors(root);
     let files = walk(&root.join(LIBS_DIR))
         .into_iter()
         .chain(vendors.iter().flat_map(|dir| thirdparty_files(dir)))
@@ -224,7 +221,7 @@ pub fn project_dependencies(
                 .directories()
                 .flat_map(|dir| target_files(&root.join(dir), executables.name.as_deref())),
         )
-        .filter(|file| !excluded(exclude, file.strip_prefix(root).unwrap_or(file)));
+        .filter(|file| !excluded(&config.exclude, file.strip_prefix(root).unwrap_or(file)));
 
     let mut deps = ProjectDependencies::default();
     for file in files {
@@ -350,7 +347,13 @@ mod tests {
         }
         fs::write(libs.join("common.h"), "").unwrap();
         fs::write(libs.join("one/local.h"), "").unwrap();
-        let scan = || project_dependencies(project.path(), &ExecutableSelection::ALL, &[]);
+        let scan = || {
+            project_dependencies(
+                project.path(),
+                &ExecutableSelection::ALL,
+                &Configuration::default(),
+            )
+        };
         assert_eq!(scan().headers, BTreeSet::from(["local.h".into()]));
         fs::write(libs.join("two/local.h"), "").unwrap();
         assert!(scan().headers.is_empty());
@@ -375,7 +378,7 @@ mod tests {
         .unwrap();
         let executables = ExecutableSelection::ALL;
 
-        let scan = || project_dependencies(project.path(), &executables, &[]);
+        let scan = || project_dependencies(project.path(), &executables, &Configuration::default());
         let deps = scan();
         assert!(!deps.uses_cuda);
         assert_eq!(deps.headers, BTreeSet::from(["vendor_dependency.h".into()]));

@@ -26,7 +26,11 @@ use easypp_core::{
     options::Options,
     process, project_config, source, toolchain, ui,
 };
-use easypp_deps::{dependency, qt, system::SysDep};
+use easypp_deps::{
+    dependency::{self, sources},
+    qt,
+    system::SysDep,
+};
 #[cfg(target_os = "linux")]
 use easypp_hpc::{self as hpc, slurm};
 use easypp_platforms::{firmware, kernel};
@@ -440,6 +444,28 @@ fn run_action(
     if write_report || expected.is_some() {
         opts.cache = false;
     }
+    // Lmod discovery must see vendored headers before looking for providers.
+    if (builds_project
+        || matches!(
+            action,
+            Actions::Info | Actions::ExportCmake { .. } | Actions::Lint
+        ))
+        && selection.userspace.is_some()
+    {
+        let sources = project_config::read(&root)?.dependencies;
+        if !sources.is_empty() {
+            opts.lock_project(&root)?;
+            let mode =
+                sources::Mode::for_build(builds_project && opts.provision && expected.is_none());
+            #[cfg(target_os = "linux")]
+            let mode = if slurm::experiment_bundle(&root).is_some() {
+                sources::Mode::Snapshot
+            } else {
+                mode
+            };
+            sources::prepare(&root, &sources, mode)?;
+        }
+    }
     #[cfg(target_os = "linux")]
     if prepare_host
         && !matches!(action, Actions::Install { .. })
@@ -468,7 +494,9 @@ fn run_action(
     if matches!(action, Actions::Watch) {
         watch::run(&root, &mut opts);
     }
-    opts.lock_project(&root)?;
+    if opts.project_lock().is_none() {
+        opts.lock_project(&root)?;
+    }
     // A concurrent local task may have published the launch plan while
     // we waited. Recheck before installing dependencies or running hooks.
     #[cfg(target_os = "linux")]

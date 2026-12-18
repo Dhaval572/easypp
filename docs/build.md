@@ -612,6 +612,52 @@ by their selected programs. Use `build --libs` to build every library. Shared
 builds keep available libraries up to date for programs that load plugins at
 runtime.
 
+## Git and local source dependencies
+
+Declare source libraries in the project's `easypp.conf`. They work on their
+own or alongside Conan, vcpkg or Spack. No system installation is needed for
+these libraries.
+
+```toml
+[dependencies]
+battery = { git = "https://github.com/lattice-land/cuda-battery.git", tag = "v1.5.9" }
+cpp-peglib = { git = "https://github.com/ptal/cpp-peglib.git", rev = "245b59446d424b499b316ee77ec59de18443de23" }
+solver = { path = "../solver", files = ["include", "src"] }
+```
+
+* Use a credential-free HTTPS URL or a local Git repository such as
+  `git = "../repo"`. Specify a tag, a full 40-character commit ID in `rev`,
+  or both. With both, easypp checks that the tag resolves to that commit.
+  Tags can move between fresh checkouts. Pin `rev` for repeatable builds.
+* Use `path` for a working tree, including uncommitted changes. Relative
+  paths start at the project root. Add `path = "../cuda-battery"` to the
+  `battery` entry above to try local edits. It takes precedence over Git.
+  Remove the field to restore the Git version.
+* By default easypp copies visible top-level files and the `include/`,
+  `src/` and `source/` directories. Set `files` to select top-level files
+  and directories explicitly. Selected trees must contain regular files
+  and directories only.
+
+Easypp builds these libraries using the usual `src/thirdparty` layout.
+It does not run upstream CMake or resolve nested `FetchContent` declarations.
+List the required transitive libraries too. Only use sources you trust.
+
+```sh
+easypp deps install                 # optional, build also prepares sources
+easypp build --release --report
+easypp build --release --no-provision --frozen build/release/build-report.json
+```
+
+Easypp verifies and reuses copies under `src/thirdparty/.easypp/<name>/`
+without contacting Git again. An ordinary build refreshes changed declarations
+and local files. To resolve a tag again, move its cached directory aside and
+run `easypp deps install`. Keep edits in the original working tree.
+`--no-provision` and `--frozen` fail if a copy is missing or stale.
+
+Build reports record each declaration, the resolved Git commit when applicable,
+and a SHA-256 digest of the copied tree. Batch submissions snapshot these
+copies so workers can build without access to the original checkouts.
+
 ## Dependency managers
 
 Easypp selects a dependency manager from the manifest at the project root.

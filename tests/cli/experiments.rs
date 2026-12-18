@@ -1763,3 +1763,24 @@ int main(void) {
         original[0]["tasks"][1]["build"]
     );
 }
+
+#[test]
+fn local_source_dependencies_are_frozen_before_submission() {
+    let p = Project::temporary("frozen-source");
+    p.write(
+        "src/bin/check.c",
+        "#include <result.h>\nint main(void) { return RESULT != 42; }\n",
+    )
+    .write("../library/include/result.h", "#define RESULT 42\n")
+    .write("easypp.conf", "[dependencies]\nlib = {path='../library'}\n");
+    assert!(
+        p.fails(&["submit", "--backend", "local", "--no-provision"])
+            .contains("deps install")
+    );
+    let id = submit(&p, &["--backend", "local", "--release"]);
+    p.remove("../library");
+    wait(&p, &id, "COMPLETED");
+    assert!(p.exists(&format!(
+        ".easypp-experiments/{id}/source/src/thirdparty/.easypp/lib/include/result.h"
+    )));
+}

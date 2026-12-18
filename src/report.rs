@@ -223,6 +223,10 @@ pub(crate) fn snapshot(
         "toolchain_environment": environment,
         "loaded_modules": modules.split(':').filter(|module| !module.is_empty()).collect::<Vec<_>>(),
     });
+    let sources = dependency::sources::records(&project.root)?;
+    if !sources.is_empty() {
+        report["source_dependencies"] = json!(sources);
+    }
     let paths = toolchain::resolved_search_paths();
     if !paths.is_empty() {
         report["toolchain_search_paths"] = serde_json::to_value(paths)

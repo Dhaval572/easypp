@@ -44,7 +44,7 @@ pub struct BuildArgs {
     no_cache: bool,
     /// Use installed dependencies and modules without provisioning packages or EasyBuild modules.
     #[arg(long, global = true)]
-    no_provision: bool,
+    pub(crate) no_provision: bool,
     /// Disable AddressSanitizer and UBSan in Debug builds.
     #[arg(long, global = true)]
     no_sanitize: bool,
@@ -398,7 +398,7 @@ pub enum DependencyAction {
         #[command(flatten)]
         install: ConanArgs,
     },
-    /// Install dependencies recorded in the selected manager’s manifest.
+    /// Install source dependencies from easypp.conf and any selected package manifest.
     #[command(after_help = "Example: easypp deps install --release")]
     Install(ConanArgs),
 }

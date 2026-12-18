@@ -10,6 +10,5 @@ easypp-core.workspace = true
 quick-xml = "0.42"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
-
-[dev-dependencies]
+sha2 = "0.10"
 tempfile = "3"

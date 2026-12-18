@@ -200,3 +200,131 @@ fn empty_manifests_do_not_require_package_metadata_outputs() {
         assert_ok(&project, &["run", "--release", "--no-provision"]);
     }
 }
+
+#[test]
+fn git_sources_pin_tags_reuse_offline_and_preserve_good_copies_on_failure() {
+    let p = Project::temporary("source-git");
+    p.write(
+        "src/bin/check.c",
+        "#include <answer.h>\nint main(void){return answer()!=42;}\n",
+    )
+    .write("../git repo/include/answer.h", "int answer(void);\n")
+    .write("../git repo/src/answer.c", "int answer(void){return 42;}\n")
+    .write("../git repo/tests/fail.c", "#error skip tests\n");
+    let repo = p.dir.join("../git repo");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "good"]);
+    git(&["tag", "-a", "v1.0", "-m", "stable"]);
+    let pin = git(&["rev-parse", "HEAD"]);
+    p.write("../git repo/src/answer.c", "#error wrong revision\n");
+    git(&["commit", "-qam", "newer"]);
+    let manifest = |fields: &str| {
+        p.write(
+            "easypp.conf",
+            &format!("[dependencies]\nanswer = {{ git = '../git repo', {fields} }}\n"),
+        );
+    };
+    manifest("tag = 'v1.0'");
+    assert!(
+        p.fails(&["build", "--no-provision"])
+            .contains("deps install")
+    );
+    assert!(!p.exists("src/thirdparty"));
+    p.ok(&["build", "--release", "--report"]);
+    let report = "build/release/build-report.json";
+    let result: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    assert_eq!(result["source_dependencies"]["answer"]["commit"], pin);
+    let managed = "src/thirdparty/.easypp/answer";
+    assert!(!p.exists(&format!("{managed}/.git")));
+    assert!(!p.exists(&format!("{managed}/tests")));
+    manifest("tag = 'v1.0', rev = '0000000000000000000000000000000000000000'");
+    assert!(p.fails(&["deps", "install"]).contains("expected commit"));
+    manifest("tag = 'v1.0'");
+    p.ok(&["build", "--release", "--frozen", report]);
+    manifest(&format!("rev = '{pin}'"));
+    assert!(
+        p.fails(&["build", "--release", "--frozen", report])
+            .contains("out of date")
+    );
+    p.ok(&["deps", "install"]);
+    fs::rename(&repo, p.dir.join("../unavailable")).unwrap();
+    p.ok(&["run", "--release", "--no-provision"]);
+    p.ok(&["build", "--release"]);
+    assert!(
+        p.fails(&["build", "--release", "--frozen", report])
+            .contains("source_dependencies")
+    );
+    p.write(&format!("{managed}/include/answer.h"), "locally modified");
+    assert!(p.fails(&["build"]).contains("modified dependency"));
+}
+
+#[test]
+fn local_sources_override_git_refresh_and_stop_participating_when_removed() {
+    let p = Project::temporary("source-local");
+    p.write("src/bin/check.c","#include <stdio.h>\n#include <value.h>\nint main(void){printf(\"value=%d\\n\",VALUE);}\n")
+        .write("../work/include/value.h","#define VALUE 11\n")
+        .write("../work/src/bad.c","#error excluded\n")
+        .write("easypp.conf","[dependencies]\nexample = {git='../missing', tag='v1', path='../work', files=['include']}\n");
+    assert!(p.ok(&["run", "--release"]).contains("value=11"));
+    p.write("../work/include/value.h", "#define VALUE 22\n");
+    assert!(
+        p.fails(&["build", "--no-provision"])
+            .contains("out of date")
+    );
+    assert!(p.ok(&["run", "--release"]).contains("value=22"));
+    p.write("easypp.conf", "");
+    assert!(p.fails(&["build", "--release"]).contains("value.h"));
+    p.write(
+        "easypp.conf",
+        "[dependencies]\nexample = {path='../work', files=['include']}\n",
+    );
+    p.ok(&["deps", "install"]);
+    p.ok(&["run", "--release", "--no-provision"]);
+}
+
+#[test]
+fn source_inputs_reject_unsafe_names_refs_and_symlinks() {
+    use std::os::unix::fs::symlink;
+    let p = Project::temporary("source-boundary");
+    p.write("src/bin/main.c", "int main(void){}\n");
+    for entry in [
+        "'../escape' = {path='..'}",
+        "lib = {git='ext::tool',tag='v1'}",
+        "lib = {git='../repo',tag='foo:bar'}",
+        "lib = {git='../repo',rev='main'}",
+        "lib = {git='../repo'}",
+        "lib = {path='../repo',files=['../escape']}",
+    ] {
+        p.write("easypp.conf", &format!("[dependencies]\n{entry}"));
+        assert!(p.fails(&["deps", "install"]).contains("easypp.conf"));
+    }
+    p.write("easypp.conf", "[dependencies]\nlib = {path='../repo'}")
+        .write("../repo/include/input.h", "ok");
+    symlink("input.h", p.dir.join("../repo/include/link.h")).unwrap();
+    assert!(p.fails(&["build"]).contains("unsupported dependency entry"));
+    assert!(!p.exists("src/thirdparty/.easypp/lib"));
+    p.remove("../repo/include/link.h");
+    p.remove("src/thirdparty/.easypp");
+    symlink(p.dir.join("../repo"), p.dir.join("src/thirdparty/.easypp")).unwrap();
+    p.fails(&["deps", "install"]);
+    assert!(!p.exists("../repo/lib"));
+}

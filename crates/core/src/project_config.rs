@@ -6,6 +6,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error as _},
 };
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -17,11 +18,105 @@ pub struct Configuration {
     pub version: Option<String>,
     pub dependency_manager: Option<DependencyManagerKind>,
     #[serde(default)]
+    pub dependencies: BTreeMap<String, SourceDependency>,
+    #[serde(default)]
     pub soap: Vec<SoapBinding>,
     #[serde(default)]
     pub exclude: Vec<SourcePattern>,
     #[serde(default)]
     pub compile: Vec<CompileRule>,
+}
+
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SourceDependency {
+    pub git: Option<String>,
+    pub tag: Option<String>,
+    pub rev: Option<String>,
+    pub path: Option<PathBuf>,
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+pub const MANAGED_SOURCES: &str = "src/thirdparty/.easypp";
+
+impl Configuration {
+    /// Only declared packages participate, even if an old checkout is cached.
+    pub fn vendors(&self, root: &Path) -> Vec<PathBuf> {
+        let mut dirs = layout::sorted_entries(&root.join(layout::THIRDPARTY_DIR));
+        dirs.extend(
+            self.dependencies
+                .keys()
+                .map(|name| root.join(MANAGED_SOURCES).join(name)),
+        );
+        dirs.retain(|dir| dir.is_dir());
+        dirs
+    }
+}
+
+fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static str> {
+    if !name
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        || name.ends_with('.')
+    {
+        return Err("expected a single library name");
+    }
+    if source
+        .files
+        .iter()
+        .any(|file| file.is_empty() || file.starts_with('.') || file.contains(['/', '\\', ':']))
+    {
+        return Err("files must name visible top-level files or directories");
+    }
+    if source
+        .path
+        .as_ref()
+        .is_some_and(|p| p.as_os_str().is_empty())
+    {
+        return Err("path cannot be empty");
+    }
+    if let Some(url) = &source.git {
+        if !(url.starts_with("https://")
+            || url.starts_with("file://")
+            || Path::new(url).is_absolute()
+            || url.starts_with("./")
+            || url.starts_with("../"))
+            || url.contains(['\n', '\r', '\0'])
+            || url.strip_prefix("https://").is_some_and(|s| {
+                s.split('/')
+                    .next()
+                    .is_none_or(|host| host.is_empty() || host.contains('@'))
+            })
+        {
+            return Err("use a credential-free HTTPS Git URL or a local Git repository path");
+        }
+        if source.tag.is_none() && source.rev.is_none() {
+            return Err("git requires a tag or a full commit ID in rev");
+        }
+        if let Some(tag) = &source.tag
+            && (tag.is_empty()
+                || tag.starts_with('-')
+                || tag.contains("..")
+                || !tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"./_+-".contains(&b)))
+        {
+            return Err("invalid Git tag");
+        }
+        if let Some(rev) = &source.rev
+            && (rev.len() != 40 || !rev.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("rev must be a full Git commit ID");
+        }
+    } else if source.path.is_none() || source.rev.is_some() || source.tag.is_some() {
+        return Err("use path for a local dependency or git with tag or rev");
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -140,6 +235,10 @@ pub fn library_compile_rules(root: &Path, library: &Path) -> Result<Vec<CompileR
 pub fn read(root: &Path) -> Result<Configuration, String> {
     let path = root.join(FILE);
     let configuration: Configuration = read_file(&path)?;
+    for (name, source) in &configuration.dependencies {
+        validate_source(name, source)
+            .map_err(|e| format!("{}: dependencies.{name}: {e}", path.display()))?;
+    }
     if let Some(version) = &configuration.version
         && (version.split('.').count() > 4
             || !version.split('.').all(|part| {

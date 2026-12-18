@@ -1,6 +1,7 @@
 //! Project dependency managers and their pkg-config metadata overlays.
 
 mod manifests;
+pub mod sources;
 pub use manifests::vcpkg_program;
 
 use crate::conan;
@@ -161,7 +162,7 @@ pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
             &format!("{} dependencies for {}", name(kind()), opts.profile()),
         );
         let flags = (kind() == Kind::Conan).then(|| "--build=missing".to_owned());
-        install(root, opts, &[], flags.as_slice())?;
+        install_manager(root, opts, &[], flags.as_slice())?;
     }
     Ok(())
 }
@@ -177,8 +178,29 @@ pub fn install(
             "The deps command installs packages and cannot be used with --no-provision.".into(),
         );
     }
+    if packages.is_empty() {
+        let sources = project_config::read(root)?.dependencies;
+        if !sources.is_empty() {
+            if kind() == Kind::None && !flags.is_empty() {
+                return Err("Conan options require a Conan project".into());
+            }
+            sources::prepare(root, &sources, sources::Mode::Install)?;
+            if kind() == Kind::None {
+                return Ok(());
+            }
+        }
+    }
+    install_manager(root, opts, packages, flags)
+}
+
+fn install_manager(
+    root: &Path,
+    opts: &Options,
+    packages: &[String],
+    flags: &[String],
+) -> Result<(), String> {
     match kind() {
-        Kind::None => Err("No dependency manager selected. Add a conanfile.txt, vcpkg.json, or spack.yaml manifest.".into()),
+        Kind::None => Err("No dependency manager selected. Declare [dependencies] in easypp.conf or add a conanfile.txt, vcpkg.json, or spack.yaml manifest.".into()),
         Kind::Conan => conan::install(root, packages, flags, opts),
         Kind::Vcpkg => manifests::install_vcpkg(root, packages, flags),
         Kind::Spack => manifests::install_spack(root, opts, packages, flags),

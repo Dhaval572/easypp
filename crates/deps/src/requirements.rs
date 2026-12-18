@@ -31,7 +31,7 @@ pub fn for_project(
     let source::ProjectDependencies {
         mut headers,
         uses_cuda,
-    } = source::project_dependencies(root, executables, &config.exclude);
+    } = source::project_dependencies(root, executables, &config);
     let cuda_headers = headers.remove("cuda_runtime.h") | headers.remove("cuda_runtime_api.h");
     headers.remove("");
     let mut requirements = Vec::new();
