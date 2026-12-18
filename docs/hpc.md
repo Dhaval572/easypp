@@ -148,7 +148,8 @@ For MPI launches, easypp checks `srun --mpi=list`. Set `mpi = "pmix_v6"`
 under `[slurm]` to select that specific installed plugin. With `mpi = "auto"`
 or no setting, easypp honors `SLURM_MPI_TYPE`, then prefers `pmix` and
 falls back to `pmi2` if PMIx is unavailable. An unavailable explicit choice
-stops the MPI launch. Serial programs do not require an MPI plugin.
+stops the MPI launch. Serial launches set `SLURM_MPI_TYPE=none`. Array
+tasks that reuse a serial launch plan skip the MPI plugin query.
 The installed MPI library must also support the selected interface.
 For PMIx launches, automatic Lmod discovery considers MPICH when
 `mpichversion` reports `--with-pmi=pmix` in the candidate environment.

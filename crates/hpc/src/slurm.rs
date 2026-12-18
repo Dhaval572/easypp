@@ -532,8 +532,9 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
     };
     let plan_path = staging.join(PLAN_FILE);
     let cpus = cpus_per_task();
-    // Serial targets need no MPI plugin. Defer errors until we know the target.
-    let mpi_type = mpi_plugin(profile.mpi.as_deref());
+    // New builds need the plugin for MPI discovery. Array tasks reusing a
+    // serial plan can skip srun --mpi=list entirely.
+    let mpi_type = std::cell::LazyCell::new(|| mpi_plugin(profile.mpi.as_deref()));
     {
         // Only a new execution class needs a build. Release the lock before
         // launching so independently scheduled array tasks can overlap.
@@ -568,9 +569,12 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         .min(cpus);
     // Use srun's environment interface so existing and edited launchers
     // receive the same defaults and can override them with explicit flags.
-    if plan.mpi {
-        launch.env("SLURM_MPI_TYPE", mpi_type?);
-    }
+    let plugin = if plan.mpi {
+        mpi_type.as_deref().map_err(Clone::clone)?
+    } else {
+        "none"
+    };
+    launch.env("SLURM_MPI_TYPE", plugin);
     if let Some(binding) = profile.cpu_bind {
         launch.env("SLURM_CPU_BIND", binding);
     }

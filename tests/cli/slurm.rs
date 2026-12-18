@@ -116,6 +116,7 @@ fi
 test "$SLURM_GPU_BIND" = closest
 test "$SLURM_CPU_BIND" = cores
 test "$SLURM_GPUS_PER_TASK" = 1
+if [ "$tasks" -eq 1 ]; then test "$SLURM_MPI_TYPE" = none; fi
 printf '%s\n' "$OMP_NUM_THREADS" >> openmp-threads
 printf '%s\n' "${OMP_THREAD_LIMIT-}" >> thread-limit
 rank=0
@@ -180,6 +181,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
             command
                 .env("SLURM_JOB_ID", "123")
                 .env("SLURM_PTY_PORT", "12345")
+                .env("SLURM_MPI_TYPE", "pmix")
                 .env("PMI_RANK", "0")
                 .env("SLURM_NTASKS", "4")
                 .env("SLURM_CPUS_PER_TASK", "2");

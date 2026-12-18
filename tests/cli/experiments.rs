@@ -977,7 +977,11 @@ fi
     p.write(
         "tools/srun",
         r#"#!/bin/bash
-if [[ $1 == --mpi=list ]]; then echo pmix; exit; fi
+if [[ $1 == --mpi=list ]]; then
+    echo "$SLURM_JOB_ID" >> "${0%/*}/mpi-queries"
+    echo pmix
+    exit
+fi
 while [[ $1 == --* ]]; do shift; done
 exec "$@"
 "#,
@@ -1020,6 +1024,12 @@ exec "$@"
         log("102_0")
     );
     assert_eq!(result.stdout, b"102\n");
+    // Only the two builds need to choose a plugin for dependency discovery.
+    // Tasks 102 and 103 reuse the serial launch plan.
+    assert_eq!(
+        fs::read_to_string(p.dir.join("tools/mpi-queries")).unwrap(),
+        "101\n104\n"
+    );
     assert!(p.ok(&["logs"]).contains("simulation 2"));
     assert!(log("101").contains("Compiling src/"));
     assert!(!log("101").contains("simulation"));
