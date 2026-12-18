@@ -86,26 +86,37 @@ pub fn freeze(store: &Path, from: &Path, to: &Path) -> io::Result<(String, bool)
 // Avoid rereading a multi-GB dataset on every array task. The first
 // verification hashes the bytes. A metadata change (including chmod,
 // replacement or restoring an old mtime) invalidates the remembered digest.
+type Digests = BTreeMap<PathBuf, ([u64; 6], String)>;
+
 #[derive(Default)]
-pub struct Verified {
-    large: BTreeMap<PathBuf, ([u64; 6], String)>,
-    changed: bool,
+pub struct Verified<'a> {
+    cache: Option<(&'a Path, &'a Path)>,
+    large: Digests,
+    writer: Option<fs::File>,
 }
 
-impl Verified {
-    pub fn load(dir: &Path) -> Self {
-        let large = generated::open_generated(&dir.join("verified.json"))
-            .ok()
-            .and_then(|f| serde_json::from_reader(io::BufReader::new(f)).ok())
-            .unwrap_or_default();
+impl<'a> Verified<'a> {
+    /// Keep the digest cache in `dir`, coordinating writers on the directory
+    /// being verified so that task records and logs remain accessible.
+    pub fn load(dir: &'a Path, tree: &'a Path) -> Self {
         Self {
-            large,
-            changed: false,
+            cache: Some((dir, tree)),
+            large: Self::read(dir),
+            writer: None,
         }
     }
 
-    pub fn save(&self, dir: &Path) -> io::Result<()> {
-        if self.changed {
+    fn read(dir: &Path) -> Digests {
+        generated::open_generated(&dir.join("verified.json"))
+            .ok()
+            .and_then(|f| serde_json::from_reader(io::BufReader::new(f)).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(self) -> io::Result<()> {
+        if let Some((dir, _)) = self.cache
+            && self.writer.is_some()
+        {
             generated::publish_bytes(
                 &dir.join("verified.json"),
                 &serde_json::to_vec(&self.large)?,
@@ -116,27 +127,42 @@ impl Verified {
     }
 
     pub fn digest(&mut self, file: &Path, path: &Path) -> io::Result<(String, fs::Metadata)> {
-        let (file, meta) = generated::open_generated_with_metadata(file)?;
-        if meta.size() < 1024 * 1024 {
-            return Ok((generated::digest_file(file)?, meta));
+        let mut guard = None;
+        loop {
+            let (opened, meta) = generated::open_generated_with_metadata(file)?;
+            let Some((dir, tree)) = self.cache.filter(|_| meta.size() >= 1024 * 1024) else {
+                return Ok((generated::digest_file(opened)?, meta));
+            };
+            let stamp = [
+                meta.dev(),
+                meta.ino(),
+                meta.size(),
+                meta.ctime() as u64,
+                meta.ctime_nsec() as u64,
+                meta.mode() as u64,
+            ];
+            if let Some((saved, hash)) = self.large.get(path)
+                && saved == &stamp
+            {
+                return Ok((hash.clone(), meta));
+            }
+            // Only misses contend. A peer may have verified the whole tree
+            // while we waited, or the file itself may have been replaced.
+            if self.writer.is_none() && guard.is_none() {
+                let lock = fs::File::from(generated::open_directory(tree, false)?);
+                lock.lock()?;
+                guard = Some(lock);
+                self.large = Self::read(dir);
+                continue;
+            }
+            let hash = generated::digest_file(opened)?;
+            self.large.insert(path.to_owned(), (stamp, hash.clone()));
+            // Hold the lock through publication only if we actually updated the cache.
+            if let Some(lock) = guard {
+                self.writer = Some(lock);
+            }
+            return Ok((hash, meta));
         }
-        let stamp = [
-            meta.dev(),
-            meta.ino(),
-            meta.size(),
-            meta.ctime() as u64,
-            meta.ctime_nsec() as u64,
-            meta.mode() as u64,
-        ];
-        if let Some((saved, hash)) = self.large.get(path)
-            && saved == &stamp
-        {
-            return Ok((hash.clone(), meta));
-        }
-        let hash = generated::digest_file(file)?;
-        self.large.insert(path.to_owned(), (stamp, hash.clone()));
-        self.changed = true;
-        Ok((hash, meta))
     }
 }
 
@@ -161,20 +187,50 @@ fn reuse_checks_the_stored_file_and_rejects_redirected_stores() {
 }
 
 #[test]
+fn concurrent_verifiers_share_one_hash_per_large_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input");
+    fs::write(&input, vec![7; 1024 * 1024]).unwrap();
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let workers = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut verified = Verified::load(dir.path(), dir.path());
+                    start.wait();
+                    let hash = verified.digest(&input, Path::new("input")).unwrap().0;
+                    let computed = verified.writer.is_some();
+                    verified.save().unwrap();
+                    (hash, computed)
+                })
+            })
+            .collect::<Vec<_>>();
+        let expected = generated::digest(&input).unwrap();
+        let mut count = 0;
+        for worker in workers {
+            let (hash, computed) = worker.join().unwrap();
+            assert_eq!(hash, expected);
+            count += usize::from(computed);
+        }
+        assert_eq!(count, 1);
+    });
+}
+
+#[test]
 fn unchanged_large_files_reuse_verified_hashes_and_replacements_do_not() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input");
     let path = Path::new("input");
     fs::write(&input, vec![0; 1024 * 1024]).unwrap();
-    let mut verified = Verified::default();
+    let mut verified = Verified::load(dir.path(), dir.path());
     let first = verified.digest(&input, path).unwrap().0;
-    verified.save(dir.path()).unwrap();
-    let mut verified = Verified::load(dir.path());
+    verified.save().unwrap();
+    let mut verified = Verified::load(dir.path(), dir.path());
     assert_eq!(verified.digest(&input, path).unwrap().0, first);
-    assert!(!verified.changed);
+    assert!(verified.writer.is_none());
     let replacement = dir.path().join("replacement");
     fs::write(&replacement, vec![1; 1024 * 1024]).unwrap();
     fs::rename(replacement, &input).unwrap();
     assert_ne!(verified.digest(&input, path).unwrap().0, first);
-    assert!(verified.changed);
+    assert!(verified.writer.is_some());
 }

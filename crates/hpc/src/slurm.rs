@@ -99,13 +99,13 @@ impl Prepared {
             .executable
             .strip_prefix(staging)
             .map_err(|_| "executable outside the launch directory")?;
-        let mut verified = objects::Verified::load(staging);
+        let mut verified = objects::Verified::load(staging, staging);
         self.verify_files(staging, exe, |file, relative| {
             verified.digest(file, relative).map(|(hash, _)| hash)
         })
         .map_err(|e| e.to_string())?;
         verified
-            .save(staging)
+            .save()
             .map_err(|e| format!("cannot record verified launch files: {e}"))
     }
 

@@ -290,11 +290,13 @@ pub(super) fn prepare(
     let dir = base.parent().unwrap();
     let source = dir.join("source");
     let work = task.work(base);
-    let mut verified = Verified::load(dir);
+    let mut verified = Verified::load(dir, &source);
     let files = checked_inputs(job, &source, &mut verified)?;
-    verified.save(dir)?;
     let key = build_key(job, &files, base);
     let root = workspace(&source, &files, &key)?;
+    // Let the first verifier finish linking before waking other workers.
+    // A changed ctime still requires a fresh hash on the next check.
+    verified.save()?;
     generated::ensure_directory(&dir.join("launches").join(&key))?;
     task.build_key = Some(key);
     if job.backend == "local" {
