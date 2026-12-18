@@ -427,6 +427,42 @@ echo '123;test-cluster'
     assert!(execute.contains("--dependency=afterok:123\n"));
     assert!(execute.contains("--kill-on-invalid-dep=yes\n"));
     assert!(!execute.contains("slurm-%j.out"));
+
+    let dir = p.dir.join(preparation);
+    let reject = |dir: &Path, index: &str, args: &[&str], reason: &str| {
+        let out = Command::new(dir.join("easypp"))
+            .current_dir(dir)
+            .env("PATH", p.dir.join("tools"))
+            .env("SLURM_ARRAY_TASK_ID", index)
+            .env_remove("SLURM_RESTART_COUNT")
+            .env_remove("SLURM_JOB_ID")
+            .arg("--easypp-worker")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && text(&out).contains(reason),
+            "{}",
+            text(&out)
+        );
+    };
+    reject(&p.dir.join(single), "1", &["--build-only"], "only arrays");
+    for index in ["2", "11", "03"] {
+        reject(&dir, index, &["--"], "SLURM_ARRAY_TASK_ID");
+    }
+    assert!(!dir.join("2.json").exists());
+    assert!(!dir.join("11.json").exists());
+    assert!(!dir.join("3.json").exists());
+    reject(&dir, "3", &["--", "unexpected"], "arguments differ");
+    reject(&dir, "5", &["--release", "--"], "arguments differ");
+    for index in ["3", "5"] {
+        assert!(!dir.join(format!("{index}.work")).exists());
+        let record = fs::read(dir.join(format!("{index}.json"))).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&record).unwrap()["state"],
+            "FAILED"
+        );
+    }
 }
 
 #[test]

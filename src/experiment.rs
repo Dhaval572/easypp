@@ -60,7 +60,25 @@ struct Job {
     array: Option<String>,
 }
 
+fn recorded_args(args: &[OsString]) -> Vec<Value> {
+    args.iter()
+        .map(|s| {
+            s.to_str()
+                .map_or_else(|| json!({"bytes":s.as_encoded_bytes()}), |s| json!(s))
+        })
+        .collect()
+}
+
 impl Job {
+    fn check_args(&self, args: &[OsString]) -> io::Result<()> {
+        if self.run_args != recorded_args(args) {
+            return Err(io::Error::other(
+                "worker arguments differ from the frozen submission",
+            ));
+        }
+        Ok(())
+    }
+
     fn task_id(&self, index: Option<u32>) -> String {
         index.map_or_else(|| self.id.clone(), |i| format!("{}_{i}", self.id))
     }
@@ -185,13 +203,7 @@ pub fn submit(
             }),
             easypp_version: env!("CARGO_PKG_VERSION").into(),
             easypp_sha256,
-            run_args: args
-                .iter()
-                .map(|s| {
-                    s.to_str()
-                        .map_or_else(|| json!({"bytes":s.as_encoded_bytes()}), |s| json!(s))
-                })
-                .collect(),
+            run_args: recorded_args(&args),
             git_commit: std::process::Command::new("git")
                 .current_dir(&root)
                 .args(["rev-parse", "--verify", "HEAD"])
@@ -279,27 +291,24 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
         return Err(io::Error::other("restored experiments are offline"));
     }
     if job.id.starts_with(LOCAL) {
+        job.check_args(&args)?;
         local::worker(&dir, &job, &args)?;
         return Ok(ExitCode::SUCCESS);
     }
     let (base, index, args) = if args.first().is_some_and(|arg| arg == "--build-only") {
+        if job.array.is_none() {
+            return Err(io::Error::other("only arrays have a preparation job"));
+        }
         (dir.join("prepare"), None, &args[1..])
     } else {
-        let index = job
-            .array
-            .as_ref()
-            .map(|_| {
-                env::var("SLURM_ARRAY_TASK_ID")
-                    .map_err(io::Error::other)?
-                    .parse::<u32>()
-                    .map_err(io::Error::other)
-            })
-            .transpose()?;
+        let index = job.array.as_deref().map(Array::worker_index).transpose()?;
         (task_path(&dir, index), index, args.as_slice())
     };
     let mut task = attempts::begin(&job, &dir, &base, index)?;
-    let result =
-        snapshot::prepare(&job, &base, index, args, &mut task).and_then(|mut cmd| cmd.status());
+    let result = job
+        .check_args(args)
+        .and_then(|()| snapshot::prepare(&job, &base, index, args, &mut task))
+        .and_then(|mut cmd| cmd.status());
     task.finish(result.as_ref().ok());
     records::save(&base, index, &task)?;
     result.map(crate::exit_code)

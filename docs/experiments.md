@@ -50,7 +50,10 @@ This queues ten tasks with at most two running concurrently. Read
 `std::getenv("SLURM_ARRAY_TASK_ID")` from `<cstdlib>` returns the index as a
 string, or a null pointer outside an array. Lists and strides work too,
 as in `--array 0-6:2,9%2`. Use up to 100,000 distinct indices. The site
-may apply lower limits.
+may apply lower limits. Slurm workers check that their task index belongs
+to the submitted array, including its stride. On both backends, workers
+check the build and program arguments against the saved submission before
+starting work.
 
 Local jobs have IDs beginning with `local-`. Local concurrency is capped
 at the number of CPUs available to easypp. The array limit controls the
