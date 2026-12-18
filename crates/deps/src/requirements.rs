@@ -28,11 +28,14 @@ pub fn for_project(
     executables: &ExecutableSelection,
 ) -> Result<Vec<Requirement>, String> {
     let config = project_config::read(root)?;
-    let mut headers = source::project_includes(root, executables, &config.exclude);
+    let source::ProjectDependencies {
+        mut headers,
+        uses_cuda,
+    } = source::project_dependencies(root, executables, &config.exclude);
     let cuda_headers = headers.remove("cuda_runtime.h") | headers.remove("cuda_runtime_api.h");
     headers.remove("");
     let mut requirements = Vec::new();
-    if cuda_headers || source::uses_cuda(root, executables, &config.exclude) {
+    if cuda_headers || uses_cuda {
         requirements.push(Requirement {
             probe: Probe::Executable("nvcc"),
             families: &["CUDA"],

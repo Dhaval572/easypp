@@ -200,66 +200,55 @@ pub fn thirdparty_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn project_sources<'a>(
-    root: &'a Path,
-    executables: &'a ExecutableSelection,
-    exclude: &'a [SourcePattern],
-) -> impl Iterator<Item = PathBuf> + 'a {
-    let vendor_files = sorted_entries(&root.join(THIRDPARTY_DIR))
+#[derive(Default)]
+pub struct ProjectDependencies {
+    pub headers: BTreeSet<String>,
+    pub uses_cuda: bool,
+}
+
+pub fn project_dependencies(
+    root: &Path,
+    executables: &ExecutableSelection,
+    exclude: &[SourcePattern],
+) -> ProjectDependencies {
+    let thirdparty = root.join(THIRDPARTY_DIR);
+    let vendors: Vec<_> = sorted_entries(&thirdparty)
         .into_iter()
         .filter(|dir| dir.is_dir())
-        .flat_map(|dir| thirdparty_files(&dir));
-
-    walk(&root.join(LIBS_DIR))
+        .collect();
+    let files = walk(&root.join(LIBS_DIR))
         .into_iter()
-        .chain(vendor_files)
+        .chain(vendors.iter().flat_map(|dir| thirdparty_files(dir)))
         .chain(
             executables
                 .directories()
                 .flat_map(|dir| target_files(&root.join(dir), executables.name.as_deref())),
         )
-        .filter(move |file| !excluded(exclude, file.strip_prefix(root).unwrap_or(file)))
-}
+        .filter(|file| !excluded(exclude, file.strip_prefix(root).unwrap_or(file)));
 
-pub fn uses_cuda(
-    root: &Path,
-    executables: &ExecutableSelection,
-    exclude: &[SourcePattern],
-) -> bool {
-    project_sources(root, executables, exclude).any(|file| Lang::of(&file) == Some(Lang::Cuda))
-}
-
-pub fn project_includes(
-    root: &Path,
-    executables: &ExecutableSelection,
-    exclude: &[SourcePattern],
-) -> BTreeSet<String> {
-    let thirdparty = root.join(THIRDPARTY_DIR);
-    let mut local = vec![root.join(LIBS_DIR), thirdparty.clone()];
-    local.extend(
-        sorted_entries(&thirdparty)
-            .into_iter()
-            .filter(|dir| dir.is_dir())
-            .map(|dir| {
-                let include = dir.join("include");
-                if include.is_dir() { include } else { dir }
-            }),
-    );
-    let mut external = BTreeSet::new();
-    for file in project_sources(root, executables, exclude) {
+    let mut deps = ProjectDependencies::default();
+    for file in files {
+        deps.uses_cuda |= Lang::of(&file) == Some(Lang::Cuda);
         if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
             for token in include_tokens(&text) {
                 let (name, quoted) = include_target(&token);
-                if !token.starts_with('#')
-                    && !(quoted && parent.join(name).is_file())
-                    && !local.iter().any(|dir| dir.join(name).is_file())
-                {
-                    external.insert(name.to_owned());
+                if !token.starts_with('#') && !(quoted && parent.join(name).is_file()) {
+                    deps.headers.insert(name.to_owned());
                 }
             }
         }
     }
-    external
+
+    // Only quoted includes depend on the including file's directory.
+    // Check shared search paths once per distinct remaining header.
+    let mut local = vec![root.join(LIBS_DIR), thirdparty];
+    local.extend(vendors.into_iter().map(|dir| {
+        let include = dir.join("include");
+        if include.is_dir() { include } else { dir }
+    }));
+    deps.headers
+        .retain(|name| !local.iter().any(|dir| dir.join(name).is_file()));
+    deps
 }
 
 pub const MPI_PACKAGES: &[&str] = &["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"];
@@ -348,6 +337,27 @@ fn mask_source(mut text: &str, keep_includes: bool) -> String {
 mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn dependency_discovery_resolves_quoted_headers_before_deduplication() {
+        let project = tempfile::tempdir().unwrap();
+        let libs = project.path().join(LIBS_DIR);
+        for dir in ["one", "two"] {
+            fs::create_dir_all(libs.join(dir)).unwrap();
+            fs::write(
+                libs.join(dir).join("main.c"),
+                "#include \"local.h\"\n#include <common.h>\n",
+            )
+            .unwrap();
+        }
+        fs::write(libs.join("common.h"), "").unwrap();
+        fs::write(libs.join("one/local.h"), "").unwrap();
+        let scan = || project_dependencies(project.path(), &ExecutableSelection::ALL, &[]);
+        assert_eq!(scan().headers, BTreeSet::from(["local.h".into()]));
+        fs::write(libs.join("two/local.h"), "").unwrap();
+        assert!(scan().headers.is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn dependency_discovery_skips_vendored_examples() {
         let project = tempfile::tempdir().unwrap();
         let vendor = project.path().join(THIRDPARTY_DIR).join("vendor");
@@ -365,13 +375,12 @@ mod tests {
         .unwrap();
         let executables = ExecutableSelection::ALL;
 
-        assert!(!uses_cuda(project.path(), &executables, &[]));
-        assert_eq!(
-            project_includes(project.path(), &executables, &[]),
-            BTreeSet::from(["vendor_dependency.h".into()])
-        );
+        let scan = || project_dependencies(project.path(), &executables, &[]);
+        let deps = scan();
+        assert!(!deps.uses_cuda);
+        assert_eq!(deps.headers, BTreeSet::from(["vendor_dependency.h".into()]));
         fs::write(vendor.join("src/required.cu"), "").unwrap();
-        assert!(uses_cuda(project.path(), &executables, &[]));
+        assert!(scan().uses_cuda);
     }
 
     use super::*;
