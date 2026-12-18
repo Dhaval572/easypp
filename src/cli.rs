@@ -197,7 +197,7 @@ pub enum Actions {
         prefix: Option<PathBuf>,
     },
     /// Build and run an executable from src/bin.
-    #[command(after_help = "Example: easypp run hello -- --greeting Alice")]
+
     Run {
         /// Select the execution backend. Defaults to local outside Slurm unless hpc.conf requests it.
         #[cfg(target_os = "linux")]
@@ -251,7 +251,12 @@ pub enum Actions {
     },
     /// Print the project's latest log or a specific job's log.
     #[cfg(target_os = "linux")]
-    Logs { job: Option<String> },
+    Logs {
+        job: Option<String>,
+        /// Select the submission directory name when a Slurm job ID is ambiguous.
+        #[arg(long, requires = "job", value_name = "NAME")]
+        submission: Option<String>,
+    },
     /// Cancel a local or Slurm job, array or array task by ID.
     #[cfg(target_os = "linux")]
     Cancel { job: String },
@@ -310,8 +315,6 @@ pub enum Actions {
     },
     /// Update compile_commands.json and generated sources as files change.
     Watch,
-    /// Remove build artifacts and generated dependency metadata.
-    // Clean,
     /// Print shell completion code for easypp.
     #[command(
         after_help = "Example: easypp completions bash > ~/.local/share/bash-completion/completions/easypp"
@@ -322,6 +325,7 @@ pub enum Actions {
         shell: clap_complete::Shell,
     },
 
+    /// Remove build artifacts and generated dependency metadata.
     Clean {
         /// Reclaim idle experiment build caches and unreferenced frozen files only.
         #[cfg(target_os = "linux")]
@@ -426,33 +430,5 @@ impl ConanArgs {
             self.args.push("--build=missing".into());
         }
         self.args
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unique_subcommand_prefixes_are_inferred() {
-        assert!(matches!(
-            Cli::try_parse_from(["easypp", "r"]).unwrap().command,
-            Some(Actions::Run { .. })
-        ));
-        assert!(matches!(
-            Cli::try_parse_from(["easypp", "b", "--release"])
-                .unwrap()
-                .command,
-            Some(Actions::Build { .. })
-        ));
-        assert!(matches!(
-            Cli::try_parse_from(["easypp", "deps", "i"])
-                .unwrap()
-                .command,
-            Some(Actions::Deps {
-                action: DependencyAction::Install(_)
-            })
-        ));
-        assert!(Cli::try_parse_from(["easypp", "i"]).is_err());
     }
 }

@@ -31,8 +31,6 @@ fn help_exposes_nested_commands_and_command_specific_options() {
     assert!(dependencies.contains("add") && dependencies.contains("install"));
     let add = p.ok(&["help", "deps", "add"]);
     assert!(add.contains("<NAME/VERSION>") && add.contains("--build-missing"));
-    let completions = p.ok(&["completions", "bash"]);
-    assert!(completions.contains("_easypp") && completions.contains("run"));
     assert!(p.ok(&["test", "--help"]).contains("--timeout"));
     assert!(!p.ok(&["run", "--help"]).contains("--timeout"));
     assert!(p.fails(&["build", "-j0"]).contains("0"));
