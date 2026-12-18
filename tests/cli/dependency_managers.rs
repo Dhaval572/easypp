@@ -470,3 +470,34 @@ fn git_manifests_cannot_import_host_files_without_a_root_override() {
     p.ok(&["deps", "install"]);
     assert!(p.exists("src/thirdparty/.easypp/input/include/public.h"));
 }
+
+#[test]
+fn failed_transitive_update_keeps_the_last_working_graph_offline() {
+    let p = Project::temporary("source-update");
+    let stable = "[dependencies]\nlib={path='../stable'}\n";
+    p.write(
+        "src/bin/check.c",
+        "#include <version.h>\nint main(void){return VERSION!=1;}\n",
+    )
+    .write("../stable/include/version.h", "#define VERSION 1\n")
+    .write("easypp.conf", stable);
+    p.ok(&["build", "--release", "--report"]);
+    p.write("easypp.conf", "[dependencies]\nlib={path='../next'}\n")
+        .write("../next/include/version.h", "#define VERSION 2\n")
+        .write(
+            "../next/easypp.conf",
+            "[dependencies]\na={path='../a'}\nz={path='../missing'}\n",
+        )
+        .write("../a/include/a.h", "/* new dependency */\n");
+    let err = p.fails(&["deps", "install"]);
+    assert!(err.contains("lib -> z"), "{err}");
+    assert!(!p.exists("src/thirdparty/.easypp/a"));
+    p.write("easypp.conf", stable);
+    p.ok(&[
+        "build",
+        "--release",
+        "--frozen",
+        "build/release/build-report.json",
+    ]);
+    p.ok(&["run", "--release", "--no-provision"]);
+}

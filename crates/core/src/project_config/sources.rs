@@ -31,7 +31,7 @@ pub struct Sources<'a> {
 pub fn read_with_libraries(root: &Path, userspace: bool) -> Result<Configuration, String> {
     let sources = Sources::load(root, userspace)?;
     if userspace {
-        sources.resolve(|_, _| Ok(()))
+        sources.resolve(|_, _| Ok(None))
     } else {
         Ok(sources.config)
     }
@@ -55,7 +55,7 @@ impl<'a> Sources<'a> {
             for dir in layout::sorted_entries(&root.join(base)) {
                 let relative = dir.strip_prefix(root).unwrap();
                 if dir.is_dir() && !excluded(&sources.config.exclude, relative) {
-                    let dependencies = sources.library(relative)?;
+                    let dependencies = sources.library(relative, None)?;
                     if !dependencies.is_empty() {
                         sources.libraries.push((relative.to_owned(), dependencies));
                     }
@@ -65,8 +65,8 @@ impl<'a> Sources<'a> {
         Ok(sources)
     }
 
-    fn library(&mut self, dir: &Path) -> Result<Dependencies, String> {
-        let path = self.root.join(dir).join(FILE);
+    fn library(&mut self, dir: &Path, staged: Option<PathBuf>) -> Result<Dependencies, String> {
+        let path = staged.unwrap_or_else(|| self.root.join(dir)).join(FILE);
         let mut library: Library = read_file(&path)?;
         validate_sources(&path, &library.dependencies)?;
         for rule in &mut library.compile {
@@ -80,9 +80,11 @@ impl<'a> Sources<'a> {
         self.config.dependencies.is_empty() && self.libraries.is_empty()
     }
 
+    /// The callback may supply a staged manifest directory. Compile rules
+    /// always use the final path, including during a pending update.
     pub fn resolve(
         mut self,
-        mut prepare: impl FnMut(&str, &SourceDependency) -> Result<(), String>,
+        mut prepare: impl FnMut(&str, &SourceDependency) -> Result<Option<PathBuf>, String>,
     ) -> Result<Configuration, String> {
         let direct = std::mem::take(&mut self.config.dependencies);
         let mut walk = Walk {
@@ -106,9 +108,11 @@ impl<'a> Sources<'a> {
     }
 }
 
+type Prepare<'a> = dyn FnMut(&str, &SourceDependency) -> Result<Option<PathBuf>, String> + 'a;
+
 struct Walk<'a> {
     direct: &'a Dependencies,
-    prepare: &'a mut dyn FnMut(&str, &SourceDependency) -> Result<(), String>,
+    prepare: &'a mut Prepare<'a>,
     chain: Vec<String>,
     origins: BTreeMap<String, String>,
 }
@@ -146,9 +150,11 @@ impl Walk<'_> {
                 ));
             }
         } else {
-            (self.prepare)(name, &source).map_err(|e| format!("{chain}: {e}"))?;
+            let staged = (self.prepare)(name, &source).map_err(|e| format!("{chain}: {e}"))?;
             let dir = Path::new(MANAGED_SOURCES).join(name);
-            let children = sources.library(&dir)?;
+            let children = sources
+                .library(&dir, staged)
+                .map_err(|e| format!("{chain}: {e}"))?;
             for (child, spec) in children {
                 self.visit(sources, &child, spec, Some(&source))?;
             }
@@ -238,7 +244,7 @@ mod tests {
             .unwrap()
             .resolve(|name, _| {
                 prepared.push(name.to_owned());
-                Ok(())
+                Ok(None)
             })
             .unwrap();
         assert_eq!(prepared, ["a", "shared", "b"]);

@@ -184,7 +184,18 @@ fn read_record(dest: &Path) -> io::Result<Record> {
     Ok(serde_json::from_str(&record)?)
 }
 
-fn prepare_one(root: &Path, name: &str, source: &SourceDependency, mode: Mode) -> io::Result<()> {
+struct Update {
+    scratch: tempfile::TempDir,
+    dest: PathBuf,
+    exists: bool,
+}
+
+fn prepare_one(
+    root: &Path,
+    name: &str,
+    source: &SourceDependency,
+    mode: Mode,
+) -> io::Result<Option<Update>> {
     let cache = root.join(MANAGED_SOURCES);
     let dest = cache.join(name);
     let exists = generated::directory_exists(&dest)?;
@@ -205,7 +216,7 @@ fn prepare_one(root: &Path, name: &str, source: &SourceDependency, mode: Mode) -
                     Some(dir) => tree(dir, Some(&source.files), None)? == saved.sha256,
                 })
         {
-            return Ok(());
+            return Ok(None);
         }
     }
     if mode != Mode::Install {
@@ -224,6 +235,7 @@ fn prepare_one(root: &Path, name: &str, source: &SourceDependency, mode: Mode) -
     let stage = scratch.path().join("new");
     fs::create_dir(&stage)?;
     let mut commit = None;
+    let repo;
     let input = if let Some(path) = local {
         ui::status("Copying", name);
         let path = path.canonicalize()?;
@@ -235,27 +247,57 @@ fn prepare_one(root: &Path, name: &str, source: &SourceDependency, mode: Mode) -
         path
     } else {
         ui::status("Fetching", name);
-        let repo = scratch.path().join("git");
-        fs::create_dir(&repo)?;
-        commit = Some(checkout(root, &repo, source)?);
-        repo
+        repo = tempfile::tempdir_in(&cache)?;
+        commit = Some(checkout(root, repo.path(), source)?);
+        repo.path().to_owned()
     };
     let sha256 = tree(&input, Some(&source.files), Some(&stage))?;
     let record = serde_json::json!({"source": source, "commit": commit, "sha256": sha256});
     fs::write(stage.join(RECORD), serde_json::to_vec(&record)?)?;
 
-    let old = scratch.path().join("old");
-    if exists {
-        fs::rename(&dest, &old)?;
-    }
-    if let Err(e) = fs::rename(&stage, &dest) {
-        if exists && fs::rename(&old, &dest).is_err() {
-            return Err(Error::other(format!(
-                "failed to publish: {e}. Previous copy retained under {}",
-                scratch.keep().display()
-            )));
+    Ok(Some(Update {
+        scratch,
+        dest,
+        exists,
+    }))
+}
+
+// All updates have been resolved and validated before the first rename. Keep
+// backups until every rename succeeds, so a failed publication can roll back.
+fn publish(updates: Vec<Update>) -> io::Result<()> {
+    let mut moves = Vec::new();
+    for update in &updates {
+        if update.exists {
+            moves.push((update.dest.clone(), update.scratch.path().join("old")));
         }
-        return Err(e);
+        moves.push((update.scratch.path().join("new"), update.dest.clone()));
+    }
+    for (index, (from, to)) in moves.iter().enumerate() {
+        if let Err(error) = fs::rename(from, to) {
+            let mut message = format!(
+                "cannot rename {} to {}: {error}",
+                from.display(),
+                to.display()
+            );
+            let mut failed = false;
+            for (original, current) in moves[..index].iter().rev() {
+                if let Err(e) = fs::rename(current, original) {
+                    failed = true;
+                    message.push_str(&format!(
+                        ". Cannot restore {} from {}: {e}",
+                        original.display(),
+                        current.display()
+                    ));
+                }
+            }
+            if failed {
+                // Keep the old contents for manual recovery.
+                for update in updates {
+                    let _ = update.scratch.keep();
+                }
+            }
+            return Err(Error::other(message));
+        }
     }
     Ok(())
 }
@@ -265,16 +307,24 @@ pub fn prepare(
     sources: Sources<'_>,
     mode: Mode,
 ) -> Result<project_config::Configuration, String> {
-    sources.resolve(|name, source| {
-        prepare_one(root, name, source, mode).map_err(|e| {
+    let mut pending = Vec::new();
+    let config = sources.resolve(|name, source| {
+        let update = prepare_one(root, name, source, mode).map_err(|e| {
             let location = source
                 .path
                 .as_ref()
                 .map(|p| format!(" ({})", p.display()))
                 .unwrap_or_default();
             format!("easypp.conf: dependencies.{name}{location}: {e}")
-        })
-    })
+        })?;
+        Ok(update.map(|update| {
+            let stage = update.scratch.path().join("new");
+            pending.push(update);
+            stage
+        }))
+    })?;
+    publish(pending).map_err(|e| e.to_string())?;
+    Ok(config)
 }
 
 pub fn records(root: &Path) -> Result<BTreeMap<String, Record>, String> {
@@ -287,4 +337,35 @@ pub fn records(root: &Path) -> Result<BTreeMap<String, Record>, String> {
             Ok((name, record))
         })
         .collect()
+}
+
+#[test]
+fn failed_publish_restores_all_previous_copies() {
+    let root = tempfile::tempdir().unwrap();
+    let mut updates = Vec::new();
+    for name in ["existing", "fresh", "broken"] {
+        let scratch = tempfile::tempdir_in(root.path()).unwrap();
+        let dest = root.path().join(name);
+        let exists = name != "fresh";
+        if exists {
+            fs::create_dir(&dest).unwrap();
+            fs::write(dest.join("old"), name).unwrap();
+        }
+        if name != "broken" {
+            fs::create_dir(scratch.path().join("new")).unwrap();
+        }
+        updates.push(Update {
+            scratch,
+            dest,
+            exists,
+        });
+    }
+    assert!(publish(updates).is_err());
+    assert!(!root.path().join("fresh").exists());
+    for name in ["existing", "broken"] {
+        assert_eq!(
+            fs::read_to_string(root.path().join(name).join("old")).unwrap(),
+            name
+        );
+    }
 }
