@@ -111,7 +111,15 @@ fn sanitizer_defaults_source(opts: &Options) -> PathBuf {
 /// Where a target's executable ends up, relative to the project root.
 pub fn exe_path(opts: &Options, target: &Target) -> PathBuf {
     let mut path = opts.dir().join(target_key(target)).into_os_string();
-    path.push(std::env::consts::EXE_SUFFIX);
+    if opts
+        .cross
+        .as_ref()
+        .is_some_and(|target| target.mxe.is_some())
+    {
+        path.push(".exe");
+    } else {
+        path.push(std::env::consts::EXE_SUFFIX);
+    }
     path.into()
 }
 

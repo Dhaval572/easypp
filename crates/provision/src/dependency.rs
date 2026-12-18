@@ -1,6 +1,7 @@
 //! Project dependency managers and their pkg-config metadata overlays.
 
 mod manifests;
+mod mxe;
 mod packages;
 pub mod sources;
 pub use manifests::vcpkg_program;
@@ -35,6 +36,11 @@ fn ready(root: &Path, opts: &Options) -> Result<bool, String> {
     let project = root;
     let root = &config.base;
     match config.kind {
+        Kind::Mxe => Ok(
+            mxe::markers(opts.cross.as_ref().unwrap(), &config.mxe_packages)
+                .iter()
+                .all(|file| file.is_file()),
+        ),
         Kind::None => Ok(true),
         Kind::Conan => Ok(!conan::needs_install(root, project, opts)?),
         Kind::Vcpkg => manifests::vcpkg_current(root),
@@ -51,6 +57,7 @@ pub fn name(kind: Kind) -> &'static str {
         Kind::Conan => "Conan",
         Kind::Vcpkg => "vcpkg",
         Kind::Spack => "Spack",
+        Kind::Mxe => "MXE",
     }
 }
 
@@ -80,6 +87,7 @@ fn select(root: &Path, selected: Option<Kind>, default_to_conan: bool) -> Result
 struct Configured {
     base: PathBuf,
     manifest: Option<(PathBuf, String)>,
+    mxe_packages: Vec<String>,
     kind: Kind,
     metadata_dirs: Vec<PathBuf>,
 }
@@ -90,6 +98,7 @@ static CONFIGURED: RwLock<Configured> = RwLock::new(Configured {
     kind: Kind::None,
     base: PathBuf::new(),
     manifest: None,
+    mxe_packages: Vec::new(),
     metadata_dirs: Vec::new(),
 });
 
@@ -108,7 +117,24 @@ fn configure_packages(
         opts.cross.is_none() && pc_files(&conan::package_dir(root, opts)).next().is_some();
     let mut base = root.to_owned();
     let mut manifest = None;
-    let kind = if let Some((kind, specs)) = packages::select(config, opts)? {
+    let mut mxe_packages = Vec::new();
+    let selected = packages::select(config, opts)?;
+    let kind = if opts
+        .cross
+        .as_ref()
+        .is_some_and(|target| target.mxe.is_some())
+    {
+        if let Some((provider, specs)) = selected {
+            if provider != Kind::Mxe {
+                return Err("MXE targets require mxe packages".into());
+            }
+            mxe_packages = specs;
+        }
+        Kind::Mxe
+    } else if let Some((kind, specs)) = selected {
+        if kind == Kind::Mxe {
+            return Err("MXE requires a target such as --target x86_64-w64-mingw32.static".into());
+        }
         if opts.cross.is_some() {
             return Err(format!(
                 "{} package lists require a native build",
@@ -121,6 +147,9 @@ fn configure_packages(
         manifest = Some((base.join(file), contents));
         kind
     } else {
+        if config.dependency_manager == Some(Kind::Mxe) {
+            return Err("select MXE using --target x86_64-w64-mingw32.static".into());
+        }
         select(
             root,
             config.dependency_manager,
@@ -130,7 +159,7 @@ fn configure_packages(
     let root = &base;
     let metadata_dirs = match kind {
         _ if opts.cross.is_some() => Vec::new(),
-        Kind::None => Vec::new(),
+        Kind::None | Kind::Mxe => Vec::new(),
         Kind::Conan => vec![conan::package_dir(root, opts)],
         Kind::Vcpkg => manifests::vcpkg_dirs(root, opts.release)?,
         Kind::Spack => manifests::spack_dirs(root),
@@ -139,6 +168,7 @@ fn configure_packages(
         kind,
         base,
         manifest,
+        mxe_packages,
         metadata_dirs,
     };
     Ok(kind)
@@ -184,6 +214,10 @@ pub fn watch_inputs(root: &Path, opts: &Options) -> Vec<PathBuf> {
         Kind::Conan => files.extend(conan::watch_inputs(root, &conan_dir)),
         Kind::Vcpkg => files.extend(manifests::watch_vcpkg(&config.base)),
         Kind::Spack => files.extend(manifests::watch_spack(&config.base)),
+        Kind::Mxe => files.extend(mxe::markers(
+            opts.cross.as_ref().unwrap(),
+            &config.mxe_packages,
+        )),
         Kind::None => {}
     }
     files.push(conan_dir);
@@ -214,7 +248,7 @@ pub fn provider(package: &str) -> Option<&'static str> {
 
 pub fn require_installed(root: &Path, opts: &Options) -> Result<(), String> {
     if kind() != Kind::None {
-        if opts.cross.is_some() {
+        if opts.cross.is_some() && kind() != Kind::Mxe {
             return Err(format!(
                 "This cross target does not use {} dependencies. Install the target packages in its sysroot.",
                 name(kind())
@@ -222,13 +256,18 @@ pub fn require_installed(root: &Path, opts: &Options) -> Result<(), String> {
         }
         if !ready(root, opts)? {
             let release = if opts.release { " --release" } else { "" };
+            let target = opts
+                .cross
+                .as_ref()
+                .map(|t| format!(" --target {}", t.triple))
+                .unwrap_or_default();
             let disabled = if opts.provision {
                 ""
             } else {
                 "Provisioning is disabled by --no-provision. "
             };
             return Err(format!(
-                "{disabled}{} metadata is missing or out of date. Run `easypp deps install{release}`.",
+                "{disabled}{} metadata is missing or out of date. Run `easypp deps install{target}{release}`.",
                 name(kind())
             ));
         }
@@ -293,6 +332,13 @@ fn install_manager(
             .map_err(|e| format!("cannot prepare {}: {e}", path.display()))?;
     }
     match kind() {
+        Kind::Mxe => {
+            if !packages.is_empty() || !flags.is_empty() {
+                return Err("declare MXE packages in easypp.conf without Conan options".into());
+            }
+            let specs = CONFIGURED.read().unwrap().mxe_packages.clone();
+            mxe::install(opts, &specs)
+        }
         Kind::None => Err("No dependency manager selected. Declare [dependencies] in easypp.conf or add a conanfile.txt, vcpkg.json, or spack.yaml manifest.".into()),
         Kind::Conan => conan::install(&base, root, packages, flags, opts),
         Kind::Vcpkg => manifests::install_vcpkg(&base, opts, packages, flags),

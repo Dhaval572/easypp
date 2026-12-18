@@ -60,6 +60,8 @@ pub struct Snapshot {
     /// Imported target to owning CMake package, including nonstandard SDK roots.
     pub cmake_packages: BTreeMap<String, String>,
     pub pkg_config: bool,
+    #[serde(default)]
+    pub target_tools: Vec<PathBuf>,
 }
 
 impl Snapshot {
@@ -145,7 +147,7 @@ impl Snapshot {
         let mut libs = Vec::new();
         if target.sysroot.is_some() {
             for lang in [Lang::Cpp, Lang::C] {
-                for dir in compiler_lib_dirs(toolchain::cross_driver(lang), &target.flags(lang)) {
+                for dir in compiler_lib_dirs(target.driver(lang), &target.flags(lang)) {
                     if in_sdk(&dir) && !libs.contains(&dir) {
                         libs.push(dir);
                     }
@@ -155,7 +157,14 @@ impl Snapshot {
         let mut snapshot = Self::compiler_paths(includes, libs, |dir| !in_sdk(dir));
         snapshot.pc_dirs = target.pkg_config_dirs();
         // Keep pkg_config false so resolution uses only the flags captured for this sysroot.
-        if process::in_path("pkg-config") {
+        if let Some(mxe) = &target.mxe {
+            snapshot.target_tools = vec![
+                mxe.pkg_config.clone(),
+                target.driver(Lang::C).program().into(),
+                target.driver(Lang::Cpp).program().into(),
+            ];
+        }
+        if target.mxe.is_some() || process::in_path("pkg-config") {
             snapshot.load_target_packages(target);
         }
         snapshot
@@ -219,7 +228,7 @@ impl Snapshot {
             .flat_map(|package| &package.include_dirs)
             .collect();
         let files: BTreeSet<_> = self.pc_dirs.iter().flat_map(pc_paths).collect();
-        for path in dirs.chain(qt_dirs).chain(&files) {
+        for path in dirs.chain(qt_dirs).chain(&files).chain(&self.target_tools) {
             path.hash(&mut key);
             process::input_metadata(path)
                 .ok()
@@ -340,7 +349,7 @@ fn compiler_include_dirs(target: Option<&cross::Target>) -> Vec<PathBuf> {
     for (lang, name) in [(Lang::Cpp, "c++"), (Lang::C, "c")] {
         let mut command;
         if let Some(target) = target {
-            command = toolchain::cross_driver(lang).command();
+            command = target.driver(lang).command();
             command.args(target.flags(lang));
         } else {
             command = toolchain::host(lang).command();

@@ -586,6 +586,7 @@ mod tests {
             lib_dirs: vec!["/nonexistent/lib".into()],
             default_lib_dirs: vec!["/nonexistent/lib".into()],
             pc_dirs: vec!["/nonexistent/pc".into()],
+            target_tools: vec!["/nonexistent/cross-pkg-config".into()],
             packages: vec![Package {
                 name: "it's".into(),
                 include_dirs: vec!["/x/y".into()],

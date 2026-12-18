@@ -511,10 +511,14 @@ fn run_action(
     }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 
-    if opts.cross.is_some() {
+    if let Some(target) = &opts.cross {
+        if target.mxe.is_some() && opts.shared {
+            return Err("MXE does not support --linkage shared for project libraries. Use the .shared target for MXE dependencies.".into());
+        }
         match action {
             Actions::Debug(_) => return Err("Cross-target debugging needs QEMU's remote debugger. Use easypp run or test with this target.".into()),
             Actions::ExportCmake { .. } => return Err("CMake export for cross targets requires a target toolchain file. Build this target with easypp.".into()),
+            Actions::Deps { .. } if target.mxe.is_some() => {},
             Actions::CudaArch { .. } | Actions::Deps { .. } => return Err("This command is unavailable for cross targets.".into()),
             _ => {}
         }
@@ -550,7 +554,13 @@ fn run_action(
     if let Some(destination) = &destination {
         destination.recover_pending(opts.project_lock())?;
     }
-    if prepare_host && selection.userspace.is_some() {
+    let prepare_mxe = builds_project
+        && expected.is_none()
+        && opts
+            .cross
+            .as_ref()
+            .is_some_and(|target| target.mxe.is_some());
+    if (prepare_host || prepare_mxe) && selection.userspace.is_some() {
         dependency::ensure_installed(&root, &opts)?;
     }
     let generation = match action {

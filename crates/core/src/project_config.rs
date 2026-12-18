@@ -158,6 +158,7 @@ pub enum DependencyManagerKind {
     Conan,
     Vcpkg,
     Spack,
+    Mxe,
 }
 
 #[derive(Debug)]

@@ -49,13 +49,15 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
     }
     if let Some(target) = &opts.cross {
         ui::status("Target", &target.description());
-        match target.emulator() {
-            Ok(emulator) => {
-                ok &= tool(&emulator.to_string_lossy(), "Install QEMU user-mode tools.");
-            }
-            Err(e) => {
-                ui::error(&e);
-                ok = false;
+        if target.mxe.is_none() {
+            match target.emulator() {
+                Ok(emulator) => {
+                    ok &= tool(&emulator.to_string_lossy(), "Install QEMU user-mode tools.");
+                }
+                Err(e) => {
+                    ui::error(&e);
+                    ok = false;
+                }
             }
         }
     } else if let Some(debugger) = ["lldb", "gdb"]

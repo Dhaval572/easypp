@@ -26,13 +26,14 @@ static FLAGS: LazyLock<Result<[Vec<String>; 4], String>> = LazyLock::new(|| {
     ])
 });
 
+#[derive(Debug)]
 pub struct Compiler {
     program: String,
     args: Vec<String>,
 }
 
 impl Compiler {
-    fn new(program: &str) -> Self {
+    pub(crate) fn new(program: &str) -> Self {
         Self {
             program: program.into(),
             args: Vec::new(),
@@ -172,9 +173,9 @@ pub fn cross_driver(lang: Lang) -> &'static Compiler {
     }
 }
 
-pub fn driver(opts: &Options, lang: Lang) -> &'static Compiler {
-    if opts.cross.is_some() {
-        cross_driver(lang)
+pub fn driver(opts: &Options, lang: Lang) -> &Compiler {
+    if let Some(target) = &opts.cross {
+        target.driver(lang)
     } else {
         host(lang)
     }

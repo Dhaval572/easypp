@@ -58,6 +58,63 @@ fn arch_entry(arch: &str) -> Option<&'static Arch> {
 pub struct Target {
     pub triple: String,
     pub sysroot: Option<PathBuf>,
+    pub mxe: Option<Mxe>,
+}
+
+#[derive(Debug)]
+pub struct Mxe {
+    /// Only an explicit MXE_ROOT authorizes building recipes in a checkout.
+    pub checkout: Option<PathBuf>,
+    pub pkg_config: PathBuf,
+    cc: toolchain::Compiler,
+    cxx: toolchain::Compiler,
+}
+
+impl Mxe {
+    fn target(triple: &str, path: Option<PathBuf>) -> Result<Target, String> {
+        let checkout = std::env::var_os("MXE_ROOT")
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                Path::new(&p)
+                    .canonicalize()
+                    .map_err(|e| format!("cannot open MXE_ROOT: {e}"))
+            })
+            .transpose()?;
+        let prefix = if let Some(path) = path {
+            let sdk = path
+                .canonicalize()
+                .map_err(|e| format!("cannot open MXE sysroot: {e}"))?;
+            if !sdk.ends_with(triple) || !sdk.is_dir() {
+                return Err(format!(
+                    "MXE --sysroot must point to the {triple} directory"
+                ));
+            }
+            sdk.parent().unwrap().to_owned()
+        } else if let Some(root) = &checkout {
+            root.join("usr")
+        } else {
+            crate::process::executable_in_path(&format!("{triple}-gcc"))
+                .and_then(|path| path.parent()?.parent().map(Path::to_owned))
+                .ok_or_else(|| {
+                    format!("set MXE_ROOT to an MXE checkout or put {triple}-gcc on PATH")
+                })?
+        };
+        let bin = prefix.join("bin");
+        let driver = |name| {
+            toolchain::Compiler::new(&bin.join(format!("{triple}-{name}")).to_string_lossy())
+        };
+        let mxe = Self {
+            checkout: checkout.filter(|dir| dir.join("usr") == prefix),
+            pkg_config: bin.join(format!("{triple}-pkg-config")),
+            cc: driver("gcc"),
+            cxx: driver("g++"),
+        };
+        Ok(Target {
+            sysroot: Some(prefix.join(triple)),
+            triple: triple.into(),
+            mxe: Some(mxe),
+        })
+    }
 }
 
 /// A basic spelling check only. The selected compiler validates the target
@@ -121,6 +178,12 @@ fn compiler_sysroot(triple: &str) -> Option<PathBuf> {
 impl Target {
     pub fn new(triple: String, path: Option<PathBuf>, kernel_build: bool) -> Result<Self, String> {
         validate_triple(&triple)?;
+        if let Some((arch, linkage)) = triple.split_once("-w64-mingw32.")
+            && matches!(arch, "i686" | "x86_64")
+            && matches!(linkage, "static" | "shared")
+        {
+            return Mxe::target(&triple, path);
+        }
         let default = Path::new("/usr").join(&triple);
         let sysroot = if let Some(dir) = path.or_else(|| default.is_dir().then_some(default)) {
             let root = dir
@@ -147,7 +210,11 @@ impl Target {
                 "No external sysroot found for {triple}. Using compiler defaults. Install the target SDK or pass --sysroot DIR if headers or libraries are missing."
             ));
         }
-        Ok(Self { triple, sysroot })
+        Ok(Self {
+            triple,
+            sysroot,
+            mxe: None,
+        })
     }
 
     pub fn description(&self) -> String {
@@ -193,8 +260,16 @@ impl Target {
         })
     }
 
+    pub fn driver(&self, lang: Lang) -> &toolchain::Compiler {
+        match (&self.mxe, lang) {
+            (Some(mxe), Lang::C) => &mxe.cc,
+            (Some(mxe), Lang::Cpp) => &mxe.cxx,
+            _ => toolchain::cross_driver(lang),
+        }
+    }
+
     pub fn flags(&self, lang: Lang) -> Vec<String> {
-        let mut flags = toolchain::cross_driver(lang).target_args(&self.triple);
+        let mut flags = self.driver(lang).target_args(&self.triple);
         if let Some(root) = &self.sysroot {
             flags.push(format!("--sysroot={}", root.display()));
         }
@@ -248,6 +323,10 @@ impl Target {
     }
 
     pub fn pkg_config(&self, dirs: &[PathBuf]) -> Command {
+        if let Some(mxe) = &self.mxe {
+            // MXE owns its search paths and adds --static for static SDKs.
+            return Command::new(&mxe.pkg_config);
+        }
         let mut command = Command::new("pkg-config");
         command
             .env_remove("PKG_CONFIG_PATH")
@@ -263,6 +342,11 @@ impl Target {
     }
 
     pub fn emulator(&self) -> Result<PathBuf, String> {
+        if self.mxe.is_some() {
+            return Err(
+                "MXE builds Windows executables. Run the .exe on Windows or with Wine.".into(),
+            );
+        }
         let qemu = format!("qemu-{}", self.qemu_user());
         [qemu.clone(), format!("{qemu}-static")]
             .iter()
@@ -298,6 +382,7 @@ mod tests {
         Target {
             triple: triple.into(),
             sysroot: Some(PathBuf::from("/nonexistent")),
+            mxe: None,
         }
     }
 

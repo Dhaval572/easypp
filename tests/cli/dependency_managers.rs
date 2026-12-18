@@ -871,3 +871,67 @@ fn package_declarations_reject_conflicts_before_installation() {
     assert!(p.fails(&["build"]).contains("use either conanfile.txt"));
     assert!(!p.exists("build/deps"));
 }
+
+#[test]
+fn mxe_uses_qualified_recipes_and_target_tools_without_host_packages() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have("clang") || !have("ld.lld") {
+        return;
+    }
+    let p = Project::temporary("mxe");
+    let triple = "x86_64-w64-mingw32.static";
+    let config = |spec: &str| {
+        format!("[packages]\nconan=['native/1']\n[target.\"{triple}\".packages]\nmxe=['{spec}']\n")
+    };
+    let run = |args: &[&str]| {
+        command(&p, args)
+            .args(["--target", triple])
+            .env("MXE_ROOT", p.dir.join("sdk"))
+            .output()
+            .unwrap()
+    };
+    p.write("src/bin/probe.c", "#include <sample.h>\n#ifndef FROM_MXE\n#error wrong pkg-config\n#endif\nvoid entry(void) {}\n")
+        .write("easypp.conf", &config("clean=bad"))
+        .write("sdk/Makefile", "sample~$(MXE_TARGETS):\n\tmkdir -p usr/$(MXE_TARGETS)/installed\n\ttouch usr/$(MXE_TARGETS)/installed/sample\n\techo $@ >> calls\n");
+    assert!(text(&run(&["deps", "install"])).contains("invalid MXE"));
+    p.write("easypp.conf", &config("sample"));
+    assert!(text(&run(&["build", "--no-provision"])).contains("Provisioning is disabled"));
+    assert!(!p.exists("sdk/calls"));
+    let prefix = format!("sdk/usr/{triple}");
+    p.write(&format!("{prefix}/include/sample.h"), "").write(
+        &format!("{prefix}/lib/pkgconfig/sample.pc"),
+        "Name: sample\nVersion: 1\nDescription: fixture\n",
+    );
+    for (name, body) in [
+        ("gcc", "exec clang --target=x86_64-w64-mingw32 \"$@\""),
+        ("g++", "exec clang++ --target=x86_64-w64-mingw32 \"$@\""),
+        (
+            "pkg-config",
+            r#"case "$1" in
+--cflags) echo "-I$MXE_ROOT/usr/x86_64-w64-mingw32.static/include -DFROM_MXE";;
+--libs) echo "-nostdlib -fuse-ld=lld -Wl,--entry,entry";;
+esac"#,
+        ),
+    ] {
+        let path = format!("sdk/usr/bin/{triple}-{name}");
+        p.write(&path, &format!("#!/bin/sh\n{body}\n"));
+        fs::set_permissions(p.dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = run(&["build", "-v"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let target =
+        easypp_core::cross::Target::new(triple.into(), Some(p.dir.join(&prefix)), false).unwrap();
+    let exe = p.dir.join(target.build_dir()).join("debug/bin/probe.exe");
+    assert!(fs::read(exe).unwrap().starts_with(b"MZ"));
+    let out = run(&["build", "--no-provision"]);
+    assert!(
+        out.status.success() && !text(&out).contains("Compiling"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(p.dir.join("sdk/calls")).unwrap(),
+        format!("sample~{triple}\n")
+    );
+    assert!(!p.exists("build/deps/conanfile.txt"));
+}
