@@ -121,9 +121,7 @@ fn run() -> Result<ExitCode, String> {
             array,
             program,
         } => {
-            let target = program.name.clone();
-            let args = build.batch_args(program)?;
-            let id = experiment::submit(backend, array, args, env, target)?;
+            let id = experiment::submit(backend, array, build, program, env)?;
             println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }

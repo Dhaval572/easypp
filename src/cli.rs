@@ -35,7 +35,7 @@ pub struct BuildArgs {
     release: bool,
     /// Set the number of parallel build and test jobs (default: available CPUs).
     #[arg(short, long, global = true, value_name = "N")]
-    jobs: Option<NonZeroUsize>,
+    pub(crate) jobs: Option<NonZeroUsize>,
     /// Print compiler and linker commands.
     #[arg(short, long, global = true)]
     verbose: bool,

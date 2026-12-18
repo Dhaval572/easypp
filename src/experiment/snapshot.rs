@@ -97,14 +97,41 @@ fn identity(files: &Manifest) -> io::Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(files)?)))
 }
 
-pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<(String, String)> {
-    let source = dir.join("source");
+pub(super) fn freeze(
+    root: &Path,
+    dir: &Path,
+    env: Option<&Path>,
+    jobs: Option<std::num::NonZeroUsize>,
+) -> io::Result<(String, String)> {
     let store = objects::open(dir.parent().unwrap())?;
+    // /proc/self/exe refers to this process even during an installation upgrade.
+    let worker = || objects::freeze(&store, Path::new("/proc/self/exe"), &dir.join("easypp"));
+    let mut cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    slurm::limit_jobs(&mut cpus, false);
+    std::thread::scope(|scope| {
+        let background = if cpus > 1 && jobs.is_none_or(|n| n.get() > 1) {
+            std::thread::Builder::new().spawn_scoped(scope, worker).ok()
+        } else {
+            None
+        };
+        let inputs = freeze_inputs(root, dir, env, &store)?;
+        let (hash, _) = match background {
+            Some(handle) => handle
+                .join()
+                .map_err(|_| io::Error::other("worker snapshot thread failed"))??,
+            None => worker()?,
+        };
+        Ok((inputs, hash))
+    })
+}
+
+fn freeze_inputs(root: &Path, dir: &Path, env: Option<&Path>, store: &Path) -> io::Result<String> {
+    let source = dir.join("source");
     let mut files = Manifest::new();
     let mut verified = Verified::load(dir, &source);
     copy_tree(
         root,
-        Some((&source, &store)),
+        Some((&source, store)),
         Path::new(""),
         &mut files,
         &mut verified,
@@ -116,7 +143,7 @@ pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<
         files.insert(
             ENV.into(),
             Some(Input::freeze(
-                &store,
+                store,
                 &path,
                 &source.join(ENV),
                 &mut verified,
@@ -125,9 +152,7 @@ pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<
     }
     verified.save()?;
     write(&dir.join("files.json"), &files)?;
-    // /proc/self/exe refers to this process even during an installation upgrade.
-    let (worker, _) = objects::freeze(&store, Path::new("/proc/self/exe"), &dir.join("easypp"))?;
-    Ok((identity(&files)?, worker))
+    identity(&files)
 }
 
 // Ignore runtime arguments and job IDs. The regular incremental builder checks

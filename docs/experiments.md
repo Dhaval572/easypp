@@ -105,7 +105,9 @@ Editing the original sources, changing `hpc.conf` or cleaning the checkout
 after submission leaves the queued inputs unchanged.
 
 - The submission also keeps a read-only copy of the running easypp
-  executable. Identical workers share storage within the project. Its
+  executable. With two or more available CPUs, easypp can snapshot the
+  executable and project in parallel. Use `--jobs 1` for serial submission.
+  Identical workers share storage within the project. The executable's
   SHA-256 digest is recorded separately from the source digest and
   contributes to the build cache key. Slurm checks the worker with
   `sha256sum` before execution, including after a requeue.

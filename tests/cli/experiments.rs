@@ -226,6 +226,29 @@ fn broken_source_links_fail_before_queueing() {
 }
 
 #[test]
+fn worker_snapshot_failure_never_publishes_a_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("snapshot-worker");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    let id = submit(&p, &["--backend", "local", "--release", "--jobs", "1"]);
+    wait(&p, &id, "COMPLETED");
+    wait_for_idle(&p);
+    let history = p.dir.join(".easypp-experiments");
+    let worker = history.join(&id).join("easypp");
+    fs::set_permissions(worker, fs::Permissions::from_mode(0o400)).unwrap();
+    for jobs in ["2", "1"] {
+        let error = p.fails(&["submit", "--backend", "local", "--release", "--jobs", jobs]);
+        assert!(error.contains("invalid experiment object"), "{error}");
+    }
+    let jobs = fs::read_dir(history)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().as_encoded_bytes().starts_with(b"local-"))
+        .count();
+    assert_eq!(jobs, 1);
+}
+
+#[test]
 fn provenance_tracks_actual_build_and_source_changes() {
     let p = Project::temporary("provenance");
     p.write("src/bin/check.c", "int main(void){return 0;}");

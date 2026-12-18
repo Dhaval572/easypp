@@ -14,7 +14,7 @@ pub use history::status;
 pub use storage::{clean, usage};
 
 use self::array::Array;
-use crate::cli::Backend;
+use crate::cli::{Backend, BuildArgs, ProgramArgs};
 use easypp_core::{generated, layout, process};
 use easypp_hpc::slurm;
 use serde::{Deserialize, Serialize};
@@ -143,10 +143,13 @@ fn ensure_history(history: &Path) -> io::Result<()> {
 pub fn submit(
     backend: Option<Backend>,
     array: Option<String>,
-    mut args: Vec<OsString>,
+    build: BuildArgs,
+    program: ProgramArgs,
     env_file: Option<PathBuf>,
-    target: Option<String>,
 ) -> Result<String, String> {
+    let target = program.name.clone();
+    let jobs = build.jobs;
+    let mut args = build.batch_args(program)?;
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
     let root = layout::find_root(&cwd)?;
     if !root.join(layout::BIN_DIR).is_dir() {
@@ -176,7 +179,8 @@ pub fn submit(
             .rand_bytes(12)
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&history)?;
-        let (sha256, easypp_sha256) = snapshot::freeze(&root, dir.path(), env_file.as_deref())?;
+        let (sha256, easypp_sha256) =
+            snapshot::freeze(&root, dir.path(), env_file.as_deref(), jobs)?;
         let job = Job {
             restored: false,
             id: dir
