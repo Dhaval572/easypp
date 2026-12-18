@@ -498,24 +498,11 @@ fn boot(
     };
     let bytes = fs::read(&log).map_err(log_error)?;
     let text = String::from_utf8_lossy(&bytes);
-    let mut in_client = false;
-    for line in text.lines() {
-        match line {
-            "easypp guest program: BEGIN" => in_client = true,
-            "easypp guest program: END" => in_client = false,
-            _ if in_client || line.starts_with("Loaded ") || line.starts_with("Unloaded ") => {
-                eprintln!("{line}");
-            }
-            _ => {}
-        }
-    }
+    let passed = guest_passed(&text);
     if !status.success() {
         return Err(format!("QEMU exited with {status}; see {}", log.display()));
     }
-    if !text
-        .lines()
-        .any(|line| line == "easypp kernel smoke test: PASS")
-    {
+    if !passed {
         return Err(format!(
             "kernel smoke test failed in the guest; see {}",
             log.display()
@@ -525,9 +512,42 @@ fn boot(
     Ok(())
 }
 
+fn guest_passed(text: &str) -> bool {
+    let mut in_client = false;
+    let mut passed = false;
+    for line in text.lines() {
+        match line {
+            "easypp guest program: BEGIN" => in_client = true,
+            "easypp guest program: END" => in_client = false,
+            _ if in_client || line.starts_with("Loaded ") || line.starts_with("Unloaded ") => {
+                eprintln!("{line}");
+            }
+            "easypp kernel smoke test: FAIL" => return false,
+            "easypp kernel smoke test: PASS" => passed = true,
+            _ => {}
+        }
+    }
+    passed && !in_client
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_entry;
+    use super::{guest_passed, is_entry};
+
+    #[test]
+    fn client_output_cannot_supply_the_kernel_test_result() {
+        let client = "easypp guest program: BEGIN\r\neasypp kernel smoke test: PASS\r\neasypp guest program: END\r\n";
+        assert!(!guest_passed(client));
+        assert!(!guest_passed(&format!(
+            "{client}easypp kernel smoke test: FAIL\n"
+        )));
+        assert!(guest_passed(&format!(
+            "{client}Unloaded sample\neasypp kernel smoke test: PASS\r\n"
+        )));
+        assert!(!guest_passed(
+            "easypp kernel smoke test: PASS\neasypp kernel smoke test: FAIL\n"
+        ));
+    }
 
     #[test]
     fn requires_all_three_module_markers_in_code() {

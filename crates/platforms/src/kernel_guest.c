@@ -59,7 +59,8 @@ static bool run_client(void)
         else if (WIFEXITED(status) && WEXITSTATUS(status) != 0)
             fprintf(stderr, "Guest program exited with status %d\n", WEXITSTATUS(status));
     }
-    puts("easypp guest program: END");
+    /* A client may exit without printing a final newline. */
+    puts("\neasypp guest program: END");
     return waited > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
