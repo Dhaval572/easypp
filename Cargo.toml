@@ -24,6 +24,7 @@ easypp-hpc = { version = "0.1.0", path = "crates/hpc" }
 easypp-packaging = { version = "0.1.0", path = "crates/packaging" }
 easypp-platforms = { version = "0.1.0", path = "crates/platforms" }
 easypp-provision = { version = "0.1.0", path = "crates/provision" }
+easypp-runner = { version = "0.1.0", path = "crates/runner" }
 rustix = { version = "1", features = ["fs"] }
 serde_json = "1"
 
@@ -34,6 +35,7 @@ easypp-deps.workspace = true
 easypp-hpc.workspace = true
 easypp-packaging.workspace = true
 easypp-platforms.workspace = true
+easypp-runner.workspace = true
 clap = { version = "4.6", features = ["derive"] }
 ctrlc = { version = "3.5", features = ["termination"] }
 include_dir = "0.7"
@@ -42,17 +44,13 @@ serde_json.workspace = true
 sha2 = "0.10"
 tera = { version = "1.20", default-features = false }
 toml = "1"
-
 tempfile = "3"
-
-[target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }
 
 [profile.release]
 strip = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 easypp-experiments.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["process"] }

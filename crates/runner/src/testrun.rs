@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const RESULTS_SCHEMA_VERSION: u64 = 1;
 
-pub struct Test {
+struct Test {
     name: String,
     exe: PathBuf,
     /// Links Qt, so it runs with Qt's test defaults.
@@ -32,11 +32,12 @@ pub struct Test {
 
 /// Keep tests, their shared libraries, and already built project programs
 /// available after the project lock is released.
-pub fn snapshot(
-    stage: &crate::runtime::Stage,
-    opts: &Options,
-    targets: &[&Target],
-) -> Result<Vec<Test>, String> {
+pub struct Tests {
+    _stage: crate::Stage,
+    tests: Vec<Test>,
+}
+
+pub fn snapshot(stage: crate::Stage, opts: &Options, targets: &[&Target]) -> Result<Tests, String> {
     let mut tests = Vec::with_capacity(targets.len());
     for target in targets {
         tests.push(Test {
@@ -45,7 +46,10 @@ pub fn snapshot(
             qt: target.build.system.iter().any(easypp_deps::qt::is_qt),
         });
     }
-    Ok(tests)
+    Ok(Tests {
+        _stage: stage,
+        tests,
+    })
 }
 
 enum Outcome {
@@ -266,22 +270,43 @@ impl ResultFile {
     }
 }
 
-/// Runs every test from `root`, `jobs` at a time.
-pub fn run(
+impl Tests {
+    /// Keep the staged files alive until every supervised process has exited.
+    pub fn run(
+        self,
+        args: &[String],
+        root: &Path,
+        opts: &Options,
+        timeout: Duration,
+        interrupted: impl Fn() -> bool + Sync,
+    ) -> Suite {
+        run(
+            self.tests,
+            args,
+            root,
+            opts.jobs,
+            timeout,
+            opts.cross.as_ref(),
+            interrupted,
+        )
+    }
+}
+
+fn run(
     tests: Vec<Test>,
     args: &[String],
     root: &Path,
     jobs: usize,
     timeout: Duration,
     cross: Option<&cross::Target>,
-) -> Result<Suite, String> {
+    interrupted: impl Fn() -> bool + Sync,
+) -> Suite {
     let selected = tests.len();
     let s = if selected == 1 { "" } else { "s" };
     eprintln!("\nrunning {selected} test{s}");
 
     let start = Instant::now();
     let results = Mutex::new(Vec::with_capacity(selected));
-    let interrupted = crate::interrupt_handler("test")?;
 
     parallel::for_each_while(
         tests.into_iter(),
@@ -339,7 +364,7 @@ pub fn run(
         suite.failed,
         suite.took.as_secs_f64()
     );
-    Ok(suite)
+    suite
 }
 
 fn run_one(
@@ -361,9 +386,8 @@ fn run_one(
         }
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let outcome = cross::command(cross, &test.exe)
+    let outcome = crate::command(root, &test.exe, cross)
         .and_then(|mut command| {
-            crate::runtime_data(&mut command, root, &test.exe);
             if test.qt {
                 let defaults = easypp_deps::qt::TEST_ENVIRONMENT
                     .into_iter()
@@ -592,7 +616,7 @@ fn exit_signal(_: ExitStatus) -> Option<i32> {
     None
 }
 
-pub fn describe(status: ExitStatus) -> String {
+fn describe(status: ExitStatus) -> String {
     if let Some(signal) = exit_signal(status) {
         return format!("killed by signal {signal}");
     }
@@ -607,7 +631,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg_attr(miri, ignore = "launches a subprocess and installs a signal handler")]
+    #[cfg_attr(miri, ignore = "launches a subprocess")]
     fn retains_completed_tests_and_each_execution_error() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
@@ -621,7 +645,15 @@ mod tests {
             exe,
             qt: false,
         });
-        let suite = run(tests.into(), &[], root, 3, Duration::from_secs(10), None).unwrap();
+        let suite = run(
+            tests.into(),
+            &[],
+            root,
+            3,
+            Duration::from_secs(10),
+            None,
+            || false,
+        );
         assert!(!suite.passed());
         assert!(suite.markdown().contains("### pass\n\nPassed"));
         assert!(suite.markdown().contains(&format!(

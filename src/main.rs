@@ -2,9 +2,7 @@ mod cli;
 mod doctor;
 mod invocation_env;
 mod project_templates;
-mod runtime;
 mod template_catalog;
-mod testrun;
 mod tools;
 mod watch;
 
@@ -33,8 +31,9 @@ use easypp_hpc::{self as hpc, slurm};
 #[cfg(target_os = "linux")]
 use easypp_packaging::install;
 use easypp_platforms::{firmware, kernel};
+use easypp_runner::{self as runner, testrun};
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::Duration;
 
 fn interrupt_handler(operation: &str) -> Result<impl Fn() -> bool, String> {
@@ -747,62 +746,6 @@ fn pick_target<'a>(
     }
 }
 
-/// Prefer lldb to match the clang toolchain, with gdb as a fallback.
-fn debug_bin(
-    root: &Path,
-    exe: &Path,
-    args: &ProgramArgs,
-    invoked_from: &Path,
-) -> Result<ExitCode, String> {
-    let mut command;
-    if process::in_path("lldb") {
-        command = Command::new("lldb");
-        command.arg("--");
-    } else if process::in_path("gdb") {
-        command = Command::new("gdb");
-        command.args(["-q", "--args"]);
-    } else {
-        return Err("no debugger found: install lldb (it comes with LLVM)".into());
-    };
-    ui::status("Debugging", &exe.display().to_string());
-    let exe = root.join(exe);
-    runtime_data(&mut command, root, &exe);
-    let status = command
-        .arg(exe)
-        .args(&args.args)
-        .current_dir(invoked_from)
-        // LeakSanitizer cannot run under a debugger (ptrace); abort on errors
-        // so the debugger stops at them.
-        .env("ASAN_OPTIONS", "abort_on_error=1:detect_leaks=0")
-        .env("UBSAN_OPTIONS", "abort_on_error=1:print_stacktrace=1")
-        .status()
-        .map_err(|e| format!("cannot start the debugger: {e}"))?;
-    Ok(process::exit_code(status))
-}
-
-/// Make generated shared data and the project's data/ available at runtime.
-fn runtime_data(command: &mut Command, root: &Path, exe: &Path) {
-    let generated = exe
-        .parent()
-        .and_then(Path::parent)
-        .map(|build| build.join("gen/share"));
-    let mut paths: Vec<_> = generated
-        .into_iter()
-        .chain(std::iter::once(root.join("data")))
-        .filter(|path| path.is_dir())
-        .collect();
-    if !paths.is_empty() {
-        paths.extend(std::env::split_paths(
-            &std::env::var_os("XDG_DATA_DIRS")
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| "/usr/local/share:/usr/share".into()),
-        ));
-        if let Ok(value) = std::env::join_paths(paths) {
-            command.env("XDG_DATA_DIRS", value);
-        }
-    }
-}
-
 fn run_bin(
     project: &Project,
     opts: &mut Options,
@@ -811,7 +754,7 @@ fn run_bin(
     debug: bool,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), debug)?;
-    let stage = runtime::Stage::new(project, opts)?;
+    let stage = runner::Stage::new(project, opts)?;
     let _built = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let qml = target.build.system.iter().any(|dep| {
         matches!(dep, SysDep::Pkg(name)
@@ -851,7 +794,7 @@ fn run_bin(
     let exe = stage.executable(opts, target)?;
     opts.release_project();
     if debug {
-        return debug_bin(&project.root, &exe, args, invoked_from);
+        return runner::debug(&project.root, &exe, &args.args, invoked_from);
     }
     launch_program(
         &project.root,
@@ -877,10 +820,9 @@ fn launch_program(
     }
     ui::status("Running", &exe.display().to_string());
     let exe = root.join(exe);
-    let mut command = cross::command(target, &exe)?;
+    let mut command = runner::command(root, &exe, target)?;
     #[cfg(target_os = "linux")]
     slurm::prepare_command(root, &mut command)?;
-    runtime_data(&mut command, root, &exe);
     command.args(&args.args).current_dir(invoked_from);
     #[cfg(target_os = "linux")]
     if let Some(work) = slurm::experiment_work(root) {
@@ -925,7 +867,7 @@ fn run_tests(
     if let Some(file) = results {
         file.phase = testrun::Phase::Build;
     }
-    let stage = runtime::Stage::new(project, opts)?;
+    let stage = runner::Stage::new(project, opts)?;
     build_with_report(
         project,
         opts,
@@ -938,19 +880,18 @@ fn run_tests(
         expected,
     )?;
     stage.populate(project, opts)?;
-    let tests = testrun::snapshot(&stage, opts, &tests)?;
+    let tests = testrun::snapshot(stage, opts, &tests)?;
     opts.release_project();
     if let Some(file) = results {
         file.phase = testrun::Phase::Run;
     }
-    let suite = testrun::run(
-        tests,
+    let suite = tests.run(
         &args.args,
         &project.root,
-        opts.jobs,
+        opts,
         Duration::from_secs(args.timeout),
-        opts.cross.as_ref(),
-    )?;
+        interrupt_handler("test")?,
+    );
     if let Some(file) = results.take() {
         file.write_suite(&suite)?;
     }

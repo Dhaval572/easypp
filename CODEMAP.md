@@ -18,7 +18,9 @@ flowchart TD
     hpc["easypp-hpc · environment modules and Slurm"]
     packaging["easypp-packaging · CMake and installation"]
     platforms["easypp-platforms · firmware and kernel modules"]
-    cli --> build & deps & core & hpc & platforms & experiments & packaging
+    runner["easypp-runner · program and test execution"]
+    cli --> build & deps & core & hpc & platforms & experiments & packaging & runner
+    runner --> build & core & deps
     packaging --> build & core & deps
     experiments --> build & core & hpc & provision
     build --> deps & core
@@ -34,6 +36,7 @@ flowchart TD
 | `easypp-provision` | `dependency` prepares Git and local sources alongside Conan, vcpkg, and Spack metadata. [Crate modules](crates/provision/src/lib.rs) |
 | `easypp-deps` | `system` maps headers to libraries and flags. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
 | `easypp-build` | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
+| `easypp-runner` | `Stage` keeps executables, libraries, and generated data available across rebuilds. `testrun` supervises tests and writes reports. [Runtime and debugging](crates/runner/src/lib.rs) |
 | `easypp-packaging` | CMake export and native installation use the same library metadata and header selection. [Crate modules](crates/packaging/src/lib.rs) |
 | `easypp-platforms` | `firmware` builds board images. `kernel` delegates module builds to Kbuild and assembles the QEMU kernel-test guest. [Crate modules](crates/platforms/src/lib.rs) |
 | `easypp-experiments` | `submit` freezes inputs and schedules work. The worker, history, and archive modules handle the job lifecycle. [Crate modules](crates/experiments/src/lib.rs) |
@@ -58,10 +61,10 @@ flowchart TD
    and produces libraries and executables. `up_to_date` compares the command
    stamp and input timestamps. Compiler depfiles supply header inputs.
    [Build engine](crates/build/src/builder.rs) · [Build plan](crates/build/src/builder/plan.rs) · [Incremental compilation](crates/build/src/builder/compile.rs) · [Depfile parser](crates/core/src/depfile.rs)
-4. **Launch.** `run_bin` picks the executable and releases the build lock
-   before launching it. `run_tests` builds the filtered tests, then hands them
-   to the parallel test runner for timeouts, output capture, and exit status.
-   [Run and test dispatch](src/main.rs) · [Test runner](src/testrun.rs)
+4. **Launch.** `run_bin` and `run_tests` stage local executables before
+   releasing the project lock. The test runner keeps the stage alive while
+   it runs tests in parallel, enforces timeouts, and captures output and exit status.
+   [Run and test dispatch](src/main.rs) · [Test runner](crates/runner/src/testrun.rs)
 
 The discovery cache lives at `<build-dir>/easypp.db`. Objects, generated
 sources, and linked outputs live under the selected profile directory,

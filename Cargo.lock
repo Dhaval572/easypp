@@ -617,6 +617,7 @@ dependencies = [
  "easypp-hpc",
  "easypp-packaging",
  "easypp-platforms",
+ "easypp-runner",
  "include_dir",
  "rustix 1.1.6",
  "serde",
@@ -625,7 +626,6 @@ dependencies = [
  "tempfile",
  "tera",
  "toml",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -737,6 +737,19 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "easypp-runner"
+version = "0.1.0"
+dependencies = [
+ "easypp-build",
+ "easypp-core",
+ "easypp-deps",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
