@@ -1,6 +1,42 @@
 use super::support::*;
 
 #[test]
+fn watch_refreshes_external_pkg_config_flags_and_search_order() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("watch-sdk");
+    let package = |value| {
+        format!(
+            "Name: watchsdk\nDescription: fixture\nVersion: 1\nCflags: -I\"{}/sdk/include\" -DSDK_VERSION={value}\n",
+            p.dir.display()
+        )
+    };
+    p.write(
+        "src/bin/check.c",
+        "#include <watchsdk.h>\nint main(void) { return 0; }\n",
+    )
+    .write("sdk/include/watchsdk.h", "")
+    .write("base/watchsdk.pc", &package(11));
+    let mut command = Command::new(easypp());
+    command
+        .env("PKG_CONFIG_LIBDIR", p.dir.join("base"))
+        .env("PKG_CONFIG_PATH", p.dir.join("overlay"));
+    let mut watch = Watch::start(&p, command);
+    let has = |version| {
+        fs::read_to_string(p.dir.join("compile_commands.json"))
+            .is_ok_and(|db| db.contains(&format!("-DSDK_VERSION={version}")))
+    };
+    watch.until(|_| has(11));
+    p.write("base/watchsdk.pc", &package(22));
+    watch.until(|_| has(22));
+    p.write("overlay/watchsdk.pc", &package(33));
+    watch.until(|_| has(33));
+    p.remove("overlay/watchsdk.pc");
+    watch.until(|_| has(22));
+}
+
+#[test]
 fn fmt_check_reports_and_fmt_fixes() {
     if !have("clang-format") {
         return;

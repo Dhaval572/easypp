@@ -387,6 +387,22 @@ fn pkg_config_paths() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Follow managed packages and explicit SDK paths without scanning the
+/// host's entire system package index on every editor poll.
+pub fn watched_packages(target: Option<&cross::Target>) -> BTreeSet<PathBuf> {
+    let dirs = match target {
+        Some(target) => target.pkg_config_dirs(),
+        None => {
+            let mut paths = pkg_config_paths();
+            if let Some(extra) = std::env::var_os("PKG_CONFIG_LIBDIR") {
+                paths.extend(std::env::split_paths(&extra));
+            }
+            paths
+        }
+    };
+    dirs.into_iter().flat_map(pc_paths).collect()
+}
+
 fn host_cache_path() -> Option<PathBuf> {
     use std::hash::{DefaultHasher, Hash, Hasher};
 

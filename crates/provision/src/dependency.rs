@@ -112,7 +112,7 @@ pub fn metadata_files() -> Vec<PathBuf> {
     files
 }
 
-/// Files that can change manager selection, readiness or compiler flags.
+/// Files that can change manager selection or installation readiness.
 /// Keep watching manifests even when selection is ambiguous or incomplete.
 pub fn watch_inputs(root: &Path, opts: &Options) -> Vec<PathBuf> {
     let mut files: Vec<_> = MANIFESTS
@@ -128,7 +128,6 @@ pub fn watch_inputs(root: &Path, opts: &Options) -> Vec<PathBuf> {
         Kind::None => {}
     }
     files.push(conan_dir);
-    files.extend(metadata_files());
     files
 }
 

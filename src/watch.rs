@@ -36,6 +36,7 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
             .cloned()
             .chain([PathBuf::from(project_config::FILE)])
             .chain(dependency::watch_inputs(root, opts))
+            .chain(easypp_deps::system::watched_packages(opts.cross.as_ref()))
         {
             if let Ok((meta, changed)) = process::input_metadata(&path) {
                 now.push((path, Some(changed), meta.len()));

@@ -447,7 +447,9 @@ To select the settings from a separate file for one build, run
   a second, without building. In Qt projects it also runs moc, uic and rcc, so
   a new `ui_form.h` exists as soon as `form.ui` is saved.
   The watcher rechecks `easypp.conf`, package manifests, lockfiles and
-  installed package metadata. If dependencies are missing or out of date,
+  installed package metadata. It also tracks `.pc` files in
+  `PKG_CONFIG_PATH` and `PKG_CONFIG_LIBDIR` for native builds, or in the
+  target sysroot for cross builds. If dependencies are missing or out of date,
   run `easypp deps install` in another terminal with the same profile.
   The watcher keeps the last compilation database and picks up the
   installation without restarting. For local source dependencies, it

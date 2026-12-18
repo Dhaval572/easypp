@@ -18,7 +18,7 @@
 mod discovery;
 
 use self::discovery::query_pkg_flags;
-pub use self::discovery::{Package, Snapshot, package_metadata};
+pub use self::discovery::{Package, Snapshot, package_metadata, watched_packages};
 pub(crate) use self::discovery::{pkg_config_command, pkg_variable, query_pkg_flag};
 
 use easypp_core::{
