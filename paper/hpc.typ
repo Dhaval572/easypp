@@ -119,7 +119,7 @@ and compilation of the library itself are absent from this workload.
 *First installation.* Two workflows began with separate empty prefixes.
 The Bash baseline invoked `eb --robot random123-20250226.eb`, loaded
 `random123/20250226` through Lmod and ran Make @easybuild-usage @lmod-user.
-The #easypp project named the same module and recipe in `hpc.conf`.
+The #easypp project specified the same module and recipe.
 On finding the module absent, #easypp checked the EasyBuild dry run
 before installation, then loaded the resulting module and built the sampler.
 Both workflows used Clang 23.1.7 with the release flags from @sec-mpi.
@@ -130,9 +130,9 @@ known recipe, so the experiment excludes searching the EasyBuild index.
 *Reuse.* Each workflow retained its installation. In a new shell the
 baseline loaded the module and ran Make. We tested #easypp twice against
 its installed prefix with provisioning disabled. One project supplied
-the module name in `hpc.conf`. The other began with source alone, so
+the module name in its configuration. The other began with source alone, so
 #easypp had to identify a provider for `<Random123/philox.h>`, check it
-with a compile and link probe, and write the selection to `hpc.conf`.
+with a compile and link probe, and record the selection.
 
 *Protocol.* We discarded one warm-up block and measured 12 blocks of
 two installations followed by three reuse trials. Both installation
@@ -255,7 +255,7 @@ dependency files. Outside the timer, we launched each executable twice.
 Direct execution in a clean environment loaded the host's zlib 1.4.
 For the second launch the baseline explicitly loaded `zlib/1.3.2`
 through Lmod. `easypp run --no-provision --release` restored the module
-from `hpc.conf`. Both procedures selected version 1.3.2 in every trial,
+from the project settings. Both procedures selected version 1.3.2 in every trial,
 with no change to the executable's modification time.
 
 All 96 executions recovered the original bytes. A test of the output
@@ -364,7 +364,7 @@ We compared `easypp submit` with three ways to stage Spectral for Slurm.
 A Bash script used a live link to the checkout, a full copy with reflinks
 disabled, or `rsync -ac --link-dest` to hard-link unchanged files to the
 previous snapshot @rsync. The script used the CMake baseline. #easypp
-used a five-line `hpc.conf` resource profile.
+used a five-line Slurm resource profile.
 
 *Submission protocol.* Each policy staged eight revisions differing by
 one comment. A local `sbatch` recorder returned synthetic IDs. Both

@@ -97,12 +97,12 @@ The source archive is already available locally when timing begins. Use
 
 - The conventional path runs `eb --robot random123-20250226.eb` for first
   installation, then `module load random123/20250226` and `make -j2`.
-  The pinned path uses `philox/hpc.conf` and `easypp build --release --jobs 2`,
+  The pinned path uses `philox/easypp.conf` and `easypp build --release --jobs 2`,
   including its EasyBuild plan check. Both start with empty private prefixes.
 - For reuse, each workflow keeps its own installed prefix. The shell omits
   `eb`. The two easypp variants add `--no-provision`. Only the discovery
-  variant starts without `hpc.conf`. It checks the selected module in
-  `easypp.lock` or, for older binaries, the generated `hpc.conf`.
+  variant starts without `easypp.conf`. It checks the selected module in
+  `easypp.lock`.
   All three start from new project trees with fresh XDG cache directories
   and no loaded module. The harness verifies that the installed header
   and module file retain their inodes and change timestamps across reuse.
@@ -155,7 +155,7 @@ python3 -B paper/eval/hpc/modules.py --case roundtrip \
 
 The files `philox-paired.json` and `roundtrip-paired.json` compare the
 pre-change executable (`baseline`) with the optimized executable (`pinned`).
-Both read the same pinned `hpc.conf`. The earlier comparisons against Make
+Both used identical module and recipe pins. The earlier comparisons against Make
 remain separate. To reproduce the follow-up from the repository root,
 build both revisions in temporary worktrees using the same Rust toolchain.
 The commands assume the Bash environment described above. Set `sources`
@@ -170,10 +170,12 @@ for rev in 83b869f 94bb577; do
   cp "$work/target/release/easypp" "$work/easypp-$rev"
   git worktree remove "$work/$rev"
 done
+# Use the measurement scripts and fixture format from the published comparison.
+git archive 4340e75 paper/eval/hpc | tar -x -C "$work"
 pair=(--baseline "$work/easypp-83b869f" --easypp "$work/easypp-94bb577")
-python3 -B paper/eval/hpc/modules.py "${pair[@]}" --archive "$sources/7f2371b.tar.gz" \
+python3 -B "$work/paper/eval/hpc/modules.py" "${pair[@]}" --archive "$sources/7f2371b.tar.gz" \
   > "$work/philox-paired.json"
-python3 -B paper/eval/hpc/modules.py "${pair[@]}" --case roundtrip \
+python3 -B "$work/paper/eval/hpc/modules.py" "${pair[@]}" --case roundtrip \
   --archive "$sources/zlib-1.3.2.tar.gz" --config-guess "$sources/config.guess" \
   > "$work/roundtrip-paired.json"
 ```

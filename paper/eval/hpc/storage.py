@@ -38,7 +38,7 @@ def experiment(base, src, binary, policy, mib):
     shutil.copytree(src, project / "src")
     if mib:
         (project / "dataset.bin").write_bytes(hashlib.shake_256(b"HPC").digest(mib * 2**20))
-    shutil.copy(HERE / ("hpc.conf" if policy == "easypp" else "spectral/CMakeLists.txt"), project)
+    shutil.copy(HERE / ("easypp.conf" if policy == "easypp" else "spectral/CMakeLists.txt"), project)
     tools = base / "tools"
     tools.mkdir()
     for tool in ("python3", "ln", "mkdir", "cp", "rsync"):

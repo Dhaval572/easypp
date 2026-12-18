@@ -140,12 +140,14 @@ def sample(tool, phase, env, args):
             ]
             program = project / case.name
         else:
+            build = project / "build"
             if tool != "discover":
-                shutil.copy(case.fixture / "hpc.conf", project)
+                shutil.copy(case.fixture / "easypp.conf", project)
+                build = build / "environment/hpc"
             cmd = [binary, "build", "--release", "--jobs", "2"]
             if phase == "reuse":
                 cmd.append("--no-provision")
-            program = project / "build/release/bin" / case.name
+            program = build / "release/bin" / case.name
 
         clean = dict(env, XDG_CACHE_HOME=str(project / ".cache"))
 
@@ -161,11 +163,7 @@ def sample(tool, phase, env, args):
             if program.stat().st_mtime_ns != stamp:
                 raise ValueError("unexpected relink on unchanged project")
         if tool == "discover":
-            lock = project / "easypp.lock"
-            if lock.exists():
-                config = tomllib.loads(lock.read_text())["environment"]["hpc"]
-            else:
-                config = tomllib.loads((project / "hpc.conf").read_text())["lmod"]
+            config = tomllib.loads((project / "easypp.lock").read_text())["environment"]["hpc"]
             if config["modules"] != [args.module]:
                 raise ValueError(config)
         if case == ZLIB:
@@ -207,7 +205,7 @@ def main():
     parser.add_argument("--config-guess", type=Path, help="GNU config.guess for the zlib recipe")
     args = parser.parse_args()
     args.case = ZLIB if args.case == "roundtrip" else PHILOX
-    config = tomllib.loads((args.case.fixture / "hpc.conf").read_text())
+    config = tomllib.loads((args.case.fixture / "easypp.conf").read_text())["environment"]["hpc"]
     (args.module,) = config["lmod"]["modules"]
     (args.recipe,) = config["easybuild"]["recipes"]
     if args.case == ZLIB and (not args.config_guess or sha(args.config_guess) != GUESS_SHA):
