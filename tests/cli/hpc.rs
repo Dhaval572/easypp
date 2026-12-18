@@ -1,6 +1,71 @@
 use super::support::*;
 
 #[test]
+fn pinned_module_reuses_the_header_probe_for_the_build() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("hpc-probes");
+    p.write(
+        "src/bin/main.cpp",
+        "#include <fixture.h>\nint main() { return VALUE; }\n",
+    );
+    p.write("include/fixture.h", "#define VALUE 0\n");
+    p.write("hpc.conf", "[lmod]\nmodules = [\"fixture/1\"]\n");
+    p.write("prefix/modules/all/fixture/1.lua", "");
+    p.write(
+        "clang",
+        r#"#!/bin/sh
+if [ "$1" = -print-resource-dir ]; then echo probe >> probes; fi
+exec clang "$@"
+"#,
+    );
+    p.write("lmod", r#"#!/bin/sh
+case "$2 $3" in
+    'use '*) echo use >> calls; echo 'export MODULEPATH="$EASYBUILD_PREFIX/modules/all:$MODULEPATH"' ;;
+    'load fixture/1') echo load >> calls; echo 'export LOADEDMODULES=fixture/1 CPATH="$PWD/include"' ;;
+    *) exit 1 ;;
+esac
+"#);
+    for tool in ["clang", "lmod"] {
+        fs::set_permissions(p.dir.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let modules = p.dir.join("prefix/modules/all");
+    let run = |paths: &str, extra: &[&str]| {
+        let output = Command::new(easypp())
+            .current_dir(&p.dir)
+            .args(["run", "--release", "--no-provision"])
+            .args(extra)
+            .env("CC", p.dir.join("clang"))
+            .env("CXX", "clang++")
+            .env("LMOD_CMD", p.dir.join("lmod"))
+            .env("MODULEPATH", paths)
+            .env_remove("LOADEDMODULES")
+            .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
+            .env("XDG_CACHE_HOME", p.dir.join("cache"))
+            .env_remove("CFLAGS")
+            .env_remove("CXXFLAGS")
+            .env_remove("CPPFLAGS")
+            .env_remove("LDFLAGS")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        fs::read_to_string(p.dir.join("probes"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let first = modules.to_str().unwrap();
+    assert_eq!(run(first, &[]), 1);
+    assert_eq!(run(first, &[]), 1);
+    assert_eq!(run(first, &["--no-cache"]), 3);
+    assert_eq!(run(&format!("/site:{first}"), &[]), 4);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("calls")).unwrap(),
+        "load\nload\nload\nuse\nload\n"
+    );
+}
+
+#[test]
 fn saves_and_replays_hpc_module_choices() {
     use std::os::unix::fs::PermissionsExt;
 

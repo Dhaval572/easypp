@@ -45,6 +45,17 @@ impl Environment {
         command
     }
 
+    pub fn use_first(self, lmod: &OsStr, path: &Path) -> Result<Self, String> {
+        // A later entry still needs to move ahead of site packages with the same name.
+        if self
+            .get("MODULEPATH")
+            .is_some_and(|paths| env::split_paths(paths).next().as_deref() == Some(path))
+        {
+            return Ok(self);
+        }
+        self.apply(lmod, [OsStr::new("use"), path.as_os_str()], false)
+    }
+
     pub fn apply(
         &self,
         lmod: &OsStr,

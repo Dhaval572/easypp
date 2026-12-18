@@ -242,7 +242,7 @@ fn run_action(
         diagnose,
     } = &action
     {
-        let available = hpc::probe_headers(headers, *link, diagnose.as_deref())?;
+        let available = hpc::probe_headers(headers, *link, diagnose.as_deref(), opts.cache)?;
         println!(
             "{}",
             serde_json::to_string(&available).map_err(|error| error.to_string())?
@@ -438,12 +438,16 @@ fn run_action(
             | Actions::Install { .. }
     );
     let prepare_host = builds_project && expected.is_none() && opts.cross.is_none();
+    // Reports and frozen builds need fresh detection, including HPC probes.
+    if write_report || expected.is_some() {
+        opts.cache = false;
+    }
     #[cfg(target_os = "linux")]
     if prepare_host
         && !matches!(action, Actions::Install { .. })
         && let Some(executables) = &selection.userspace
     {
-        hpc::resolve(&root, executables, opts.verbose, opts.provision)?;
+        hpc::resolve(&root, executables, &opts)?;
     }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 
@@ -503,11 +507,6 @@ fn run_action(
     }
     if prepare_host && selection.userspace.is_some() {
         dependency::ensure_installed(&root, &opts)?;
-    }
-    // A package can change its flags without changing its version or the
-    // modification time of the directory containing its metadata.
-    if write_report || expected.is_some() {
-        opts.cache = false;
     }
     let generation = match action {
         _ if builds_project || matches!(action, Actions::Lint | Actions::KernelTest { .. }) => {

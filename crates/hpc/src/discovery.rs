@@ -4,7 +4,7 @@ use crate::config::valid_name;
 use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
 use crate::progress;
-use easypp_core::{layout::ExecutableSelection, ui};
+use easypp_core::{layout::ExecutableSelection, options::Options, ui};
 use easypp_deps::requirements::{self, Probe, Requirement};
 use easypp_deps::system::System;
 use std::collections::BTreeSet;
@@ -19,8 +19,15 @@ pub fn probe_headers<'a>(
     headers: &'a [String],
     link: bool,
     diagnose: Option<&str>,
+    cache: bool,
 ) -> Result<Vec<&'a str>, String> {
-    let system = System::detect(None);
+    // Share discovery with the following native build. Speculative module
+    // candidates still get fresh detection and a real compile/link check.
+    let system = if cache && !link {
+        System::detect_cached_host()
+    } else {
+        System::detect(None)
+    };
     let scratch = link
         .then(tempfile::tempdir)
         .transpose()
@@ -59,9 +66,9 @@ pub(super) fn resolve(
     lmod: &OsStr,
     environment: Environment,
     executables: &ExecutableSelection,
-    verbose: bool,
-    provision: bool,
+    opts: &Options,
 ) -> Result<(Environment, Vec<String>), String> {
+    let (verbose, provision) = (opts.verbose, opts.provision);
     let requirements = requirements::for_project(root, executables)?;
     let pmix = crate::slurm::uses_pmix();
     if requirements.is_empty() {
@@ -86,6 +93,8 @@ pub(super) fn resolve(
                 command.current_dir(root).arg("hpc-probe");
                 if candidate.is_some() {
                     command.arg("--link");
+                } else if !opts.cache {
+                    command.arg("--no-cache");
                 }
                 if let Some(header) = diagnose {
                     command.arg(format!("--diagnose={header}"));
@@ -155,7 +164,7 @@ pub(super) fn resolve(
         .map(|prefix| prefix.join("modules/all"))
         .filter(|path| path.is_dir())
     {
-        active = active.apply(lmod, [OsStr::new("use"), path.as_os_str()], false)?;
+        active = active.use_first(lmod, &path)?;
     }
     let trace = |message: std::fmt::Arguments<'_>| {
         if verbose {
@@ -266,11 +275,8 @@ pub(super) fn resolve(
                     };
                     easybuild.install(&recipe)?;
                     let proposed = active
-                        .apply(
-                            lmod,
-                            [OsStr::new("use"), easybuild.module_path().as_os_str()],
-                            false,
-                        )?
+                        .clone()
+                        .use_first(lmod, &easybuild.module_path())?
                         .load(lmod, &recipe.module, false)?;
                     let (found, details) =
                         probe(&proposed, &missing, Some((index, &recipe.module)))?;

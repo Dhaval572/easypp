@@ -2,8 +2,7 @@
 use crate::config::{CONFIG, Config, EasyBuild as Recipes, Lmod, valid_name};
 use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
-use easypp_core::{generated, layout::ExecutableSelection, ui};
-use std::ffi::OsStr;
+use easypp_core::{generated, layout::ExecutableSelection, options::Options, ui};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -27,7 +26,7 @@ impl Config {
             .map(|prefix| prefix.join("modules/all"))
             .filter(|path| path.is_dir())
         {
-            prepared = prepared.apply(&lmod, [OsStr::new("use"), path.as_os_str()], false)?;
+            prepared = prepared.use_first(&lmod, &path)?;
         }
         let mut installed = false;
         let mut active = prepared.clone();
@@ -56,11 +55,7 @@ impl Config {
                     easybuild.provision(&self.easybuild.recipes, name)?;
                     installed = true;
                     active
-                        .apply(
-                            &lmod,
-                            [OsStr::new("use"), easybuild.module_path().as_os_str()],
-                            false,
-                        )?
+                        .use_first(&lmod, &easybuild.module_path())?
                         .load(&lmod, name, false)?
                 }
             };
@@ -151,8 +146,7 @@ pub fn record(root: &Path) -> Result<(), String> {
 pub fn resolve(
     root: &Path,
     executables: &ExecutableSelection,
-    verbose: bool,
-    provision: bool,
+    opts: &Options,
 ) -> Result<(), String> {
     let initial = Environment::current();
     let mut environment = initial.clone();
@@ -160,13 +154,18 @@ pub fn resolve(
         environment.set("EASYBUILD_PREFIX", prefix);
     }
     if let Some(config) = Config::read(root)? {
-        config.replay(&mut environment, provision)?;
+        config.replay(&mut environment, opts.provision)?;
+    }
+    // Probe once, after the pinned stack has become the process environment.
+    // Discovery still runs for dependencies not covered by hpc.conf.
+    if environment != initial {
+        return environment.reexec();
     }
     if let Some(lmod) = environment.lmod() {
-        let before = environment.clone();
+        let before = initial;
         let recipes;
         (environment, recipes) =
-            crate::discovery::resolve(root, &lmod, environment, executables, verbose, provision)?;
+            crate::discovery::resolve(root, &lmod, environment, executables, opts)?;
         if environment != before {
             let mut modules = Vec::new();
             let mut recorded_recipes = Vec::new();
@@ -194,10 +193,8 @@ pub fn resolve(
             environment.set("EASYPP_HPC_RECIPES", recorded_recipes.join(":"));
             environment.set("EASYPP_HPC_PROJECT", root);
             environment.set("EASYPP_HPC_MODULES", modules);
+            return environment.reexec();
         }
-    }
-    if environment != initial {
-        environment.reexec()?;
     }
     Ok(())
 }
