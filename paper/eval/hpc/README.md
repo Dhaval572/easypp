@@ -186,3 +186,35 @@ directory first on `MODULEPATH`. The unchanged build retains its project
 and user discovery caches. Its wall time is `unchanged_ms` in the reuse
 row. The script checks the executable modification time, installed file
 identities and application results outside the timed commands.
+
+## Short local arrays
+
+On 18 December 2026 we compared the polling supervisor (`7b2e844`) with
+Linux process exit notifications (`c36040d`). To build both executables
+from the repository root without switching the working checkout, run
+
+```sh
+out=$(mktemp -d)
+for rev in 7b2e844 c36040d; do
+    mkdir "$out/$rev"
+    git archive "$rev" | tar -x -C "$out/$rev"
+    cargo build --locked --release --manifest-path "$out/$rev/Cargo.toml" --target-dir "$out/$rev/target"
+    cp "$out/$rev/target/release/easypp" "$out/easypp-$rev"
+done
+python3 -B paper/eval/hpc/arrays.py "$out/easypp-7b2e844" "$out/easypp-c36040d" > "$out/arrays.json"
+```
+
+This experiment needs Python 3, Clang and an executable temporary
+filesystem on Linux. Use a kernel permitting `pidfd_open` or the revised
+supervisor will fall back to polling. Neither Slurm nor MPI is needed.
+Each release has its own temporary home and project on tmpfs. It first
+builds the program in a warm-up array excluded from the results. The next 12 pairs run
+`easypp submit --backend local --release --array 0-11%1`, alternating
+which release goes first. We leave CPU placement and filesystem caches
+to the OS.
+
+Both timers start before launching the CLI. The first stops when the
+submit command returns. The second stops when the harness acquires a
+shared lock on `worker.log` after the supervisor releases its exclusive
+lock. Checking the output and status of each task happens afterwards.
+The paper computes paired differences from the rows in `arrays.json`.

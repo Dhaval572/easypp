@@ -713,8 +713,8 @@ MPI/OpenMP fixture on Aion with two ranks and four OpenMP threads inside
 an existing Slurm step. It also wrote the launcher. The post-split Iris
 allocation timed out before the GPU check started.
 
-The cluster checks were functional demonstrations. The comparisons below
-used one Linux host and #easypp `83b869f`, with a second revision in @sec-replay.
+The cluster checks were functional demonstrations. Local tests used
+one Linux host and #easypp `83b869f` except where noted.
 
 #include "hpc.typ"
 
@@ -800,7 +800,8 @@ The discovery cache uses metadata timestamps. Adding headers inside an
 existing include subtree can require a clean rebuild to refresh discovery.
 
 *Measurements.* The controlled comparisons use Blockfall, two MPI
-programs, a sampler and a compression test. KMines is a separate build-and-launch case study with source
+programs, a sampler, a compression test and a local array of short tasks.
+KMines is a separate build-and-launch case study with source
 adaptation and a narrower scope than its upstream installation build.
 The same project supplied #easypp and the baselines. This creates a risk
 of author bias, so we publish the build files for independent review. Line

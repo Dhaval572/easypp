@@ -421,3 +421,35 @@ omit the #easypp worker, manifests and job records. With the shared
 16 MiB file, #easypp used less space than full copies from the third
 submission onward (@fig-retention). The rsync policy used the fewest
 bytes and inodes among policies retaining every revision in this test.
+
+== Completion time for short local arrays <sec-local-arrays>
+
+#let arrays = json("eval/hpc/arrays.json")
+#let array-runs(tool) = {
+  let rows = arrays.samples.filter(r => r.tool == tool)
+  assert(rows.len() == 12)
+  rows
+}
+#let polling = array-runs("before")
+#let notified = array-runs("after")
+#let completion(rows) = interval(rows.map(r => r.total_ms))
+#let saving = paired(polling, notified, r => r.total_ms)
+#let submit-saving = paired(polling, notified, r => r.submit_ms)
+
+A local supervisor that checks for completion every 100 ms can leave a
+CPU idle between short tasks. We compared this implementation (`7b2e844`)
+with one that wakes on a Linux process exit notification (`c36040d`).
+Both used a 100 ms timeout to check for cancellation.
+
+Each submission ran #arrays.metadata.tasks tasks serially. A C program
+printed its array index. After one warm-up per revision we alternated
+the order across 12 pairs on tmpfs. We timed submission through release
+of the supervisor's log lock. Outside that interval we checked each
+index, successful exit, recorded resource use and absence of build work.
+
+Median completion time in milliseconds (interquartile range) fell from
+#completion(polling) to #completion(notified). The median paired saving
+was #saving ms over the entire array and #submit-saving ms through the
+return of `easypp submit` alone. The serial workload makes delays between
+short local tasks especially visible. It gives no estimate of Slurm queue times or speedups
+for long computations.
