@@ -37,6 +37,18 @@ pub fn freeze(store: &Path, from: &Path, to: &Path) -> io::Result<(String, bool)
     freeze_input(store, from, to, &mut Verified::default())
 }
 
+/// Only the running executable needs a magic link. Keep it open across upgrades.
+pub fn freeze_worker(store: &Path, to: &Path) -> io::Result<(String, bool)> {
+    let exe = Path::new("/proc/self/exe");
+    freeze_open(
+        store,
+        exe,
+        to,
+        &mut Verified::default(),
+        generated::open_regular_with_metadata(exe)?,
+    )
+}
+
 /// Freeze into a private submission directory that is discarded on error.
 /// Hash before copying so existing datasets need no additional data blocks.
 pub fn freeze_input(
@@ -45,7 +57,23 @@ pub fn freeze_input(
     to: &Path,
     verified: &mut Verified,
 ) -> io::Result<(String, bool)> {
-    let (mut file, meta) = generated::open_regular_with_metadata(from)?;
+    // An input or ancestor may have changed since directory enumeration.
+    freeze_open(
+        store,
+        from,
+        to,
+        verified,
+        generated::open_generated_with_metadata(from)?,
+    )
+}
+
+fn freeze_open(
+    store: &Path,
+    from: &Path,
+    to: &Path,
+    verified: &mut Verified,
+    (mut file, meta): (fs::File, fs::Metadata),
+) -> io::Result<(String, bool)> {
     let executable = meta.mode() & 0o111 != 0;
     let mode = if executable { 0o500 } else { 0o400 };
     let mut digest = Sha256::new();
@@ -297,4 +325,26 @@ fn unchanged_large_files_reuse_verified_hashes_and_replacements_do_not() {
     fs::rename(replacement, &input).unwrap();
     assert_ne!(verified.digest(&input, path).unwrap().0, first);
     assert!(verified.writer.is_some());
+}
+
+#[test]
+fn freezing_rejects_replaced_inputs_and_parent_directories() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).unwrap();
+    let parent = dir.path().join("inputs");
+    let input = parent.join("file");
+    let dest = dir.path().join("copy");
+    fs::create_dir(&parent).unwrap();
+    fs::write(&input, "data").unwrap();
+    assert!(input.symlink_metadata().unwrap().is_file());
+    let saved = dir.path().join("saved");
+    fs::rename(&parent, &saved).unwrap();
+    symlink(&saved, &parent).unwrap();
+    assert!(freeze_input(&store, &input, &dest, &mut Verified::default()).is_err());
+    let alias = dir.path().join("alias");
+    symlink(saved.join("file"), &alias).unwrap();
+    assert!(freeze(&store, &alias, &dest).is_err());
+    assert!(!dest.exists());
+    assert_eq!(fs::read_dir(store).unwrap().count(), 0);
 }

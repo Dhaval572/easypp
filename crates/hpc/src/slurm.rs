@@ -191,21 +191,22 @@ fn snapshot(
         }
     } else if meta.is_file() {
         generated::ensure_directory(dest.parent().unwrap())?;
-        // A cancelled preparer can leave read-only files without a published plan.
-        if let Err(error) = fs::remove_file(&dest)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error);
-        }
         let hash = if let Some(store) = store {
+            // A cancelled preparer can leave read-only files without a published plan.
+            if let Err(error) = generated::remove_file(&dest)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(error);
+            }
             objects::freeze(store, source, &dest)?.0
         } else {
-            fs::copy(source, &dest)?;
-            fs::set_permissions(
-                &dest,
-                fs::Permissions::from_mode(meta.permissions().mode() & 0o500),
-            )?;
-            generated::digest(&dest)?
+            let (mut input, meta) = generated::open_generated_with_metadata(source)?;
+            let mut output = generated::create_output(&dest)?;
+            io::copy(&mut input, &mut output)?;
+            output.set_permissions(fs::Permissions::from_mode(
+                meta.permissions().mode() & 0o500,
+            ))?;
+            generated::digest_file(generated::open_generated(&dest)?)?
         };
         hashes.insert(relative.to_owned(), hash);
     } else {
@@ -756,4 +757,30 @@ fn launcher(root: &Path, batch: bool) -> Result<Command, String> {
     }
     bash.arg(path);
     Ok(bash)
+}
+
+#[test]
+fn staging_rejects_a_redirected_source_parent_with_or_without_a_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("build");
+    let other = dir.path().join("other");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("run"), "data").unwrap();
+    std::os::unix::fs::symlink(other, base.join("bin")).unwrap();
+    let store = objects::open(dir.path()).unwrap();
+    for storage in [None, Some(store.as_path())] {
+        let staging = dir.path().join("stage");
+        assert!(
+            snapshot(
+                &base,
+                &staging,
+                storage,
+                &base.join("bin/run"),
+                &mut BTreeMap::new()
+            )
+            .is_err()
+        );
+        assert!(!staging.join("bin/run").exists());
+    }
 }

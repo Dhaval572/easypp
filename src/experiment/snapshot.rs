@@ -47,7 +47,8 @@ fn visit_tree(
         if kind.is_dir() {
             // Seal linked input directories before exposing them to a task.
             if submission.is_none() && !entry.metadata()?.permissions().readonly() {
-                fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o500))?;
+                fs::File::from(generated::open_directory(&entry.path(), false)?)
+                    .set_permissions(fs::Permissions::from_mode(0o500))?;
             }
             visit(path.clone(), kind)?;
             visit_tree(from, &path, submission, visit)?;
@@ -75,8 +76,7 @@ pub(super) fn freeze(
     config: &Configuration,
 ) -> io::Result<(String, String)> {
     let store = objects::open(dir.parent().unwrap())?;
-    // /proc/self/exe refers to this process even during an installation upgrade.
-    let worker = || objects::freeze(&store, Path::new("/proc/self/exe"), &dir.join("easypp"));
+    let worker = || objects::freeze_worker(&store, &dir.join("easypp"));
     let mut cpus = std::thread::available_parallelism().map_or(1, usize::from);
     slurm::limit_jobs(&mut cpus, false);
     std::thread::scope(|scope| {
