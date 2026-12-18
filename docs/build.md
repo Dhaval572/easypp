@@ -607,6 +607,9 @@ A report with `status: "error"` contains the failing phase (`setup`, `build`,
 or `run`) and its error message. If a test cannot launch or be supervised, the
 report also includes the results from the other tests and records that test as
 `"outcome": "error"`. Compiler diagnostics still appear in the terminal.
+If you interrupt a running suite, `interrupted` is true. Tests stopped by
+the runner have the outcome `interrupted`, and `not_run` counts those
+that never started.
 
 Use `--results feedback.md` for a report students can read or instructors can
 attach to feedback. It includes a summary, each test's outcome and duration,

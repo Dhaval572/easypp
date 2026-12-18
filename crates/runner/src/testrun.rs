@@ -70,14 +70,18 @@ struct TestResult {
 pub struct Suite {
     results: Vec<TestResult>,
     selected: usize,
-    failed: usize,
+    passed: usize,
     interrupted: bool,
     took: Duration,
 }
 
 impl Suite {
     pub fn passed(&self) -> bool {
-        !self.interrupted && self.failed == 0
+        !self.interrupted && self.passed == self.selected
+    }
+
+    fn not_run(&self) -> usize {
+        self.selected - self.results.len()
     }
 
     fn markdown(&self) -> String {
@@ -108,7 +112,7 @@ impl Suite {
                 write_code_block(&mut details, &String::from_utf8_lossy(&result.output));
             }
         }
-        let not_run = self.selected - self.results.len();
+        let not_run = self.not_run();
         let status = if self.interrupted {
             "Interrupted"
         } else if self.passed() {
@@ -234,7 +238,7 @@ impl ResultFile {
             "status": "completed",
             "passed": suite.passed(),
             "interrupted": suite.interrupted,
-            "not_run": suite.selected - tests.len(),
+            "not_run": suite.not_run(),
             "duration_ms": suite.took.as_millis(),
         });
         report["tests"] = serde_json::Value::Array(tests);
@@ -326,36 +330,48 @@ fn run(
 
     let mut results = results.into_inner().unwrap();
     results.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut failed = 0;
+    let mut passed = 0;
+    let mut cancelled = 0;
     for r in &results {
         let why = match &r.outcome {
             Outcome::Failed(status) => describe(*status),
             Outcome::Error(message) => message.clone(),
             Outcome::TimedOut => format!("killed after {}s; see --timeout", timeout.as_secs()),
-            Outcome::Interrupted => "test run interrupted".into(),
-            Outcome::Passed => continue,
+            Outcome::Interrupted => {
+                cancelled += 1;
+                "test run interrupted".into()
+            }
+            Outcome::Passed => {
+                passed += 1;
+                continue;
+            }
         };
-        failed += 1;
         eprintln!("\n---- {} ({why}) ----", r.name);
         eprint!("{}", String::from_utf8_lossy(&r.output));
     }
 
     let suite = Suite {
         selected,
-        failed,
-        interrupted: interrupted(),
+        passed,
+        interrupted: cancelled > 0 || interrupted(),
         took: start.elapsed(),
         results,
     };
-    let result = if suite.passed() {
+    let result = if suite.interrupted {
+        ui::red("INTERRUPTED")
+    } else if suite.passed() {
         ui::green("ok")
     } else {
         ui::red("FAILED")
     };
+    let extra = if suite.interrupted {
+        format!("; {cancelled} interrupted; {} not run", suite.not_run())
+    } else {
+        String::new()
+    };
     eprintln!(
-        "\ntest result: {result}. {} passed; {} failed; finished in {:.2}s",
-        suite.results.len() - suite.failed,
-        suite.failed,
+        "\ntest result: {result}. {passed} passed; {} failed{extra}; finished in {:.2}s",
+        suite.results.len() - passed - cancelled,
         suite.took.as_secs_f64()
     );
     suite

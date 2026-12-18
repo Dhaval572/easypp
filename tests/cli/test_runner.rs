@@ -128,6 +128,72 @@ fn tests_run_in_parallel_with_a_timeout() {
 }
 
 #[test]
+fn interruption_stops_helpers_and_reports_unstarted_tests() {
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let p = Project::temporary("interrupt-tests");
+    p.write(
+        "src/tests/a.c",
+        r#"#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+int main(void) {
+    int fd = open("active", O_CREAT | O_RDWR, 0600);
+    if (fd < 0 || flock(fd, LOCK_EX) != 0) return 1;
+    int child = fork();
+    if (child < 0) return 2;
+    if (child == 0) close(creat("ready", 0600));
+    sleep(10);
+    return 3;
+}
+"#,
+    )
+    .write("src/tests/b.c", "int main(void) { return 0; }\n");
+    let mut runner = Command::new(easypp())
+        .args([
+            "test",
+            "--release",
+            "-j1",
+            "--timeout",
+            "5",
+            "--results",
+            "results.json",
+        ])
+        .current_dir(&p.dir)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !p.exists("ready") && Instant::now() < deadline && runner.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if p.exists("ready") {
+        kill_process(Pid::from_child(&runner), Signal::TERM).unwrap();
+    }
+    let out = runner.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let results: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join("results.json")).unwrap()).unwrap();
+    assert_eq!(results["interrupted"], true, "{results}");
+    assert_eq!(results["tests"][0]["outcome"], "interrupted");
+    assert_eq!(results["not_run"], 1);
+    // Both processes inherited the lock. A surviving helper would keep it.
+    let active = fs::File::open(p.dir.join("active")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while active.try_lock().is_err() {
+        assert!(Instant::now() < deadline, "test group is still running");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        text(&out).contains("0 failed; 1 interrupted; 1 not run"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
 fn tests_reap_helpers_without_waiting_for_inherited_output_pipes() {
     if !have("timeout") {
         return;
