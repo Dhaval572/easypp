@@ -901,7 +901,14 @@ fn slurm_groups_finished_ranges_without_touching_live_tasks_or_older_jobs() {
     assert!(!dir.join("1.json").exists());
     assert!(dir.join("256.json").is_file() && dir.join("257.json").is_file());
     assert!(dir.join("600.json").is_file());
-    assert_eq!(first, history());
+    // The live task can cross a second boundary between status calls.
+    let mut again = history();
+    let live = &first[0]["tasks"][3];
+    assert_eq!(live["id"], "89_257");
+    let elapsed = &mut again[0]["tasks"][3]["elapsed_seconds"];
+    assert!(elapsed.as_u64().unwrap() >= live["elapsed_seconds"].as_u64().unwrap());
+    *elapsed = live["elapsed_seconds"].clone();
+    assert_eq!(first, again);
     let single: serde_json::Value =
         serde_json::from_slice(&run(&["status", "89_5", "--json"])).unwrap();
     assert_eq!(single[0]["tasks"][0], first[0]["tasks"][1]);
