@@ -9,8 +9,6 @@ use easypp_build::{
 use easypp_core::{generated, layout, options::Options};
 use std::path::{Path, PathBuf};
 
-pub const DIRECTORY: &str = ".easypp-runtime";
-
 pub struct Stage {
     build: PathBuf,
     dir: tempfile::TempDir,
@@ -20,7 +18,7 @@ impl Stage {
     pub fn new(project: &Project, opts: &Options) -> Result<Self, String> {
         // A stable parent keeps creating and removing stages from touching
         // the project root (it can be an include path via -I.).
-        let base = project.root.join(DIRECTORY);
+        let base = project.root.join(layout::RUNTIME_DIR);
         let dir = generated::ensure_ignored_directory(&base)
             .and_then(|()| tempfile::tempdir_in(base))
             .map_err(|error| format!("cannot prepare runtime directory: {error}"))?;

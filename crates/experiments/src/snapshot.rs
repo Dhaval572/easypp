@@ -18,7 +18,7 @@ fn excluded(name: &str) -> bool {
             | "compile_commands.json"
             | ".easypp.lock"
             | ".cache"
-            | crate::runtime::DIRECTORY
+            | layout::RUNTIME_DIR
     ) || name.starts_with(".easypp-slurm-")
         || (name.starts_with("slurm-") && name.ends_with(".out"))
 }

@@ -78,7 +78,14 @@ enum Linkage {
 impl BuildArgs {
     // Reconstruct from parsed values so flags before the subcommand and
     // arguments containing "submit" or "--" survive the batch boundary.
-    pub fn batch_args(self, program: ProgramArgs) -> Result<Vec<OsString>, String> {
+    pub fn submission(
+        self,
+        backend: Option<Backend>,
+        array: Option<String>,
+        program: ProgramArgs,
+        env_file: Option<PathBuf>,
+    ) -> Result<easypp_experiments::Submission, String> {
+        use easypp_experiments::{Backend as Runner, Submission};
         if self.target.is_some() || self.board.is_some() {
             return Err("submit supports native user-space executables only".into());
         }
@@ -100,10 +107,22 @@ impl BuildArgs {
         if matches!(self.linkage, Linkage::Shared) {
             args.extend(["--linkage".into(), "shared".into()]);
         }
-        args.extend(program.name.map(OsString::from));
+        args.extend(program.name.iter().map(OsString::from));
         args.push("--".into());
         args.extend(program.args);
-        Ok(args)
+        Ok(Submission {
+            backend: match backend {
+                None => Runner::Auto,
+                Some(Backend::Local) => Runner::Local,
+                Some(Backend::Slurm) => Runner::Slurm,
+            },
+            array,
+            target: program.name,
+            jobs: self.jobs,
+            provision: !self.no_provision,
+            args,
+            env_file,
+        })
     }
 }
 

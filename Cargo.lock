@@ -613,20 +613,18 @@ dependencies = [
  "easypp-build",
  "easypp-core",
  "easypp-deps",
+ "easypp-experiments",
  "easypp-hpc",
  "easypp-platforms",
  "include_dir",
- "libc",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
- "tar",
  "tempfile",
  "tera",
  "toml",
  "windows-sys 0.61.2",
- "zstd",
 ]
 
 [[package]]
@@ -668,6 +666,24 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "easypp-experiments"
+version = "0.1.0"
+dependencies = [
+ "easypp-build",
+ "easypp-core",
+ "easypp-hpc",
+ "easypp-provision",
+ "libc",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "zstd",
 ]
 
 [[package]]

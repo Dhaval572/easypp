@@ -6,3 +6,4 @@ pub mod cuda;
 mod hints;
 mod modules;
 pub mod project;
+pub mod report;

@@ -1,4 +1,6 @@
 //! Project-local batch jobs. Only the supervisor that spawned a process may signal it.
+#![cfg(target_os = "linux")]
+
 mod accounting;
 mod archive;
 mod array;
@@ -14,8 +16,11 @@ pub use history::status;
 pub use storage::{clean, usage};
 
 use self::array::Array;
-use crate::cli::{Backend, BuildArgs, ProgramArgs};
-use easypp_core::{generated, layout, process};
+use easypp_build::{
+    project::{Project, Target},
+    report::{self, TargetKind},
+};
+use easypp_core::{generated, layout, options::Options, process};
 use easypp_hpc::slurm;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -130,25 +135,42 @@ fn project() -> Result<PathBuf, String> {
     layout::find_root(&env::current_dir().map_err(|e| e.to_string())?)
 }
 
-pub fn submit(
-    backend: Option<Backend>,
-    array: Option<String>,
-    build: BuildArgs,
-    program: ProgramArgs,
-    env_file: Option<PathBuf>,
-) -> Result<String, String> {
-    let target = program.name.clone();
-    let jobs = build.jobs;
-    let provision = !build.no_provision;
-    let mut args = build.batch_args(program)?;
+pub enum Backend {
+    Auto,
+    Local,
+    Slurm,
+}
+
+/// A batch request with the worker arguments already encoded by the CLI.
+pub struct Submission {
+    pub backend: Backend,
+    pub array: Option<String>,
+    pub target: Option<String>,
+    pub jobs: Option<std::num::NonZeroUsize>,
+    pub provision: bool,
+    pub args: Vec<OsString>,
+    pub env_file: Option<PathBuf>,
+}
+
+pub fn submit(request: Submission) -> Result<String, String> {
+    let Submission {
+        backend,
+        array,
+        target,
+        jobs,
+        provision,
+        mut args,
+        env_file,
+    } = request;
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
     let root = layout::find_root(&cwd)?;
     if !root.join(layout::BIN_DIR).is_dir() {
         return Err("submit requires a native executable under src/bin".into());
     }
     let cluster = match backend {
-        Some(backend) => backend == Backend::Slurm,
-        None => {
+        Backend::Slurm => true,
+        Backend::Local => false,
+        Backend::Auto => {
             slurm::configured(&root)?
                 || process::in_path("sbatch")
                 || env::var_os("SLURM_CLUSTER_NAME").is_some()
@@ -158,7 +180,7 @@ pub fn submit(
     Array::parse(array.as_deref()).map_err(|e| e.to_string())?;
     // Capture external checkouts now, including uncommitted local changes.
     let sources = easypp_core::project_config::Sources::new(&root)?;
-    use easypp_deps::dependency::sources::{self, Mode};
+    use easypp_provision::dependency::sources::{self, Mode};
     let source_lock = (!sources.is_empty())
         .then(|| layout::lock(&root))
         .transpose()?;
@@ -314,7 +336,7 @@ pub fn worker(args: Vec<OsString>) -> io::Result<ExitCode> {
         .and_then(|mut cmd| cmd.status());
     task.finish(result.as_ref().ok());
     records::save(&base, index, &task)?;
-    result.map(crate::exit_code)
+    result.map(process::exit_code)
 }
 
 impl Task {
@@ -349,7 +371,7 @@ pub fn cancel(id: &str) -> Result<ExitCode, String> {
         if let Ok(root) = project() {
             history::check_cancel_target(&root, id).map_err(|e| e.to_string())?;
         }
-        return slurm::cancel(id).map(crate::exit_code);
+        return slurm::cancel(id).map(process::exit_code);
     }
     local::cancel(&project()?, id).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
@@ -401,14 +423,13 @@ fn latest_log(root: &Path, id: Option<&str>) -> io::Result<PathBuf> {
 
 pub fn record_build(
     bundle: &Path,
-    project: &crate::Project,
-    opts: &crate::Options,
-    target: &crate::Target,
+    project: &Project,
+    opts: &Options,
+    target: &Target,
     executable_sha256: &str,
     work: &easypp_build::builder::BuildWork,
 ) -> Result<(), String> {
-    let mut report =
-        crate::report::snapshot(project, opts, &[target], crate::TargetKind::Programs)?;
+    let mut report = report::snapshot(project, opts, &[target], TargetKind::Programs)?;
     report["executable_sha256"] = json!(executable_sha256);
     report["available_cpus"] = json!(std::thread::available_parallelism().ok());
     report["cpu"] = json!(fs::read_to_string("/proc/cpuinfo").ok().and_then(|info| {

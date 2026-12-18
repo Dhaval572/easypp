@@ -1,14 +1,13 @@
 mod cli;
 mod doctor;
 #[cfg(target_os = "linux")]
-mod experiment;
+use easypp_experiments as experiment;
 mod export;
 #[cfg(target_os = "linux")]
 mod install;
 mod invocation_env;
 mod package;
 mod project_templates;
-mod report;
 mod runtime;
 mod template_catalog;
 mod testrun;
@@ -17,6 +16,7 @@ mod watch;
 
 use clap::{CommandFactory, Parser};
 use cli::{Actions, BuildArgs, Cli, DependencyAction, ProgramArgs, TestArgs};
+use easypp_build::report::{self, TargetKind};
 use easypp_build::{
     builder,
     project::{self, Generation, Project, Target},
@@ -35,7 +35,6 @@ use easypp_deps::{
 #[cfg(target_os = "linux")]
 use easypp_hpc::{self as hpc, slurm};
 use easypp_platforms::{firmware, kernel};
-use report::TargetKind;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
@@ -126,7 +125,7 @@ fn run() -> Result<ExitCode, String> {
             array,
             program,
         } => {
-            let id = experiment::submit(backend, array, build, program, env)?;
+            let id = experiment::submit(build.submission(backend, array, program, env)?)?;
             println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }
@@ -390,7 +389,7 @@ fn run_action(
         if *backend != Some(cli::Backend::Local)
             && let Some(status) = slurm::run(&root, backend.is_some())?
         {
-            return Ok(exit_code(status));
+            return Ok(process::exit_code(status));
         }
     }
     let firmware = cfg!(target_os = "linux")
@@ -768,7 +767,7 @@ fn debug_bin(
         .env("UBSAN_OPTIONS", "abort_on_error=1:print_stacktrace=1")
         .status()
         .map_err(|e| format!("cannot start the debugger: {e}"))?;
-    Ok(exit_code(status))
+    Ok(process::exit_code(status))
 }
 
 /// Make generated shared data and the project's data/ available at runtime.
@@ -885,7 +884,7 @@ fn launch_program(
         command.status()
     }
     .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-    Ok(exit_code(status))
+    Ok(process::exit_code(status))
 }
 
 fn run_tests(
@@ -953,13 +952,6 @@ fn command_status(success: bool) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
-    }
-}
-
-fn exit_code(status: std::process::ExitStatus) -> ExitCode {
-    match status.code() {
-        Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
-        None => ExitCode::FAILURE,
     }
 }
 

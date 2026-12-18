@@ -7,6 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use walkdir::{DirEntry, WalkDir};
 
+pub const RUNTIME_DIR: &str = ".easypp-runtime";
 pub const BUILD_DIR: &str = "build";
 pub const FIRMWARE_DIR: &str = "src/firmware";
 pub const KERNEL_DIR: &str = "src/kernel-module";

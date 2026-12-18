@@ -1,6 +1,6 @@
 //! A record of a successful user-space build for comparing build environments.
 
-use easypp_build::{
+use crate::{
     cuda,
     project::{BuildInputs, Kind, Project, Target},
 };
@@ -172,7 +172,7 @@ pub fn write(
     Ok(())
 }
 
-pub(crate) fn snapshot(
+pub fn snapshot(
     project: &Project,
     opts: &Options,
     targets: &[&Target],

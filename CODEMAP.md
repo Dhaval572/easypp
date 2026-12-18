@@ -14,9 +14,11 @@ flowchart TD
     deps["easypp-deps · libraries and code generators"]
     provision["easypp-provision · package managers and source dependencies"]
     core["easypp-core · project and toolchain conventions"]
+    experiments["easypp-experiments · batch jobs and provenance"]
     hpc["easypp-hpc · environment modules and Slurm"]
     platforms["easypp-platforms · firmware and kernel modules"]
-    cli --> build & deps & core & hpc & platforms
+    cli --> build & deps & core & hpc & platforms & experiments
+    experiments --> build & core & hpc & provision
     build --> deps & core
     deps --> core & provision
     provision --> core
@@ -31,6 +33,7 @@ flowchart TD
 | `easypp-deps` | `system` maps headers to libraries and flags. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
 | `easypp-build` | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
 | `easypp-platforms` | `firmware` builds board images. `kernel` delegates module builds to Kbuild and assembles the QEMU kernel-test guest. [Crate modules](crates/platforms/src/lib.rs) |
+| `easypp-experiments` | `submit` freezes inputs and schedules work. The worker, history, and archive modules handle the job lifecycle. [Crate modules](crates/experiments/src/lib.rs) |
 | `easypp-hpc` | `hpc` replays `hpc.conf`. `discovery` checks headers and tools against the active stack, then probes candidate modules. `slurm` manages allocations, builds on one task, and generates or reuses the project launcher. [Crate modules](crates/hpc/src/lib.rs) |
 
 ## From command to executable
@@ -73,9 +76,10 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
 | Compiler flags, linkage, and compiler caches | [Toolchain selection](crates/core/src/toolchain.rs) · [Compiler commands](crates/build/src/builder/compile.rs) · [Linking](crates/build/src/builder.rs) · [ccache and sccache selection](crates/core/src/compiler_cache.rs) |
 | C++ modules, header units, and CUDA | [C++ module graph](crates/build/src/modules.rs) · [Module and header-unit compilation](crates/build/src/builder/compile.rs) · [CUDA toolkit and architecture selection](crates/build/src/cuda.rs) |
 | Linux cross targets, firmware, and Linux kernel modules | [Linux sysroot and QEMU user mode](crates/core/src/cross.rs) ([target catalog](crates/core/src/targets.toml)) · [Firmware startup and linking](crates/platforms/src/firmware.rs) ([board catalog](crates/platforms/src/firmware/boards.toml), [board.toml resolution](crates/platforms/src/firmware/board.rs)) · [Kbuild and QEMU kernel tests](crates/platforms/src/kernel.rs) |
-| Batch experiments | [Submission and provenance](src/experiment.rs) · [Frozen inputs and worker](src/experiment/snapshot.rs) · [Local supervisor](src/experiment/local.rs) · [Array records](src/experiment/records.rs) · [History](src/experiment/history.rs) |
-| Experiment storage | [Usage and cleanup](src/experiment/storage.rs) · [Archive and restore](src/experiment/archive.rs) |
-| Slurm batch execution | [Scheduler commands](crates/hpc/src/slurm/batch.rs) · [Restarts and failed starts](src/experiment/attempts.rs) · [Accounting](src/experiment/accounting.rs) |
+| Build reports and frozen builds | [Build environment and comparison](crates/build/src/report.rs) |
+| Batch experiments | [Submission and provenance](crates/experiments/src/lib.rs) · [Frozen inputs and worker](crates/experiments/src/snapshot.rs) · [Local supervisor](crates/experiments/src/local.rs) · [Array records](crates/experiments/src/records.rs) · [History](crates/experiments/src/history.rs) |
+| Experiment storage | [Usage and cleanup](crates/experiments/src/storage.rs) · [Archive and restore](crates/experiments/src/archive.rs) |
+| Slurm batch execution | [Scheduler commands](crates/hpc/src/slurm/batch.rs) · [Restarts and failed starts](crates/experiments/src/attempts.rs) · [Accounting](crates/experiments/src/accounting.rs) |
 | HPC modules and Slurm | [`hpc.conf` discovery and replay](crates/hpc/src/hpc.rs) · [Slurm invocation](crates/hpc/src/slurm.rs) · [Launcher template](crates/hpc/src/run.slurm) |
 | Installation and rollback | [Prefix and XDG layout](src/install.rs) · [Installation transaction](src/install/transaction.rs) |
 | Editor integration, linting, and CMake export | [Watch loop](src/watch.rs) · [Format and lint](src/tools.rs) · [CMake export](src/export.rs) |

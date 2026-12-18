@@ -19,6 +19,7 @@ license = "MIT"
 easypp-build = { version = "0.1.0", path = "crates/build" }
 easypp-core = { version = "0.1.0", path = "crates/core" }
 easypp-deps = { version = "0.1.0", path = "crates/deps" }
+easypp-experiments = { version = "0.1.0", path = "crates/experiments" }
 easypp-hpc = { version = "0.1.0", path = "crates/hpc" }
 easypp-platforms = { version = "0.1.0", path = "crates/platforms" }
 easypp-provision = { version = "0.1.0", path = "crates/provision" }
@@ -52,6 +53,4 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 strip = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
-tar = { version = "0.4.46", default-features = false }
-zstd = { version = "0.13", default-features = false }
+easypp-experiments.workspace = true

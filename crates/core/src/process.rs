@@ -2,11 +2,18 @@
 
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{ffi::OsStr, fs};
 
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
+
+pub fn exit_code(status: ExitStatus) -> ExitCode {
+    match status.code() {
+        Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
+        None => ExitCode::FAILURE,
+    }
+}
 
 /// Sleep until the child exits or the caller needs to check on it again.
 /// The caller still reaps the child, including any per-process usage data.
