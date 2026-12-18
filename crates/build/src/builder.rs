@@ -604,6 +604,16 @@ fn remove_build_dir(path: &Path) -> std::io::Result<()> {
 
 pub fn clean(opts: &Options) -> Result<(), String> {
     let build = opts.cache_dir();
+    if opts.environment.as_deref() == Some("local")
+        && build == Path::new(easypp_core::layout::BUILD_DIR)
+    {
+        let profiles = build.join("environment");
+        if generated::directory_exists(&profiles).map_err(|e| e.to_string())? {
+            prune_outputs(&build, &HashSet::from([profiles]));
+            ui::status("Removed", "local build artifacts");
+            return Ok(());
+        }
+    }
     if let Err(error) = remove_build_dir(&build)
         && error.kind() != std::io::ErrorKind::NotFound
     {
@@ -636,6 +646,9 @@ fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
             continue;
         }
         if metadata.is_dir() {
+            if expected.contains(&path) {
+                continue;
+            }
             removed += prune_outputs(&path, expected);
             let _ = fs::remove_dir(&path);
         } else {
@@ -680,6 +693,9 @@ fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>)
             kind => kind,
         };
         if kind == FileType::Directory {
+            if expected.contains(&path) {
+                continue;
+            }
             if let Ok(subdir) = openat(fd, name, PRUNE_DIR_FLAGS, Mode::empty()) {
                 removed += prune_dir(&subdir, &path, expected);
                 let _ = unlinkat(fd, name, AtFlags::REMOVEDIR); // only succeeds when empty

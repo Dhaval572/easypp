@@ -165,6 +165,13 @@ esac
             .lines()
             .count()
     };
+    let install = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("LOADEDMODULES", "fixture/1")
+        .args(["deps", "install", "--environment", "hpc"])
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{}", text(&install));
     let first = modules.to_str().unwrap();
     assert_eq!(run(first, &["run"]), 1);
     assert_eq!(run(first, &["run"]), 1);

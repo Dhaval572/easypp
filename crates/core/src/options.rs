@@ -124,16 +124,13 @@ impl Options {
     }
 
     pub fn cache_dir(&self) -> PathBuf {
-        let dir = self
-            .cross
-            .as_ref()
-            .map_or_else(|| self.environment_dir(), cross::Target::build_dir);
+        let mut dir = self.environment_dir();
         if self.shared {
-            Path::new(BUILD_DIR)
-                .join("shared")
-                .join(dir.strip_prefix(BUILD_DIR).unwrap())
-        } else {
-            dir
+            dir.push("shared");
         }
+        if let Some(target) = &self.cross {
+            dir.push(target.build_dir().strip_prefix(BUILD_DIR).unwrap());
+        }
+        dir
     }
 }

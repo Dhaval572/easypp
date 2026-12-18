@@ -1084,4 +1084,11 @@ helper = {path="../helper"}
         "{}",
         text(&stale)
     );
+    ok(&mut run(&["clean", "--environment", "lab"]));
+    assert!(!p.exists("build/environment/lab"));
+    assert!(p.exists(report) && p.exists("build/deps/vcpkg.json"));
+    ok(&mut run(&["clean", "--environment", "local"]));
+    assert!(p.exists(report) && !p.exists("build/deps"));
+    ok(&mut run(&["clean"]));
+    assert!(!p.exists("build"));
 }

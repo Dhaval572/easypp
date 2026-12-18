@@ -275,6 +275,11 @@ fn run_action(
             return Ok(command_status(tools::format(&root, &opts, check)?));
         }
         std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
+        // An unqualified clean still clears every environment and works with a broken manifest.
+        if requested.is_some() {
+            opts.environment =
+                project_config::select_environment(&root, requested.as_deref(), false)?;
+        }
         builder::clean(&opts)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -539,7 +544,7 @@ fn run_action(
     }
     #[cfg(target_os = "linux")]
     if prepare_host
-        && !matches!(action, Actions::Install { .. })
+        && (!matches!(action, Actions::Install { .. }) || opts.named_environment().is_some())
         && opts.environment.as_deref() != Some("local")
         && let Some(executables) = &selection.userspace
     {

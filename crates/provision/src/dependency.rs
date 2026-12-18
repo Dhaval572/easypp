@@ -324,7 +324,12 @@ pub fn install(
     let has_sources = !sources.is_empty();
     let config = sources::prepare(root, sources, sources::Mode::Install)?;
     let manager = configure_packages(root, opts, !packages.is_empty(), &config)?;
-    if manager == Kind::None && has_sources && packages.is_empty() {
+    // A module-only environment is prepared by the HPC layer before this call.
+    let has_modules = opts
+        .named_environment()
+        .and_then(|name| config.environment.get(name))
+        .is_some_and(|profile| profile.settings.contains_key("lmod"));
+    if manager == Kind::None && (has_sources || has_modules) && packages.is_empty() {
         if !flags.is_empty() {
             return Err("Conan options require a Conan project".into());
         }
