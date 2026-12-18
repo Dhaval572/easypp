@@ -31,9 +31,20 @@ pub fn open(history: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-// Hash before copying: an existing dataset should need no additional data
-// blocks even when a project has almost exhausted its disk quota.
+const LARGE: u64 = 1024 * 1024;
+
 pub fn freeze(store: &Path, from: &Path, to: &Path) -> io::Result<(String, bool)> {
+    freeze_input(store, from, to, &mut Verified::default())
+}
+
+/// Freeze into a private submission directory that is discarded on error.
+/// Hash before copying so existing datasets need no additional data blocks.
+pub fn freeze_input(
+    store: &Path,
+    from: &Path,
+    to: &Path,
+    verified: &mut Verified,
+) -> io::Result<(String, bool)> {
     let (mut file, meta) = generated::open_regular_with_metadata(from)?;
     let executable = meta.mode() & 0o111 != 0;
     let mode = if executable { 0o500 } else { 0o400 };
@@ -73,13 +84,30 @@ pub fn freeze(store: &Path, from: &Path, to: &Path) -> io::Result<(String, bool)
         }
         Err(e) => return Err(e),
     };
-    if meta.mode() & 0o7777 != mode || generated::digest_file(stored)? != hash {
-        return Err(io::Error::other(format!(
-            "invalid experiment object {}",
-            object.display()
-        )));
+    let invalid = || io::Error::other(format!("invalid experiment object {}", object.display()));
+    if meta.mode() & 0o7777 != mode {
+        return Err(invalid());
     }
-    fs::hard_link(&object, to)?;
+    if let Some((_, tree)) = verified.cache
+        && meta.size() >= LARGE
+    {
+        // Linking changes ctime. Verify the new, still-private snapshot link
+        // so workers can reuse this read if the file stays unchanged.
+        let relative = to.strip_prefix(tree).map_err(io::Error::other)?;
+        fs::hard_link(&object, to)?;
+        let (actual, linked) = verified.digest(to, relative)?;
+        if actual != hash
+            || (linked.dev(), linked.ino()) != (meta.dev(), meta.ino())
+            || linked.mode() != meta.mode()
+        {
+            return Err(invalid());
+        }
+    } else {
+        if generated::digest_file(stored)? != hash {
+            return Err(invalid());
+        }
+        fs::hard_link(&object, to)?;
+    }
     Ok((hash, executable))
 }
 
@@ -130,7 +158,7 @@ impl<'a> Verified<'a> {
         let mut guard = None;
         loop {
             let (opened, meta) = generated::open_generated_with_metadata(file)?;
-            let Some((dir, tree)) = self.cache.filter(|_| meta.size() >= 1024 * 1024) else {
+            let Some((dir, tree)) = self.cache.filter(|_| meta.size() >= LARGE) else {
                 return Ok((generated::digest_file(opened)?, meta));
             };
             let stamp = [
@@ -184,6 +212,42 @@ fn reuse_checks_the_stored_file_and_rejects_redirected_stores() {
     fs::set_permissions(&object, fs::Permissions::from_mode(0o400)).unwrap();
     assert!(freeze(&store, &input, &dest).is_err());
     assert!(!dest.try_exists().unwrap());
+}
+
+#[test]
+fn resubmission_verifies_the_new_link_and_workers_notice_later_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).unwrap();
+    let input = dir.path().join("input");
+    fs::write(&input, vec![1; LARGE as usize]).unwrap();
+    let first = dir.path().join("first");
+    let expected = freeze(&store, &input, &first).unwrap();
+    let source = dir.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let link = source.join("data");
+    let mut submission = Verified::load(dir.path(), &source);
+    assert_eq!(
+        freeze_input(&store, &input, &link, &mut submission).unwrap(),
+        expected
+    );
+    submission.save().unwrap();
+
+    let mut worker = Verified::load(dir.path(), &source);
+    assert_eq!(
+        worker.digest(&link, Path::new("data")).unwrap().0,
+        expected.0
+    );
+    assert!(worker.writer.is_none());
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&first, vec![2; LARGE as usize]).unwrap();
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o400)).unwrap();
+    assert_ne!(
+        worker.digest(&link, Path::new("data")).unwrap().0,
+        expected.0
+    );
+    drop(worker);
+    let mut retry = Verified::load(dir.path(), &source);
+    assert!(freeze_input(&store, &input, &source.join("retry"), &mut retry).is_err());
 }
 
 #[test]

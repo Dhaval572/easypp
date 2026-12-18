@@ -19,9 +19,9 @@ struct Input {
 }
 
 impl Input {
-    fn freeze(store: &Path, from: &Path, to: &Path) -> io::Result<Self> {
+    fn freeze(store: &Path, from: &Path, to: &Path, verified: &mut Verified) -> io::Result<Self> {
         Ok(Self {
-            content: objects::freeze(store, from, to)?,
+            content: objects::freeze_input(store, from, to, verified)?,
             link: None,
         })
     }
@@ -74,7 +74,7 @@ fn copy_tree(
             None
         } else if kind.is_file() {
             Some(if let Some((to, store)) = to {
-                Input::freeze(store, &entry.path(), &to.join(&path))?
+                Input::freeze(store, &entry.path(), &to.join(&path), verified)?
             } else {
                 let (hash, meta) = verified.digest(&entry.path(), &path)?;
                 Input {
@@ -101,12 +101,13 @@ pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<
     let source = dir.join("source");
     let store = objects::open(dir.parent().unwrap())?;
     let mut files = Manifest::new();
+    let mut verified = Verified::load(dir, &source);
     copy_tree(
         root,
         Some((&source, &store)),
         Path::new(""),
         &mut files,
-        &mut Verified::default(),
+        &mut verified,
     )?;
     if let Some(path) = env {
         let path = path
@@ -114,9 +115,15 @@ pub(super) fn freeze(root: &Path, dir: &Path, env: Option<&Path>) -> io::Result<
             .map_err(|e| io::Error::other(format!("cannot snapshot {}: {e}", path.display())))?;
         files.insert(
             ENV.into(),
-            Some(Input::freeze(&store, &path, &source.join(ENV))?),
+            Some(Input::freeze(
+                &store,
+                &path,
+                &source.join(ENV),
+                &mut verified,
+            )?),
         );
     }
+    verified.save()?;
     write(&dir.join("files.json"), &files)?;
     // /proc/self/exe refers to this process even during an installation upgrade.
     let (worker, _) = objects::freeze(&store, Path::new("/proc/self/exe"), &dir.join("easypp"))?;

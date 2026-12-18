@@ -95,13 +95,14 @@ Before queueing, easypp saves the project in a private directory under
 bits in `files.json` and makes the saved files read-only. Workers check the
 tree against the submitted SHA-256 digest. For files of at least 1 MiB,
 they reuse a verified digest while the device, inode, size, mode and Linux
-change timestamp remain unchanged. When several tasks need the same
-large input, one worker computes the missing hashes. Waiting workers
-recheck the files before reusing those results. Creating a hard link
-changes the timestamp and can require another verification.
-Editing the original sources,
-changing `hpc.conf` or cleaning the checkout after submission leaves the
-queued inputs unchanged.
+change timestamp remain unchanged. When a submission reuses a stored
+input, easypp verifies it through the new snapshot link and saves the
+digest for workers. Creating another hard link changes the timestamp
+and can require another verification. One worker computes missing hashes
+while the others wait, then each checks the file metadata again.
+
+Editing the original sources, changing `hpc.conf` or cleaning the checkout
+after submission leaves the queued inputs unchanged.
 
 - The submission also keeps a read-only copy of the running easypp
   executable. Identical workers share storage within the project. Its
