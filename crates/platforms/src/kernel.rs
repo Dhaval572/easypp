@@ -166,7 +166,17 @@ pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(io_error(e)),
     };
-    if incomplete || fs::read_to_string(&stamp).ok().as_deref() != Some(&fingerprint) {
+    // The stamp covers the original inputs, not the copies Make will read.
+    let reusable = !incomplete && staged_matches(&stamp, fingerprint.as_bytes());
+    if reusable {
+        check_build_tree(&output).map_err(io_error)?;
+    }
+    if !reusable
+        || !staged_matches(&output.join("Kbuild"), kbuild.as_bytes())
+        || !files
+            .iter()
+            .all(|(path, bytes)| staged_matches(&output.join(path), bytes))
+    {
         if output_exists {
             fs::remove_dir_all(&output).map_err(io_error)?;
         }
@@ -178,8 +188,6 @@ pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> 
         }
         generated::publish(&output.join("Kbuild"), &kbuild, false).map_err(io_error)?;
         generated::publish(&stamp, &fingerprint, false).map_err(io_error)?;
-    } else {
-        check_build_tree(&output).map_err(io_error)?;
     }
 
     // Kbuild can expand paths into Make variables and shell recipes.
@@ -209,7 +217,7 @@ pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> 
         .map(|name| output.join(format!("{name}.ko")))
         .collect();
     for output in &outputs {
-        if !output.is_file() {
+        if !output.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
             return Err(format!("Kbuild did not produce {}", output.display()));
         }
     }
@@ -218,6 +226,18 @@ pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> 
         ui::status("Built", &output.display().to_string());
     }
     Ok(outputs)
+}
+
+fn staged_matches(path: &Path, expected: &[u8]) -> bool {
+    use std::io::Read;
+    let Ok(file) = generated::open_generated(path) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_ok()
+        && bytes == expected
 }
 
 fn check_build_tree(directory: &Path) -> std::io::Result<()> {

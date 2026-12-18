@@ -278,6 +278,11 @@ if [ "$FAIL_KBUILD" = 1 ]; then
     exit 1
 fi
 [ ! -e "$stage/incomplete.o" ]
+printf '%s' "$stage" > kernel-stage
+if [ -f link-module ]; then
+    ln -sf sources/sample.c "$stage/sample.ko"
+    exit 0
+fi
 : >"$stage/sample.ko"
 printf 'built\n' >>"$stage/reused"
 cp "$stage/reused" kernel-build-calls
@@ -311,6 +316,18 @@ cp "$stage/reused" kernel-build-calls
         fs::read_to_string(p.dir.join("kernel-build-calls")).unwrap(),
         "built\nbuilt\n"
     );
+    let stage = PathBuf::from(fs::read_to_string(p.dir.join("kernel-stage")).unwrap());
+    for file in ["Kbuild", "sources/sample.c"] {
+        let path = stage.join(file);
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, "incomplete staged input").unwrap();
+        let recovered = build(false);
+        assert!(recovered.status.success(), "{}", text(&recovered));
+        assert_eq!(fs::read(path).unwrap(), original, "{file}");
+    }
+    p.write("link-module", "");
+    let linked = build(false);
+    assert!(!linked.status.success() && text(&linked).contains("Kbuild did not produce"));
 }
 
 #[test]
