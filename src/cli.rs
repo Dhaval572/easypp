@@ -197,7 +197,7 @@ pub enum Actions {
         prefix: Option<PathBuf>,
     },
     /// Build and run an executable from src/bin.
-
+    #[command(after_help = "Example: easypp run hello -- --greeting Alice")]
     Run {
         /// Select the execution backend. Defaults to local outside Slurm unless hpc.conf requests it.
         #[cfg(target_os = "linux")]
