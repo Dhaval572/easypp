@@ -103,7 +103,12 @@ static CONFIGURED: RwLock<Configured> = RwLock::new(Configured {
 });
 
 pub fn configure(root: &Path, opts: &Options, default_to_conan: bool) -> Result<Kind, String> {
-    let config = project_config::read_with_libraries(root, true)?;
+    let config = project_config::Sources::for_environment(
+        root,
+        project_config::read(root)?,
+        opts.named_environment(),
+    )?
+    .resolve(|_, _| Ok(None))?;
     configure_packages(root, opts, default_to_conan, &config)
 }
 
@@ -119,6 +124,10 @@ fn configure_packages(
     let mut manifest = None;
     let mut mxe_packages = Vec::new();
     let selected = packages::select(config, opts)?;
+    let replaces_defaults = opts
+        .named_environment()
+        .and_then(|name| config.environment.get(name))
+        .is_some_and(|profile| profile.packages.is_some());
     let kind = if opts
         .cross
         .as_ref()
@@ -141,11 +150,15 @@ fn configure_packages(
                 name(kind)
             ));
         }
-        packages::check_manifest(root, config, kind)?;
-        base = root.join("build/deps");
+        if !replaces_defaults {
+            packages::check_manifest(root, config, kind)?;
+        }
+        base = root.join(opts.environment_dir()).join("deps");
         let (file, contents) = packages::manifest(kind, &specs);
         manifest = Some((base.join(file), contents));
         kind
+    } else if replaces_defaults {
+        Kind::None
     } else {
         if config.dependency_manager == Some(Kind::Mxe) {
             return Err("select MXE using --target x86_64-w64-mingw32.static".into());
@@ -307,7 +320,7 @@ pub fn install(
         .map(|kind| packages::Edit::prepare(root, opts, &mut config, kind, packages))
         .transpose()?;
     let packages = if edit.is_some() { &[][..] } else { packages };
-    let sources = project_config::Sources::load(root, config, true)?;
+    let sources = project_config::Sources::for_environment(root, config, opts.named_environment())?;
     let has_sources = !sources.is_empty();
     let config = sources::prepare(root, sources, sources::Mode::Install)?;
     let manager = configure_packages(root, opts, !packages.is_empty(), &config)?;

@@ -30,6 +30,9 @@ pub struct Cli {
 
 #[derive(Args)]
 pub struct BuildArgs {
+    /// Select a named project environment or use local for the defaults.
+    #[arg(long, global = true, value_name = "NAME")]
+    pub environment: Option<String>,
     /// Select the optimized Release profile. Debug is the default.
     #[arg(short, long, global = true)]
     release: bool,
@@ -149,6 +152,7 @@ impl BuildArgs {
         args.push("--".into());
         args.extend(program.args);
         Ok(Submission {
+            environment: self.environment,
             backend: match backend {
                 None => Runner::Auto,
                 Some(Backend::Local) => Runner::Local,

@@ -14,7 +14,7 @@ use std::process::Command;
 // unrelated processes that start easypp with their own arguments.
 pub(crate) const REEXEC_ARGUMENT: &str = "--easypp-environment-loaded";
 
-fn assignments(
+pub(crate) fn assignments(
     root: Option<&Path>,
     explicit: Option<&Path>,
 ) -> Result<BTreeMap<String, String>, String> {

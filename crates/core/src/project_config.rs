@@ -21,6 +21,8 @@ pub struct Configuration {
     pub version: Option<String>,
     pub dependency_manager: Option<DependencyManagerKind>,
     #[serde(default)]
+    pub environment: BTreeMap<String, Environment>,
+    #[serde(default)]
     pub packages: Packages,
     #[serde(default)]
     pub target: BTreeMap<String, TargetPackages>,
@@ -140,6 +142,59 @@ fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static
         return Err("use path for a local dependency or git with tag or rev");
     }
     Ok(())
+}
+
+/// A missing package list inherits the native defaults. An explicit table replaces them.
+#[derive(Default, Deserialize)]
+pub struct Environment {
+    pub packages: Option<Packages>,
+    // The Linux HPC crate owns the detailed schemas and validation of these tables.
+    #[serde(flatten)]
+    pub settings: toml::Table,
+}
+
+pub const ENVIRONMENT: &str = "EASYPP_ENVIRONMENT";
+
+/// None preserves discovery and hpc.conf replay in projects without profiles.
+/// "local" explicitly selects project defaults without cluster discovery.
+pub fn select_environment(
+    root: &Path,
+    requested: Option<&str>,
+    slurm: bool,
+) -> Result<Option<String>, String> {
+    let profiles = read(root)?.environment;
+    let variable = std::env::var(ENVIRONMENT).ok();
+    let requested = requested.or(variable.as_deref());
+    let cluster = slurm
+        || cfg!(target_os = "linux")
+            && (std::env::var_os("SLURM_JOB_ID").is_some_and(|s| !s.is_empty())
+                || std::env::var_os("LMOD_CMD").is_some_and(|s| Path::new(&s).is_absolute()));
+    let name = match requested {
+        Some(name) => name,
+        None if profiles.is_empty() => return Ok(None),
+        None if cluster && profiles.contains_key("hpc") => "hpc",
+        None => "local",
+    };
+    if name != "local" && !profiles.contains_key(name) {
+        return Err(format!("unknown environment {name:?} in easypp.conf"));
+    }
+    Ok(Some(name.to_owned()))
+}
+
+impl Configuration {
+    fn apply_environment(&mut self, name: Option<&str>) -> Result<(), String> {
+        if let Some(name) = name {
+            let profile = self
+                .environment
+                .get_mut(name)
+                .ok_or_else(|| format!("unknown environment {name:?} in easypp.conf"))?;
+            if let Some(packages) = &mut profile.packages {
+                self.packages = std::mem::take(packages);
+                self.dependency_manager = None;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub type Packages = BTreeMap<DependencyManagerKind, Vec<String>>;
@@ -264,6 +319,22 @@ pub fn read(root: &Path) -> Result<Configuration, String> {
     let path = root.join(FILE);
     let configuration: Configuration = read_file(&path)?;
     validate_sources(&path, &configuration.dependencies)?;
+    for (name, profile) in &configuration.environment {
+        if !is_source_name(name) || name == "local" {
+            return Err(format!(
+                "{}: invalid or reserved environment name {name:?}",
+                path.display()
+            ));
+        }
+        for (key, value) in &profile.settings {
+            if !matches!(key.as_str(), "lmod" | "easybuild" | "slurm") || !value.is_table() {
+                return Err(format!(
+                    "{}: invalid environment.{name}.{key} section",
+                    path.display()
+                ));
+            }
+        }
+    }
     if let Some(version) = &configuration.version
         && (version.split('.').count() > 4
             || !version.split('.').all(|part| {

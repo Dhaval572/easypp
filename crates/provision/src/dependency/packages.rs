@@ -149,7 +149,18 @@ impl Edit {
                 );
             }
             (Some(_), _) => return Err("only --mxe supports cross-target packages".into()),
-            (None, _) => &mut config.packages,
+            (None, _) => match opts.named_environment() {
+                Some(name) => {
+                    scope.extend(["environment", name]);
+                    config
+                        .environment
+                        .get_mut(name)
+                        .ok_or_else(|| format!("unknown environment {name:?}"))?
+                        .packages
+                        .get_or_insert_default()
+                }
+                None => &mut config.packages,
+            },
         };
         scope.push("packages");
         for key in scope {

@@ -233,7 +233,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     assert_eq!(String::from_utf8_lossy(&second.stdout), "0\n1\n2\n3\n");
     let second = text(&second);
     assert!(
-        second.contains("Slurm resources from hpc.conf (2 node(s), 4 task(s), 3 CPU(s) per task)"),
+        second.contains("Slurm resources (2 node(s), 4 task(s), 3 CPU(s) per task)"),
         "{second}"
     );
     assert!(second.contains("edited-launcher"), "{second}");

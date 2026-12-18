@@ -265,6 +265,9 @@ pub fn snapshot(
         "toolchain_environment": environment,
         "loaded_modules": modules.split(':').filter(|module| !module.is_empty()).collect::<Vec<_>>(),
     });
+    if let Some(name) = &opts.environment {
+        report["environment"] = json!(name);
+    }
     let responses = project.response_files(opts, targets.iter().copied());
     if !responses.is_empty() {
         report["response_files"] = json!(responses.into_iter().collect::<Vec<_>>());

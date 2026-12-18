@@ -58,7 +58,7 @@ impl Profile {
         ui::status(
             "Allocating",
             &format!(
-                "Slurm resources from hpc.conf ({} node(s), {tasks} task(s), {} CPU(s) per task)",
+                "Slurm resources ({} node(s), {tasks} task(s), {} CPU(s) per task)",
                 self.nodes, self.cpus_per_task
             ),
         );
@@ -574,16 +574,20 @@ fn in_task_step() -> bool {
         && (env::var_os("PMIX_RANK").is_some() || env::var_os("PMI_RANK").is_some())
 }
 
-pub fn configured(root: &Path) -> Result<bool, String> {
-    Ok(job_id().is_some() || Config::read(root)?.is_some_and(|c| c.slurm.is_some()))
+pub fn configured(root: &Path, environment: Option<&str>) -> Result<bool, String> {
+    Ok(job_id().is_some() || Config::read(root, environment)?.is_some_and(|c| c.slurm.is_some()))
 }
 
-pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
+pub fn run(
+    root: &Path,
+    force: bool,
+    environment: Option<&str>,
+) -> Result<Option<ExitStatus>, String> {
     let Some(job) = job_id() else {
         if env::var_os(ALLOCATING).is_some() {
             return Err("salloc started easypp without a Slurm job ID".into());
         }
-        if let Some(profile) = Config::read(root)?
+        if let Some(profile) = Config::read(root, environment)?
             .and_then(|config| config.slurm)
             .or_else(|| force.then(Profile::default))
         {
@@ -596,7 +600,7 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         return Ok(None);
     }
 
-    let profile = Config::read(root)?
+    let profile = Config::read(root, environment)?
         .and_then(|config| config.slurm)
         .unwrap_or_default();
     let program = current_program()?;

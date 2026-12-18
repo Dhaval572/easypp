@@ -12,6 +12,7 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock};
 
 pub struct Options {
+    pub environment: Option<String>,
     pub release: bool,
     pub jobs: usize,
     pub verbose: bool,
@@ -33,6 +34,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            environment: None,
             release: false,
             jobs: std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
             verbose: false,
@@ -110,11 +112,22 @@ impl Options {
         self.cache_dir().join(self.profile())
     }
 
+    pub fn named_environment(&self) -> Option<&str> {
+        self.environment.as_deref().filter(|name| *name != "local")
+    }
+
+    pub fn environment_dir(&self) -> PathBuf {
+        match self.named_environment() {
+            Some(name) => Path::new(BUILD_DIR).join("environment").join(name),
+            None => BUILD_DIR.into(),
+        }
+    }
+
     pub fn cache_dir(&self) -> PathBuf {
         let dir = self
             .cross
             .as_ref()
-            .map_or_else(|| BUILD_DIR.into(), cross::Target::build_dir);
+            .map_or_else(|| self.environment_dir(), cross::Target::build_dir);
         if self.shared {
             Path::new(BUILD_DIR)
                 .join("shared")

@@ -110,8 +110,9 @@ pub fn submit(
     worker_sha256: &str,
     args: &[OsString],
     submission: Submission,
+    environment: Option<&str>,
 ) -> Result<Option<Submitted>, String> {
-    let mut profile = Config::read(&cwd.join("source"))?
+    let mut profile = Config::read(&cwd.join("source"), environment)?
         .and_then(|config| config.slurm)
         .unwrap_or_default();
     let mut command = Command::new("sbatch");

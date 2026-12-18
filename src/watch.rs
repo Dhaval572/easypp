@@ -68,7 +68,7 @@ pub fn supervise(explicit: Option<&Path>) -> Result<ExitCode, String> {
     }
 }
 
-pub fn run(root: &Path, opts: &mut Options) {
+pub fn run(root: &Path, opts: &mut Options, requested: Option<&str>) {
     // EOF also stops us if an editor terminates the supervisor.
     let (shutdown, stopped) = mpsc::channel();
     std::thread::spawn(move || {
@@ -97,7 +97,12 @@ pub fn run(root: &Path, opts: &mut Options) {
         if last.as_ref() != Some(&now) {
             match opts.lock_project(root) {
                 Ok(()) => {
-                    if let Err(e) = regenerate(root, opts, last.is_none(), &mut inputs) {
+                    if let Err(e) = project_config::select_environment(root, requested, false)
+                        .and_then(|name| {
+                            opts.environment = name;
+                            regenerate(root, opts, last.is_none(), &mut inputs)
+                        })
+                    {
                         ui::error(&e);
                     }
                     opts.release_project();

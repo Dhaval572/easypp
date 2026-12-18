@@ -121,7 +121,10 @@ fn pinned_module_reuses_the_header_probe_for_the_build() {
         "#include <fixture.h>\nint main() { return VALUE; }\n",
     );
     p.write("include/fixture.h", "#define VALUE 0\n");
-    p.write("hpc.conf", "[lmod]\nmodules = [\"fixture/1\"]\n");
+    p.write(
+        "easypp.conf",
+        "[environment.hpc.lmod]\nmodules = [\"fixture/1\"]\n",
+    );
     p.write("prefix/modules/all/fixture/1.lua", "");
     p.write(
         "clang",

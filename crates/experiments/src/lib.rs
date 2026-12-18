@@ -55,6 +55,8 @@ struct Job {
     git_commit: Option<String>,
     target: Option<String>,
     run_args: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_environment: Option<String>,
     easypp_version: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     easypp_sha256: String,
@@ -143,6 +145,7 @@ pub enum Backend {
 
 /// A batch request with the worker arguments already encoded by the CLI.
 pub struct Submission {
+    pub environment: Option<String>,
     pub backend: Backend,
     pub array: Option<String>,
     pub target: Option<String>,
@@ -154,6 +157,7 @@ pub struct Submission {
 
 pub fn submit(request: Submission) -> Result<String, String> {
     let Submission {
+        environment,
         backend,
         array,
         target,
@@ -170,16 +174,24 @@ pub fn submit(request: Submission) -> Result<String, String> {
     if !root.join(layout::BIN_DIR).is_dir() {
         return Err("submit requires a native executable under src/bin".into());
     }
-    let cluster = match backend {
+    let scheduler = match backend {
         Backend::Slurm => true,
         Backend::Local => false,
         Backend::Auto => {
-            slurm::configured(&root)?
-                || process::in_path("sbatch")
+            process::in_path("sbatch")
                 || env::var_os("SLURM_CLUSTER_NAME").is_some()
                 || env::var_os("SLURM_CONF").is_some()
         }
     };
+    let environment =
+        easypp_core::project_config::select_environment(&root, environment.as_deref(), scheduler)?;
+    let cluster = scheduler
+        || matches!(backend, Backend::Auto) && slurm::configured(&root, environment.as_deref())?;
+    // The worker may start in a different allocation or with different modules.
+    // The stored arguments also participate in the experiment build key.
+    if let Some(name) = &environment {
+        args.splice(0..0, ["--environment".into(), name.into()]);
+    }
     Array::parse(array.as_deref()).map_err(|e| e.to_string())?;
     // Capture external checkouts now, including uncommitted local changes.
     let sources = easypp_core::project_config::Sources::new(&root)?;
@@ -229,6 +241,7 @@ pub fn submit(request: Submission) -> Result<String, String> {
             easypp_version: env!("CARGO_PKG_VERSION").into(),
             easypp_sha256,
             run_args: recorded_args(&args),
+            project_environment: environment.clone(),
             git_commit: std::process::Command::new("git")
                 .current_dir(&root)
                 .args(["rev-parse", "--verify", "HEAD"])
@@ -258,7 +271,14 @@ pub fn submit(request: Submission) -> Result<String, String> {
         if job.array.is_some() {
             args.insert(1, "--build-only".into());
         }
-        let first = slurm::submit(&root, dir.path(), &job.easypp_sha256, &args, kind)?;
+        let first = slurm::submit(
+            &root,
+            dir.path(),
+            &job.easypp_sha256,
+            &args,
+            kind,
+            environment.as_deref(),
+        )?;
         // Once the first request succeeds the scheduler owns a reference to
         // this snapshot, even if the second submission is rejected.
         let dir = dir.keep();
@@ -285,6 +305,7 @@ pub fn submit(request: Submission) -> Result<String, String> {
                     &job.easypp_sha256,
                     &args,
                     Submission::Array(indices, id),
+                    environment.as_deref(),
                 )
                 .map_err(|e| {
                     format!("build job {id} was accepted, array submission failed: {e}")

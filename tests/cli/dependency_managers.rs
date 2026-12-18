@@ -994,3 +994,94 @@ esac"#,
     );
     assert!(!p.exists("build/deps/conanfile.txt"));
 }
+
+#[test]
+fn profiles_choose_one_provider_and_keep_installations_and_reports_separate() {
+    let p = Project::temporary("environment");
+    fixture(&p, "vcpkg", "#!/bin/sh\ntest -f vcpkg.json\n");
+    fixture(&p, "spack", "#!/bin/sh\nmkdir -p .spack-env/view\n");
+    p.remove("src/bin/check.c");
+    p.write("src/bin/main.c", "int main(void){return 0;}\n")
+        .write(
+            "easypp.conf",
+            r#"
+[packages]
+vcpkg = ["fmt"]
+[environment.hpc.packages]
+spack = ["zlib"]
+[environment.lab]
+[dependencies]
+helper = {path="../helper"}
+"#,
+        )
+        .write("../helper/include/helper.h", "")
+        .write(
+            "../helper/easypp.conf",
+            "[packages]\nvcpkg=['libpng']\n[environment.hpc.packages]\nspack=['hdf5+mpi']\n",
+        );
+    let run = |args: &[&str]| {
+        let mut cmd = command(&p, args);
+        cmd.env_remove("LMOD_CMD")
+            .env_remove("SLURM_JOB_ID")
+            .env_remove("EASYPP_ENVIRONMENT");
+        cmd
+    };
+    let ok = |cmd: &mut Command| {
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    let build = ["build", "--release", "--report"];
+    ok(&mut run(&build));
+    assert!(p.exists("build/deps/vcpkg.json"));
+    assert!(!p.exists("build/environment"));
+    ok(run(&build).env("SLURM_JOB_ID", "123"));
+    let spack = "build/environment/hpc/deps/spack.yaml";
+    assert!(
+        fs::read_to_string(p.dir.join(spack))
+            .unwrap()
+            .contains("hdf5+mpi")
+    );
+    let report = "build/environment/hpc/release/build-report.json";
+    let recorded: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    assert_eq!(recorded["environment"], "hpc");
+    ok(run(&build)
+        .env("SLURM_JOB_ID", "123")
+        .env("EASYPP_ENVIRONMENT", "lab"));
+    assert!(p.exists("build/environment/lab/deps/vcpkg.json"));
+    ok(
+        run(&["deps", "add", "--spack", "fmt", "--environment", "hpc"])
+            .env("EASYPP_ENVIRONMENT", "lab"),
+    );
+    let conf = fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    assert!(conf.contains("spack = [\"zlib\", \"fmt\"]"), "{conf}");
+    p.remove("tools/spack");
+    ok(run(&[
+        "build",
+        "--release",
+        "--environment",
+        "local",
+        "--no-provision",
+    ])
+    .env("EASYPP_ENVIRONMENT", "hpc")
+    .env("LMOD_CMD", "/missing"));
+    let frozen = run(&["build", "--release", "--frozen", report])
+        .output()
+        .unwrap();
+    assert!(
+        !frozen.status.success() && text(&frozen).contains("environment"),
+        "{}",
+        text(&frozen)
+    );
+    let unknown = run(&["build", "--environment", "../bad"]).output().unwrap();
+    assert!(!unknown.status.success() && text(&unknown).contains("unknown environment"));
+    p.remove(spack);
+    let stale = run(&["build", "--environment", "hpc", "--no-provision"])
+        .output()
+        .unwrap();
+    assert!(
+        !stale.status.success() && text(&stale).contains("Spack"),
+        "{}",
+        text(&stale)
+    );
+}

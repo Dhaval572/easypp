@@ -17,6 +17,8 @@ struct Library {
     #[serde(default)]
     packages: super::Packages,
     #[serde(default)]
+    environment: BTreeMap<String, super::Environment>,
+    #[serde(default)]
     target: BTreeMap<String, super::TargetPackages>,
     #[serde(default)]
     compile: Vec<CompileRule>,
@@ -29,11 +31,12 @@ struct Library {
 pub struct Sources<'a> {
     root: &'a Path,
     config: Configuration,
+    environment: Option<String>,
     libraries: Vec<(PathBuf, Dependencies)>,
 }
 
 pub fn read_with_libraries(root: &Path, userspace: bool) -> Result<Configuration, String> {
-    let sources = Sources::load(root, read(root)?, userspace)?;
+    let sources = Sources::collect(root, read(root)?, userspace, None)?;
     if userspace {
         sources.resolve(|_, _| Ok(None))
     } else {
@@ -43,13 +46,28 @@ pub fn read_with_libraries(root: &Path, userspace: bool) -> Result<Configuration
 
 impl<'a> Sources<'a> {
     pub fn new(root: &'a Path) -> Result<Self, String> {
-        Self::load(root, read(root)?, true)
+        Self::collect(root, read(root)?, true, None)
     }
 
-    pub fn load(root: &'a Path, config: Configuration, userspace: bool) -> Result<Self, String> {
+    pub fn for_environment(
+        root: &'a Path,
+        mut config: Configuration,
+        environment: Option<&str>,
+    ) -> Result<Self, String> {
+        config.apply_environment(environment)?;
+        Self::collect(root, config, true, environment)
+    }
+
+    fn collect(
+        root: &'a Path,
+        config: Configuration,
+        userspace: bool,
+        environment: Option<&str>,
+    ) -> Result<Self, String> {
         let mut sources = Self {
             root,
             config,
+            environment: environment.map(str::to_owned),
             libraries: Vec::new(),
         };
         for base in [layout::LIBS_DIR, layout::THIRDPARTY_DIR] {
@@ -73,6 +91,13 @@ impl<'a> Sources<'a> {
         let path = staged.unwrap_or_else(|| self.root.join(dir)).join(FILE);
         let mut library: Library = read_file(&path)?;
         validate_sources(&path, &library.dependencies)?;
+        // A library may adapt its requirements, never the application's scheduler or modules.
+        if let Some(name) = &self.environment
+            && let Some(profile) = library.environment.remove(name)
+            && let Some(packages) = profile.packages
+        {
+            library.packages = packages;
+        }
         for (kind, specs) in library.packages {
             self.config.packages.entry(kind).or_default().extend(specs);
         }

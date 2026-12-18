@@ -125,7 +125,23 @@ impl Config {
         Ok((document.to_string(), true))
     }
 
-    pub fn read(root: &Path) -> Result<Option<Self>, String> {
+    pub fn read(root: &Path, environment: Option<&str>) -> Result<Option<Self>, String> {
+        if let Some(name) = environment {
+            if name == "local" {
+                return Ok(None);
+            }
+            let settings = easypp_core::project_config::read(root)?
+                .environment
+                .remove(name)
+                .ok_or_else(|| format!("unknown environment {name:?} in easypp.conf"))?
+                .settings;
+            let source = format!("easypp.conf: environment.{name}");
+            let config: Self = settings.try_into().map_err(|e| format!("{source}: {e}"))?;
+            return config
+                .validate()
+                .map(Some)
+                .map_err(|e| e.replace(CONFIG, &source));
+        }
         match fs::read_to_string(root.join(CONFIG)) {
             Ok(text) => Self::parse(&text).map(Some),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -134,8 +150,12 @@ impl Config {
     }
 
     fn parse(text: &str) -> Result<Self, String> {
-        let mut config: Self =
-            toml::from_str(text).map_err(|error| format!("{CONFIG}: {error}"))?;
+        let config: Self = toml::from_str(text).map_err(|error| format!("{CONFIG}: {error}"))?;
+        config.validate()
+    }
+
+    fn validate(self) -> Result<Self, String> {
+        let mut config = self;
         for name in &config.lmod.modules {
             if !valid_name(name) || !name.contains('/') {
                 return Err(format!("{CONFIG}: invalid Lmod module name {name:?}"));

@@ -309,10 +309,15 @@ fn provenance_tracks_actual_build_and_source_changes() {
 fn slurm_accounting_separates_repeated_job_ids_by_cluster() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("cluster-history");
+    p.write(
+        "easypp.conf",
+        "[environment.hpc.slurm]\nnodes = 3\ncpus_per_task = 6\n",
+    );
     p.write("src/bin/check.c", "int main(void){return 0;}");
     p.write(
         "tools/sbatch",
         r#"#!/bin/sh
+case "$*" in *--cpus-per-task=6*) ;; *) exit 5 ;; esac
 case "$*" in *--array=*) id=51 ;; *) id=50 ;; esac
 if [ "$SITE" = iris ]; then echo "$id;iris"; else echo "$id"; fi
 "#,
@@ -368,6 +373,7 @@ echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
         assert_eq!(task["usage"]["steps"]["0"]["max_rss"], rss);
         assert_eq!(job["preparation"]["execution"]["usage"]["cluster"], cluster);
         assert_eq!(job["submission"]["build_cluster"], cluster);
+        assert_eq!(job["submission"]["project_environment"], "hpc");
     }
     // A login node may only return accounting for its own cluster.
     p.write("tools/sacct", "#!/bin/sh\necho '51_0|FAILED|1:0|20|0||1|easypp|aion'\necho '51_0.0|FAILED|1:0|20|0|21K|1|easypp|aion'\n");

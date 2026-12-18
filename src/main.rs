@@ -136,7 +136,16 @@ fn run() -> Result<ExitCode, String> {
             array,
             program,
         } => {
-            let id = experiment::submit(build.submission(backend, array, program, env)?)?;
+            let mut request = build.submission(backend, array, program, env)?;
+            if request.environment.is_none() {
+                let current = std::env::current_dir().map_err(|e| e.to_string())?;
+                request.environment = invocation_env::assignments(
+                    layout::find_root(&current).ok().as_deref(),
+                    request.env_file.as_deref(),
+                )?
+                .remove(project_config::ENVIRONMENT);
+            }
+            let id = experiment::submit(request)?;
             println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }
@@ -236,6 +245,7 @@ fn run_action(
         }
         return Ok(ExitCode::SUCCESS);
     }
+    let requested = build.environment.clone();
     let mut opts = Options::try_from(build)?;
     opts.explain = matches!(action, Actions::Build { explain: true, .. });
     #[cfg(not(target_os = "linux"))]
@@ -311,6 +321,27 @@ fn run_action(
 
     // Everything below works from the project root, with paths relative to it.
     easypp_deps::system::validate_header_providers()?;
+    if !matches!(action, Actions::Watch) {
+        #[cfg(not(target_os = "linux"))]
+        let slurm = false;
+        #[cfg(target_os = "linux")]
+        let slurm = matches!(
+            action,
+            Actions::Run {
+                backend: Some(cli::Backend::Slurm),
+                ..
+            }
+        );
+        if let Ok(root) = layout::find_root(&invoked_from) {
+            opts.environment =
+                project_config::select_environment(&root, requested.as_deref(), slurm)?;
+            if opts.verbose
+                && let Some(name) = &opts.environment
+            {
+                ui::status("Environment", name);
+            }
+        }
+    }
     if let Actions::Doctor { explain } = action {
         let ok = match &opts.board {
             Some(board) => doctor::board(&invoked_from, board)?,
@@ -343,7 +374,7 @@ fn run_action(
         } else if let Some(plan) = slurm::prepared(&root)? {
             return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
         } else if *backend != Some(cli::Backend::Local)
-            && let Some(status) = slurm::run(&root, backend.is_some())?
+            && let Some(status) = slurm::run(&root, backend.is_some(), opts.environment.as_deref())?
         {
             return Ok(process::exit_code(status));
         }
@@ -509,6 +540,7 @@ fn run_action(
     #[cfg(target_os = "linux")]
     if prepare_host
         && !matches!(action, Actions::Install { .. })
+        && opts.environment.as_deref() != Some("local")
         && let Some(executables) = &selection.userspace
     {
         hpc::resolve(&root, executables, &opts)?;
@@ -530,7 +562,7 @@ fn run_action(
 
     if matches!(action, Actions::Watch) {
         opts.release_project();
-        watch::run(&root, &mut opts);
+        watch::run(&root, &mut opts, requested.as_deref());
         return Ok(ExitCode::SUCCESS);
     }
     if let Actions::Deps { action } = action {
@@ -698,7 +730,9 @@ fn build_project<'a>(
 ) -> Result<builder::BuildResult<'a>, String> {
     let result = builder::build(project, opts, targets, libraries)?;
     #[cfg(target_os = "linux")]
-    hpc::record(&project.root)?;
+    if opts.environment.is_none() && slurm::experiment_bundle(&project.root).is_none() {
+        hpc::record(&project.root)?;
+    }
     Ok(result)
 }
 

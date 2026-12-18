@@ -155,7 +155,7 @@ pub fn resolve(
     if let Some(prefix) = crate::slurm::easybuild_prefix(root)? {
         environment.set("EASYBUILD_PREFIX", prefix);
     }
-    if let Some(config) = Config::read(root)? {
+    if let Some(config) = Config::read(root, opts.environment.as_deref())? {
         config.replay(&mut environment, opts.provision.then_some(root))?;
     }
     // Probe once, after the pinned stack has become the process environment.
