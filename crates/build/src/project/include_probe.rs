@@ -241,6 +241,7 @@ impl ProbeCache {
         let mut key = DefaultHasher::new();
         self.context.hash(&mut key);
         args.hash(&mut key);
+        easypp_core::toolchain::response_files(args).hash(&mut key);
         self.toolchains
             .entry(args[0].clone())
             .or_insert_with(|| process::program_identity(&args[0]))

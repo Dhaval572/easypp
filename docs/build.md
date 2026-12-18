@@ -454,6 +454,10 @@ To select the settings from a separate file for one build, run
   times with the start of that command. On Unix, Easypp also checks inode
   change times for ordinary source files, so restoring their modification
   times usually still triggers a rebuild.
+- Easypp tracks compiler and linker response files such as `@flags.rsp`
+  and `-Wl,@link.rsp`, including nested references with shell-style quoting.
+  Changing a linker response file alone triggers a relink. Build reports
+  record the paths and SHA-256 digests so `--frozen` detects edits.
 - Adding a header beside the source that includes it or directly inside an
   explicit include directory can change which header the compiler selects.
   Easypp checks those directories even if the previous depfile omitted the

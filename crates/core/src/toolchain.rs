@@ -303,6 +303,64 @@ pub fn resolved_search_paths() -> &'static BTreeMap<&'static str, Vec<Option<Pat
     &PATHS
 }
 
+/// Drivers and linkers expand @files without mentioning them in depfiles.
+/// Hash their contents, including nested references, without recording flags.
+pub fn response_files(
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+) -> BTreeMap<PathBuf, Option<String>> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    fn collect(arg: &str, pending: &mut Vec<PathBuf>) {
+        let mut add = |value: &str| {
+            if let Some(path) = value.strip_prefix('@').filter(|p| !p.is_empty()) {
+                pending.push(PathBuf::from(path));
+            }
+        };
+        if let Some(flags) = arg.strip_prefix("-Wl,") {
+            flags.split(',').for_each(add);
+        } else {
+            add(arg);
+        }
+    }
+
+    let mut pending = Vec::new();
+    for arg in args {
+        if let Some(value) = arg.as_ref().to_str() {
+            collect(value, &mut pending);
+        }
+    }
+    let mut files = BTreeMap::new();
+    while let Some(path) = pending.pop() {
+        if files.contains_key(&path) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        let digest = crate::generated::open_regular(&path)
+            .and_then(|mut file| file.read_to_end(&mut bytes))
+            .ok()
+            .map(|_| format!("{:x}", Sha256::digest(&bytes)));
+        if digest.is_some()
+            && bytes.contains(&b'@')
+            && let Some(nested) = shlex::split(&String::from_utf8_lossy(&bytes))
+        {
+            for arg in nested {
+                collect(&arg, &mut pending);
+            }
+        }
+        files.insert(path, digest);
+    }
+    files
+}
+
+pub fn host_response_files() -> BTreeMap<PathBuf, Option<String>> {
+    let drivers = [Lang::C, Lang::Cpp]
+        .into_iter()
+        .flat_map(|lang| host(lang).args());
+    let flags = FLAGS.as_ref().ok().into_iter().flatten().flatten();
+    response_files(drivers.chain(flags))
+}
+
 pub fn environment_identity() -> &'static str {
     static IDENTITY: LazyLock<String> = LazyLock::new(|| {
         let mut parts = Vec::new();

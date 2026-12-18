@@ -203,6 +203,7 @@ impl Snapshot {
             toolchain::host(lang).identity().hash(&mut key);
         }
         toolchain::environment_identity().hash(&mut key);
+        toolchain::host_response_files().hash(&mut key);
         let dirs = self
             .include_dirs
             .iter()

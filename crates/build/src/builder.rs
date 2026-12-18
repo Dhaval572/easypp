@@ -987,12 +987,17 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
         || format!("{:?}", cmd.iter().map(AsRef::as_ref).collect::<Vec<_>>()),
         |text| text.join("\n"),
     );
-    format!(
-        "{}\n{}\n{}",
-        program,
-        toolchain::environment_identity(),
-        arguments
-    )
+    let mut stamp = format!(
+        "{program}\n{}\n{arguments}",
+        toolchain::environment_identity()
+    );
+    let files = toolchain::response_files(&cmd[1..]);
+    if !files.is_empty() {
+        let mut hash = DefaultHasher::new();
+        files.hash(&mut hash);
+        stamp.push_str(&format!("\nresponses={:016x}", hash.finish()));
+    }
+    stamp
 }
 
 pub fn up_to_date(

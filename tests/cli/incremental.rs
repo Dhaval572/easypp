@@ -853,3 +853,62 @@ esac
     );
     assert!(!run().contains("Compiling"));
 }
+
+#[test]
+fn response_files_invalidate_compiles_links_and_frozen_reports() {
+    let p = Project::temporary("response-files");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nint main(void){printf(\"value=%d\\n\",VALUE);}\n",
+    )
+    .write("flags.rsp", "@'nested flags.rsp'\n")
+    .write("nested flags.rsp", "-DVALUE=11\n")
+    .write("link.rsp", "--build-id=sha1\n");
+    let invoke = |args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CFLAGS", "@flags.rsp")
+            .env("LDFLAGS", "-Wl,@link.rsp")
+            .env("CCACHE_DISABLE", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = || {
+        let out = invoke(&["run", "--release"]);
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    assert!(run().contains("value=11"));
+    assert!(!run().contains("Compiling"));
+    p.write("nested flags.rsp", "-DVALUE=42\n");
+    let changed = run();
+    assert!(changed.contains("value=42"), "{changed}");
+    assert!(!run().contains("Compiling"));
+    p.write("link.rsp", "--build-id=none\n");
+    let relink = run();
+    assert!(
+        relink.contains("Linking") && !relink.contains("Compiling"),
+        "{relink}"
+    );
+    assert!(!run().contains("Linking"));
+    let out = invoke(&["build", "--release", "--report"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let report = "build/release/build-report.json";
+    assert!(
+        !fs::read_to_string(p.dir.join(report))
+            .unwrap()
+            .contains("-DVALUE=")
+    );
+    let frozen = || invoke(&["build", "--release", "--frozen", report]);
+    assert!(frozen().status.success());
+    p.write("nested flags.rsp", "-DVALUE=73\n");
+    let changed = frozen();
+    assert!(
+        !changed.status.success() && text(&changed).contains("response_files"),
+        "{}",
+        text(&changed)
+    );
+    p.remove("flags.rsp");
+    assert!(!invoke(&["build", "--release"]).status.success());
+}
