@@ -94,7 +94,7 @@ def installed(prefix, args):
     return [(s.st_ino, s.st_ctime_ns) for s in map(Path.stat, paths)]
 
 
-def validate_zlib(program, project, env, args, tool, phase):
+def validate_zlib(program, project, env, args, binary, tool, phase):
     root = Path(env["EASYBUILD_PREFIX"]) / "software" / args.module
     (depfile,) = project.rglob("*.d")
     if str(root / "include/zlib.h") not in depfile.read_text():
@@ -104,7 +104,7 @@ def validate_zlib(program, project, env, args, tool, phase):
     if tool == "shell":
         cmd = ["bash", "-c", 'module load "$1" && exec "$2"', "launch", args.module, program]
     else:
-        cmd = [args.easypp, "run", "--release", "--jobs", "2", "--no-provision"]
+        cmd = [binary, "run", "--release", "--jobs", "2", "--no-provision"]
     output = command(cmd, project, env).splitlines()[-1]
     if program.stat().st_mtime_ns != stamp or output != args.case.expected:
         raise ValueError(f"unexpected relink or runtime result: {output}")
@@ -121,6 +121,7 @@ def validate_zlib(program, project, env, args, tool, phase):
 
 def sample(tool, phase, env, args):
     case = args.case
+    binary = args.baseline if tool == "baseline" else args.easypp
     with tempfile.TemporaryDirectory() as work:
         project = Path(work)
         shutil.copytree(case.fixture / "src", project / "src")
@@ -139,28 +140,37 @@ def sample(tool, phase, env, args):
             ]
             program = project / case.name
         else:
-            if tool == "pinned":
+            if tool != "discover":
                 shutil.copy(case.fixture / "hpc.conf", project)
-            cmd = [args.easypp, "build", "--release", "--jobs", "2"]
+            cmd = [binary, "build", "--release", "--jobs", "2"]
             if phase == "reuse":
                 cmd.append("--no-provision")
             program = project / "build/release/bin" / case.name
 
         clean = dict(env, XDG_CACHE_HOME=str(project / ".cache"))
-        start = time.perf_counter_ns()
-        command(cmd, project, clean)
-        ms = (time.perf_counter_ns() - start) / 1e6
+
+        def timed_build():
+            start = time.perf_counter_ns()
+            command(cmd, project, clean)
+            return (time.perf_counter_ns() - start) / 1e6
+
+        row = dict(phase=phase, tool=tool, ms=timed_build())
+        if args.baseline and phase == "reuse":
+            stamp = program.stat().st_mtime_ns
+            row["unchanged_ms"] = timed_build()
+            if program.stat().st_mtime_ns != stamp:
+                raise ValueError("unexpected relink on unchanged project")
         if tool == "discover":
             config = tomllib.loads((project / "hpc.conf").read_text())
             if config["lmod"]["modules"] != [args.module]:
                 raise ValueError(config)
         if case == ZLIB:
-            result = validate_zlib(program, project, clean, args, tool, phase)
-            return dict(phase=phase, tool=tool, ms=ms, **result)
-        output = command([program], project, clean)
-        if output != case.expected:
-            raise ValueError(output)
-        return dict(phase=phase, tool=tool, ms=ms, output=output)
+            row.update(validate_zlib(program, project, clean, args, binary, tool, phase))
+        else:
+            row["output"] = command([program], project, clean)
+            if row["output"] != case.expected:
+                raise ValueError(row)
+        return row
 
 
 def block(number, install_order, reuse_order, args):
@@ -187,6 +197,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--easypp", type=Path, default=REPO / "target/release/easypp")
+    parser.add_argument("--baseline", type=Path, help="compare two pinned easypp binaries")
     parser.add_argument("--smoke", action="store_true", help="run only the unmeasured block")
     parser.add_argument("--case", choices=["philox", "roundtrip"], default="philox")
     parser.add_argument("--config-guess", type=Path, help="GNU config.guess for the zlib recipe")
@@ -198,6 +209,8 @@ def main():
     if args.case == ZLIB and (not args.config_guess or sha(args.config_guess) != GUESS_SHA):
         parser.error("provide the config.guess pinned by EasyBuild 5.4.2")
     args.easypp = args.easypp.resolve()
+    if args.baseline:
+        args.baseline = args.baseline.resolve()
     if sha(args.archive) != args.case.checksum:
         parser.error(f"archive does not match {args.recipe}")
     if not os.getenv("LMOD_CMD") or os.getenv("LOADEDMODULES"):
@@ -218,8 +231,12 @@ def main():
         if args.case == ZLIB:
             meta["gcc"] = command(["gcc", "--version"], cwd, env).splitlines()[0]
             meta["config_guess_sha256"] = GUESS_SHA
-    pair = ("shell", "pinned")
-    reuse = (*pair, "discover") if args.case == PHILOX else pair
+    if args.baseline:
+        meta["baseline_sha256"] = sha(args.baseline)
+        pair = reuse = ("baseline", "pinned")
+    else:
+        pair = ("shell", "pinned")
+        reuse = (*pair, "discover") if args.case == PHILOX else pair
     block(0, pair, reuse, args)
     if args.smoke:
         return

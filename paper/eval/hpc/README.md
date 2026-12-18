@@ -4,8 +4,9 @@ The MPI and storage comparisons on 18 December 2026 used easypp at
 `83b869fecf4edfd7b4f22ea75489568abd656aea` and the example catalog at
 `2c3b92ab9e715a695cbdf93c5406b71ecc69b38a`. The Random123 and zlib
 comparisons used the same binary at checkouts `dfe7dcb` and `83ae25d`,
-respectively. The JSON files record the SHA-256 of the release executable.
-The paper reads all four files directly.
+respectively. The follow-up experiment pairs that binary with revision
+`94bb577`. The JSON files record the SHA-256 of each release executable.
+The paper reads the observations directly.
 Run `typst compile paper/main.typ paper/easypp.pdf` from the repository root
 to render the archived measurements without running any experiments.
 
@@ -148,3 +149,40 @@ python3 -B paper/eval/hpc/modules.py --case roundtrip \
   program rejects any difference between the decoded and original bytes.
   The test requires the module-aware launch to report 1.3.2 for both
   versions. It records the direct launch result as a host-dependent control.
+
+## Paired performance comparison
+
+The files `philox-paired.json` and `roundtrip-paired.json` compare the
+pre-change executable (`baseline`) with the optimized executable (`pinned`).
+Both read the same pinned `hpc.conf`. The earlier comparisons against Make
+remain separate. To reproduce the follow-up from the repository root,
+build both revisions in temporary worktrees using the same Rust toolchain.
+The commands assume the Bash environment described above. Set `sources`
+to a directory containing the three verified files downloaded above.
+
+```bash
+work=$(mktemp -d)
+for rev in 83b869f 94bb577; do
+  git worktree add --detach "$work/$rev" "$rev"
+  cargo build --locked --release --manifest-path "$work/$rev/Cargo.toml" \
+    --target-dir "$work/target"
+  cp "$work/target/release/easypp" "$work/easypp-$rev"
+  git worktree remove "$work/$rev"
+done
+pair=(--baseline "$work/easypp-83b869f" --easypp "$work/easypp-94bb577")
+python3 -B paper/eval/hpc/modules.py "${pair[@]}" --archive "$sources/7f2371b.tar.gz" \
+  > "$work/philox-paired.json"
+python3 -B paper/eval/hpc/modules.py "${pair[@]}" --case roundtrip \
+  --archive "$sources/zlib-1.3.2.tar.gz" --config-guess "$sources/config.guess" \
+  > "$work/roundtrip-paired.json"
+```
+
+Each package has one discarded warm-up block and 12 measured blocks.
+Within each block both binaries independently install the package, build
+a fresh project against the installation and immediately repeat the
+latter command with no edits. Order is balanced separately for the
+installation and reuse phases. Both start with the prefix's module
+directory first on `MODULEPATH`. The unchanged build retains its project
+and user discovery caches. Its wall time is `unchanged_ms` in the reuse
+row. The script checks the executable modification time, installed file
+identities and application results outside the timed commands.
