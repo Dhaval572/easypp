@@ -471,6 +471,16 @@ fn run_action(
         watch::run(&root, &mut opts);
     }
     opts.lock_project(&root)?;
+    // A concurrent local task may have published the launch plan while
+    // we waited. Recheck before installing dependencies or running hooks.
+    #[cfg(target_os = "linux")]
+    if let Actions::Run { program: args, .. } = &action
+        && slurm::experiment_bundle(&root).is_some()
+        && let Some(plan) = slurm::prepared(&root)?
+    {
+        opts.release_project();
+        return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
+    }
     match action {
         Actions::Deps { action } => {
             let (references, args) = match action {
@@ -761,22 +771,6 @@ fn run_bin(
     invoked_from: &Path,
     debug: bool,
 ) -> Result<ExitCode, String> {
-    // A concurrent local worker may have finished while we waited on the build lock.
-    #[cfg(target_os = "linux")]
-    if !debug
-        && slurm::experiment_bundle(&project.root).is_some()
-        && let Some(plan) = slurm::prepared(&project.root)?
-    {
-        opts.release_project();
-        return launch_program(
-            &project.root,
-            &plan.executable,
-            plan.qml,
-            None,
-            args,
-            invoked_from,
-        );
-    }
     let target = pick_target(project, args.name.as_deref(), debug)?;
     let _built = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let exe = builder::exe_path(opts, target);

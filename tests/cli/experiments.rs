@@ -667,6 +667,31 @@ int main(void) {
 }
 
 #[test]
+fn concurrent_local_tasks_plan_generators_only_once() {
+    if !have("python3") {
+        return;
+    }
+    let p = Project::temporary("batch-generator");
+    p.write("src/bin/check.c", "int main(void) { return 0; }");
+    // An untracked plan runs on every discovery. Only the worker building
+    // the shared launch plan should discover this project.
+    p.write(
+        "easypp/generate.py",
+        r#"from pathlib import Path
+Path("build/planned").touch(exist_ok=False)
+print("[]")
+"#,
+    );
+    let id = submit(&p, &["--backend", "local", "--array", "0-3%4", "--release"]);
+    for i in 0..4 {
+        wait(&p, &format!("{id}_{i}"), "COMPLETED");
+    }
+    let builds = cache_dirs(&p.dir.join(".easypp-experiments"));
+    assert_eq!(builds.len(), 1);
+    assert!(builds[0].join("build/planned").is_file());
+}
+
+#[test]
 fn arrays_share_inputs_and_builds_but_keep_private_output() {
     use std::os::unix::fs::MetadataExt;
     let p = Project::temporary("batch-sharing");
