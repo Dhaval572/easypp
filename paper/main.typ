@@ -1,9 +1,8 @@
-// Folders, Not Build Files: a zero-configuration C++ build tool for teaching — draft
 // Build from the repository root: typst compile paper/main.typ paper/easypp.pdf
-// Blockfall data: eval/results.txt. KMines line counts: eval/kmines-lines.txt.
+// Blockfall data: eval/results.txt. KMines: eval/kmines-lines.txt. HPC: eval/hpc/.
 
 #set document(
-  title: "Folders, Not Build Files: A Zero-Configuration C++ Build Tool for Teaching",
+  title: "From the Classroom to MPI: Evaluating Convention-Based C++ Builds with easypp",
   author: "Tomaz Canabrava",
 )
 #set page(paper: "a4", margin: (x: 2.2cm, y: 2.5cm), numbering: "1")
@@ -21,9 +20,9 @@
 #let easypp = [_easypp_]
 
 #align(center)[
-  #text(17pt, weight: "bold")[Folders, Not Build Files]
+  #text(17pt, weight: "bold")[From the Classroom to MPI]
   #v(0.2em)
-  #text(13pt)[A Zero-Configuration C++ Build Tool for Teaching]
+  #text(13pt)[Evaluating Convention-Based C++ Builds with #easypp]
   #v(0.8em)
   Tomaz Canabrava
   #v(0.2em)
@@ -33,59 +32,53 @@
 #v(1em)
 
 #block(inset: (x: 1.5em))[
-  *Abstract.* Building a multi-file C++ program usually asks a beginner to
-  describe the same dependency in source code and in a build language. We present
-  #easypp, a Linux build tool that discovers targets from folders and dependencies
-  from includes and imports. It uses Clang, C++23, strict warnings, and debug
-  sanitizers by default. Projects can record package versions in a Conan
-  manifest. Target definitions still come from the source tree.
+  *Abstract.* How much build configuration can C++ projects omit when
+  their directory layout identifies targets and their includes identify
+  dependencies? We evaluate #easypp on a 12-target SDL2 game and two
+  numerical MPI programs. The game builds without the 25–38 lines in our
+  Make, CMake and Meson descriptions. After a library extraction, only
+  #easypp passes the tests without a build-file edit.
 
-  In a controlled comparison on a 12-target SDL2 game, CMake, Meson and Make
-  require 25–38 lines of build code to match #easypp's configuration. Extracting
-  a library without editing the build description produces a link error in all
-  three baselines. #easypp builds and runs the tests. Separate examples exercise
-  upstream KDE and GNOME applications, Conan package selection, C++ modules,
-  Qt Quick, ARM64 Linux and bare-metal firmware in QEMU, and MPI, OpenMP and
-  CUDA on a Slurm cluster.
-  The results describe configuration burden and compiler feedback. A classroom
-  study would be needed to assess effects on learning.
+  On one Linux host, two-rank MPI runs produced matching numerical output
+  across #easypp, Make with `mpicxx` and CMake with Ninja. For the MPI
+  program using FFTW and HDF5, median fresh builds took 1224 ms with
+  #easypp, 865 ms with Make and 1915 ms with CMake including configuration.
+  Ninja had the lowest median time on unchanged trees. In an offline
+  Slurm submission experiment, eight revisions sharing a 16 MiB file
+  occupied 41.4 MiB with #easypp, 128.1 MiB with full copies and 16.0 MiB
+  with hard-linked rsync snapshots. The #easypp total includes a frozen
+  worker. These measurements concern build and submission costs. Learning
+  outcomes and multi-node performance remain open questions.
 ]
 
 = Introduction <sec-intro>
 
-A companion study of C++ teaching in European universities found that
-newcomers face a choice no other popular language imposes. They must pick a
-compiler, a build system, a package manager and an editor, and nothing official
-ties these into one path @canabrava2026. The language's "Get Started" page links to
-services that no longer exist @isocpp-get-started. Some courses answer by teaching
-inside an IDE that has its own project format, such as Code::Blocks with a bundled
-compiler @mimuw-pk @wroclaw-cpp @kielce-po1. The JetBrains 2025 survey of C++
-developers does not show Code::Blocks among the IDEs in use, so its share is at most
-2% @jetbrains2025. Students thus learn a build workflow they will not meet at work. Courses that teach
-industry practice instead must teach CMake, a second language with its own
-vocabulary of targets, visibility keywords and generators @cmake-docs.
+A C++ course must choose a compiler, editor and build workflow before
+students can compile their first program @canabrava2026. Some courses
+use an IDE project format, such as Code::Blocks with a bundled compiler
+@mimuw-pk @wroclaw-cpp @kielce-po1. A course using CMake introduces a
+second language with its own vocabulary of targets, visibility keywords
+and generators @cmake-docs.
 
 Rust shows that another path exists. `cargo new` creates a project, and Cargo
 discovers binaries in `src/bin/` and tests in `tests/` without being told
-@cargo-targets @rust-book. Compiler warnings are on by default. A student's first
-multi-file program needs no build knowledge at all.
+@cargo-targets @rust-book. How far can C++ courses take this approach?
+An MPI assignment provides a demanding test. Students need a compatible
+library stack and a way to launch ranks. For queued work, they also need
+to know which revision ran if they edited the program after submission.
 
-This paper asks how far the same idea goes in C++. Our contributions are:
+We examine three questions. How much configuration does a fixed layout
+replace? What build cost accompanies dependency discovery? What does it
+cost to preserve the inputs of queued experiments? We contribute
 
 + #easypp, a Linux build tool that derives targets and dependencies from
   folders, includes and imports. It supplies defaults for compilation,
   testing and framework code generation (@sec-design).
-+ A comparison of the main C++ build and project tools along the axes that matter
-  to a beginner (@sec-landscape).
-+ Measurements on a 12-target game against CMake, Meson and Make. We measure build-code
-  size, the cost of a typical change, the behaviour of each tool's defaults, and
-  build time (@sec-eval). All scripts and build files are published with the
-  tool.
-+ Capability demonstrations extending from upstream desktop applications
-  and profile-specific Conan dependencies to C++ modules, QEMU targets and
-  Slurm launches (@sec-kmines, @sec-capabilities, @sec-hpc-checks).
-+ An argument, with its limits, for why this simplifies teaching (@sec-teaching,
-  @sec-limits).
++ A comparison of project tools (@sec-landscape) and a controlled change
+  to a game built with CMake, Meson, Make and #easypp (@sec-eval).
++ Paired measurements of fresh and incremental MPI builds (@sec-mpi)
+  and a comparison of four input retention policies (@sec-retention).
+  We publish the baselines, scripts and individual observations.
 
 = The C++ build landscape <sec-landscape>
 
@@ -115,14 +108,11 @@ writing their first program with more than one file.
   (@sec-eval); the other rows come from each tool's documentation.],
 ) <tab-landscape>
 
-All of the general-purpose tools share one property. Even inside a single project,
-the relationship "this program uses that library" is written twice: once in the
-source as an `#include`, and once in the build description. Package managers do
-not remove the second copy. They add a third place, the manifest, for external
-packages. Every one of these tools rightly favours explicitness, because it has to scale
-to large codebases with generated code, many platforms and many configurations.
-A first-year course has none of those. Its projects are small and live on one
-machine. Many of its students do not yet know what a linker is.
+In our baselines the source names a header and the build description
+names the library providing its symbols. The two declarations carry
+different information. Explicit build graphs can select between providers,
+encode visibility and enforce architectural boundaries. #easypp trades
+some of that flexibility for a fixed layout and a set of resolution rules.
 
 = Design of easypp <sec-design>
 
@@ -182,10 +172,10 @@ preprocessor. It does evaluate `#if`, `#ifdef` and `#elif` with three-valued
 logic: macros known to be defined with clang on Linux are true, those of other
 platforms and compilers (`_WIN32`, `__APPLE__`, `_MSC_VER`) are false, and
 everything else is unknown. Only blocks that are certainly off are skipped, so
-header guards and feature macros keep working. An `#include` written with a
-macro cannot be followed and gets a warning. For student code this
-approximation errs in the safe direction: the worst case is an extra library on
-the link line.
+header guards and feature macros keep working. Macro-expanded includes
+trigger a compiler dependency probe with the component's include paths.
+Conditional compilation and ambiguous header providers can still lead to
+unnecessary or missing dependencies.
 
 == System libraries
 
@@ -342,15 +332,14 @@ memory map when students reach firmware.
 
 == Building and running on a Slurm cluster <sec-hpc>
 
-Cluster toolchains can be supplied through environment modules. #easypp
-uses the active compiler and library environment, including `CC`, `CXX`
-and pkg-config search paths. When a project needs CUDA or MPI and the
-active environment lacks it, #easypp probes compatible visible Lmod modules
-while preserving the loaded stack @lmod-user. A successful build records
-newly loaded module names in `hpc.conf`. Subsequent invocations replay the
-file. If a project lists EasyBuild recipes and the associated modules are
-unavailable, #easypp uses EasyBuild to provision those explicit recipes
-under the user's prefix @easybuild-usage.
+On a cluster, Lmod selects the active software stack, EasyBuild installs
+packages from recipes and Slurm allocates resources @lmod-user
+@easybuild-usage @slurm-quickstart. #easypp uses all three. It inherits
+`CC`, `CXX` and pkg-config search paths, probes visible modules for
+missing dependencies and rejects candidates that unload an active module.
+With provisioning enabled it can also request a compatible EasyBuild
+recipe. A project can record module and recipe choices in `hpc.conf`.
+Installed packages remain in the site or user prefix across submissions.
 
 Slurm provides the allocation @slurm-quickstart. Inside an existing
 allocation, the first native `easypp run` creates `run.slurm` in the
@@ -360,21 +349,32 @@ asks `srun` for the allocation's task count when the project includes
 task. A process already in a Slurm step runs its program directly, so MPI
 ranks can share the build and avoid launching nested steps.
 
+Batch submission raises a separate question. Slurm transfers the batch
+script, while files named by the script ordinarily remain in place
+@sbatch. A queued compilation can therefore see a later source revision.
+`easypp submit` captures the project inputs and a copy of the running
+worker. The first copy of each file goes into a private store indexed by
+its SHA-256 digest and executable permission. Subsequent snapshots link
+to matching objects. Each task has a private working directory.
+
+For an array, #easypp submits a preparation job and an array with an
+`afterok` dependency @sbatch @ulhpc-arrays. Compatible tasks can reuse
+the prepared executable. A different CPU or toolchain can require another
+build. The history records the source digest, launch files, attempts and
+available accounting data. External libraries and the inherited shell
+environment can still change between submission and execution.
+
 == A per-project cache <sec-cache>
 
-Discovery has a fixed cost that does not depend on the project. On the evaluation
-machine, four runs of clang to read its search paths take about 64 ms, and reading
-the pkg-config index takes about 20 ms. #easypp therefore keeps a cache in
+Compiler and package discovery incur work even for a small project.
+#easypp keeps a cache in
 `build/easypp.db`, an embedded SQLite-compatible database (Turso). It stores the
 system description, which library each system header maps to, each package's
-flags, and the `#include` list of every project file. The system part is checked
-against a fingerprint: the modification times of clang, clang++ and pkg-config and
-of include, library and pkg-config folders, plus the pkg-config search path
-and the selected Conan profile's generated `.pc` timestamps. Installing
-or removing a package changes at least one of these, and then the system is
-detected again. Include lists are reused while a file's modification time and size
-are unchanged. Everything is read in one pass at start-up, and only changes are
-written back, in one transaction.
+flags, and the `#include` list of each scanned source file. Native builds
+can also reuse host discovery across projects. A fingerprint covers the
+compiler environment, search paths and package metadata. A mismatch
+triggers rediscovery. Checksums on individual records allow the tool to
+discard damaged entries.
 
 The first build pays to populate the cache. Later builds reuse the cached
 metadata while its fingerprint remains current. If the cache cannot be
@@ -463,12 +463,12 @@ and framework generators (`easypp-deps`), project discovery and incremental
 compilation (`easypp-build`), firmware and kernel targets
 (`easypp-platforms`), and cluster modules and launches (`easypp-hpc`).
 The repository's `CODEMAP.md` traces these dependencies and the command
-paths. The workspace contains approximately 12,600 Rust source lines,
-including unit tests in the implementation modules.
+paths. At revision `83b869f`, `cloc crates src` (v2.10) counts 28,371
+Rust code lines, including unit tests in the implementation modules.
 
 = Evaluation <sec-eval>
 
-== Set-up
+== Blockfall comparison
 
 The test project is _Blockfall_, an original falling-block game written for this
 evaluation and shipped with #easypp as an example. It has 7 internal libraries (2
@@ -680,8 +680,8 @@ comparison. They have different inputs and success criteria.
   caption: [Capability demonstrations. These checks did not measure cross-tool build performance or learning outcomes.],
 ) <tab-capabilities>
 
-The repository test suite builds and tests fresh copies of the 17 example
-projects. It runs the available userspace targets when optional kernel
+The repository test suite builds fresh copies of projects from the
+pinned example catalog. It runs the available userspace targets when optional kernel
 headers or the bare-metal toolchain are absent. CI needs the CUDA Toolkit
 for compilation and device linking. GPU execution and graphical launch
 were checked separately.
@@ -693,7 +693,7 @@ The adaptation builds the demo with the installed widget library and retains
 its original UI resources. The example records its source changes and
 toolchain requirements in `desktop/gtk/vte/README.md` in the example catalog.
 
-== Cluster checks <sec-hpc-checks>
+== Earlier cluster demonstrations <sec-hpc-checks>
 
 The Mandelbrot example divides image rows over MPI ranks, computes escape
 iterations on CUDA and uses OpenMP to color pixels on the host. On Iris,
@@ -705,6 +705,12 @@ After the split, a locally built static executable compiled and ran the
 MPI/OpenMP fixture on Aion with two ranks and four OpenMP threads inside
 an existing Slurm step. It also wrote the launcher. The post-split Iris
 allocation timed out before the GPU check started.
+
+These are functional observations from earlier revisions. The following
+comparisons use a single Linux host and distinguish real MPI execution
+from recorded submission requests.
+
+#include "hpc.typ"
 
 == Rebuilding easypp itself <sec-tool-rebuild>
 
@@ -719,80 +725,67 @@ allocation timed out before the GPU check started.
 
 = Implications for teaching <sec-teaching>
 
-*Teach the concepts, not the tool's syntax.* Sweller's cognitive-load account
-@sweller1988 separates the load a task carries itself from load added by
-how it is presented. Libraries, headers, translation units and linking are
-material a C++ course has to teach. `target_link_libraries(... PUBLIC ...)` is
-not; it is the build tool's own notation. #easypp keeps the concepts and drops
-the notation. A library is still a library, but it is a folder, which the student
-can see in the file browser. The link error of @tab-change disappears as a
-_surprise_. It can come back as a _lesson_: `easypp build -v` prints the exact
-compiler and linker commands, so a teacher can show what linking is once the
-students are ready.
+*Teaching the build graph.* Sweller distinguishes the cognitive load
+inherent to a task from the load imposed by its presentation @sweller1988.
+A C++ course can introduce libraries, headers, translation units and
+linking before introducing the syntax of a build language. Students can
+examine the compiler and linker commands from `easypp build -v` and relate
+each archive to a folder in their project. The following exercises are
+teaching proposals. We have yet to test their effects on learning.
 
-*The architecture is visible.* Because the layout is fixed, every project in the
-course looks the same, and the folder tree shows the module structure. A cycle
-between libraries stops the build with the cycle named. That teaches layering at
-the moment it matters, not in a code review weeks later.
+*Making dependencies visible.* In Spectral, students can trace the
+dependency on FFTW from the solver's include to the final executable.
+Changing only the solver offers a concrete exercise. Students predict
+which compilation and link commands will run, then compare their
+predictions with the verbose build log and the CMake baseline in @tab-mpi.
+The same example separates a build choice (which MPI library to link)
+from a launch choice (how many ranks to request).
 
-*Strict defaults are early feedback.* @tab-minimal is the typical first-week bug
-class: uninitialised reads, non-standard extensions that work on one compiler
-only. With `-Werror` these stop the build with a message that names the line.
-With the defaults of CMake or Make they turn into wrong output at run time, or into
-code that does not compile on the examiner's machine. Pinning C++23 also removes
-a source of confusion seen in practice, courses teaching C++98-era code
-@canabrava2026. The dialect is the same on every student's machine.
+*Feedback during compilation.* The two examples in @tab-minimal show
+how warning policies affect which errors reach the student at compile
+time. Students can compare the diagnostics under the compiler defaults
+and under the course's C++23 settings, then identify the uninitialised
+read and the language extension. For link errors, #easypp can point to
+a declaration with no matching definition (@sec-help).
 
-*Memory errors are caught where they happen.* With sanitizers on by default, an
-out-of-bounds access, a use after free, a leak or a signed overflow stops the
-program with a report naming the source line, instead of a crash somewhere else
-or, worse, a run that seems correct. `easypp debug` stops the debugger right
-there. These are the bugs a first C++ course spends most of its office hours on.
+*Runtime diagnostics.* Debug builds enable sanitizers that can report
+out-of-bounds accesses, use after free, leaks and signed overflow on
+executed paths. A student can inspect a failing access in `easypp debug`.
 
-*Errors speak the course's language.* The link error of @tab-change is the kind
-students cannot decode. #easypp's hints translate the common ones into the terms
-of the project: this function is declared in this header but no `.cpp` defines
-it; this definition does not match its declaration (@sec-help).
-
-*Industry editors work out of the box.* The editors that dominate industry use
-(VS Code 33%, CLion 23%, Visual Studio 21% @jetbrains2025) understand
-`compile_commands.json`. #easypp always writes it, so clangd's completion,
-navigation and the same diagnostics appear in the editor without set-up. A course
-can therefore move off a legacy IDE without adding a build-system lesson.
+*Editor integration.* An editor using clangd can read the compiler flags
+and include paths from the generated `compile_commands.json`. This lets
+students inspect the same translation units from the editor and terminal.
 
 *Tests are a folder.* A test is a program in `src/tests` that exits with 0. This
 needs no framework and no registration step, so testing can be introduced in the
 first weeks. Blockfall's four test programs check its rules without linking SDL,
 which also shows students why separating logic from presentation pays off.
 
-*A path to industry tools.* The layout maps one-to-one onto CMake concepts: a
-folder in `src/libs` is an `add_library`, a discovered edge is a
-`target_link_libraries`. A later course can introduce CMake by generating the
-build file of a project the students already know with `easypp export-cmake`,
-and then read it line by line: every line corresponds to a folder or an include
-they wrote themselves.
+*Moving to CMake.* Students can generate a build description for a
+familiar project with `easypp export-cmake`. They can then match each
+library folder to its `add_library` declaration and trace the discovered
+dependencies in `target_link_libraries`.
 
 = Limitations and threats to validity <sec-limits>
 
-*Scope of the tool.* #easypp targets Linux and prefers Clang. This constrains
-classroom deployment where students use Windows, including programs that
-currently rely on Code::Blocks with a bundled compiler @codeblocks. CUDA
+*Scope of the tool.* The experiments use Linux and Clang. Basic Windows
+and macOS support is experimental. CUDA
 builds also require NVIDIA's toolkit and select one architecture per project.
 Running CUDA code requires a compatible GPU and driver. System
-dependencies outside Conan still need to be installed separately. Conan adds
+dependencies can come from the host, a package manager or a site stack. Conan adds
 a recoverable package setup path, with a first-run cost and a dependency on
 package and recipe availability. The fixed layout exposes build-wide linkage
 and a conventional installation layout. Per-target flags and arbitrary
-installation rules remain outside its scope. The cross-target profiles cover
-ARM64 Linux and the Cortex-M3 board described in @sec-targets. Cluster
-autodiscovery covers CUDA and MPI and depends on a compatible site stack.
+installation rules remain outside its scope. The cross-target examples
+in @sec-targets cover ARM64 Linux and a Cortex-M3 board. Cluster
+autodiscovery depends on a compatible site stack.
 Module support covers
 project-local imports and standard library manifests supplied by the
 toolchain. External named C++ modules require additional integration.
 Named QML support currently covers one module at version 1.0 per executable.
 The Qt runtime modules must be available when the application runs.
 
-*Heuristics.* Include discovery cannot follow macro includes and skips only
+*Heuristics.* Include discovery uses compiler probes for macro includes and skips only
 preprocessor branches that it can prove inactive. Dependency scanning gives
 named-module projects a compiler view of imports when available. Installed
 package variants can expose the same headers, so automated ownership
@@ -800,21 +793,29 @@ resolution can be ambiguous. `easypp info` shows which packages were chosen.
 The discovery cache uses metadata timestamps. Adding headers inside an
 existing include subtree can require a clean rebuild to refresh discovery.
 
-*Measurements.* The controlled comparison uses Blockfall; KMines is an additional
-build-and-launch case study, with source adaptation and a narrower scope than
-its upstream installation build. The comparative build files were written
-by the author of the tool being evaluated. We tried to write the shortest
-idiomatic version for each tool and publish them so others can improve them. Line
-counts measure the size of what must be written, not how hard it is to learn. The
-timings are single-machine medians of three runs.
+*Measurements.* The controlled comparisons use Blockfall and two MPI
+programs. KMines is a separate build-and-launch case study with source
+adaptation and a narrower scope than its upstream installation build.
+The same project supplied #easypp and the baselines. This creates a risk
+of author bias, so we publish the build files for independent review. Line
+counts describe the supplied implementations. Alternative scripts, imported
+targets and site templates could change the counts. Blockfall timings
+are historical medians of three runs. The MPI comparison uses a different
+revision, workloads and protocol, so the two timing series cannot be pooled.
 
-*No learning study.* This paper measures configuration burden, error behaviour
-and defaults. It does not measure learning outcomes. The claim that removing build
-notation improves learning rests on cognitive-load theory @sweller1988 and on the
-failure modes we show. Testing it requires a controlled study in a course: the
-same assignments, one group with CMake and one with #easypp, measuring time to the
-first working multi-library program, the kinds of errors students meet, and how
-they explain the role of the linker. That study is future work.
+*External validity of the HPC results.* Both MPI programs fit on one
+host. The paired observations share a machine and its caches. No inference
+about parallel speedup, energy use or queue delays follows from them.
+We held packages fixed, so the experiment provides no estimate of Lmod
+discovery time or EasyBuild installation cost. The submission recorder
+checks command arguments and local files. A live controller, a parallel
+filesystem and site quota policies could change the operational costs.
+
+*Learning outcomes.* Whether removing build notation improves learning
+remains a hypothesis. A controlled study could assign the same exercises
+to groups using CMake and #easypp. Outcomes could include time to the
+first working multi-library program, error categories and the accuracy
+of students' explanations of the linker's role.
 
 = Conclusion <sec-conclusion>
 
@@ -825,6 +826,14 @@ a second description. Strict defaults reject both beginner mistakes in the
 minimal compiler exercise. The framework, Conan, module, QEMU and cluster
 examples show how the workflow can extend to later assignments.
 
+For both MPI programs, #easypp eliminated project build files and took
+less time on fresh builds than CMake with Ninja. Make had the lowest
+median fresh time and Ninja the lowest unchanged time. In the queue experiment, sharing
+unchanged inputs reduced growth across submissions. The rsync workflow
+achieved the lowest storage cost among policies that retained every revision.
+#easypp also retained the worker executable and experiment records. A follow-up on a shared cluster should measure metadata traffic,
+provisioning and time from allocation to the first application step.
+
 The educational hypothesis is that students can learn translation units,
 libraries and linking before learning build-language syntax. CMake export
 gives them a way to inspect the corresponding targets in a project they
@@ -833,7 +842,9 @@ already know. Testing that teaching sequence with students is the next step.
 #v(1em)
 *Availability.* The implementation is MIT-licensed. Find it in `src/` and
 `crates/`, with a navigation guide in `CODEMAP.md`. Tests and evaluation
-artifacts are in `tests/` and `paper/eval/`. The examples are in the
+artifacts are in `tests/` and `paper/eval/`. The MPI baselines, raw
+measurements and reproduction instructions are in `paper/eval/hpc/`.
+The examples are in the
 #link("https://github.com/tcanabrava/easypp-examples")[example catalog].
 The presentation is in `slides/main.typ`.
 

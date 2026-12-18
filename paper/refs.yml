@@ -240,3 +240,43 @@ slurm-quickstart:
   url:
     value: https://slurm.schedmd.com/quickstart.html
     date: 2026-12-04
+
+mpi-wrapper:
+  type: web
+  title: Customizing Wrapper Compiler Behavior
+  author: The Open MPI Project
+  url:
+    value: https://docs.open-mpi.org/en/v5.0.x/building-apps/customizing-wrappers.html
+    date: 2026-12-18
+
+findmpi:
+  type: web
+  title: FindMPI
+  author: Kitware
+  url:
+    value: https://cmake.org/cmake/help/latest/module/FindMPI.html
+    date: 2026-12-18
+
+sbatch:
+  type: web
+  title: Slurm Workload Manager — sbatch
+  author: SchedMD
+  url:
+    value: https://slurm.schedmd.com/sbatch.html
+    date: 2026-12-18
+
+ulhpc-arrays:
+  type: web
+  title: Job arrays
+  author: University of Luxembourg
+  url:
+    value: https://hpc-docs.uni.lu/jobs/arrays/
+    date: 2026-12-18
+
+rsync:
+  type: web
+  title: rsync(1) — a fast, versatile, remote (and local) file-copying tool
+  author: The rsync Project
+  url:
+    value: https://download.samba.org/pub/rsync/rsync.1
+    date: 2026-12-18
