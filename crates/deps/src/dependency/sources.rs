@@ -237,12 +237,7 @@ fn prepare_one(
         ));
     }
 
-    generated::ensure_directory(&cache)?;
-    if let Err(e) = generated::publish(&cache.join(".gitignore"), "*\n", false)
-        && e.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(e);
-    }
+    generated::ensure_ignored_directory(&cache)?;
     let scratch = tempfile::tempdir_in(&cache)?;
     let stage = scratch.path().join("new");
     fs::create_dir(&stage)?;

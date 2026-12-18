@@ -28,6 +28,19 @@ pub fn ensure_directory(path: &Path) -> io::Result<()> {
     check_directory(path, true)
 }
 
+/// Keep generated trees out of Git without editing a project's ignore rules.
+pub fn ensure_ignored_directory(path: &Path) -> io::Result<()> {
+    ensure_directory(path)?;
+    let ignore = path.join(".gitignore");
+    if ignore.symlink_metadata().is_err()
+        && let Err(e) = publish(&ignore, "*\n", false)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Read build metadata without blocking on a substituted FIFO.
 pub fn read_text(path: &Path) -> io::Result<String> {
     #[cfg(target_os = "linux")]

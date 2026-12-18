@@ -130,16 +130,6 @@ fn project() -> Result<PathBuf, String> {
     layout::find_root(&env::current_dir().map_err(|e| e.to_string())?)
 }
 
-fn ensure_history(history: &Path) -> io::Result<()> {
-    generated::ensure_directory(history)?;
-    if let Err(e) = generated::publish(&history.join(".gitignore"), "*\n", false)
-        && e.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(e);
-    }
-    Ok(())
-}
-
 pub fn submit(
     backend: Option<Backend>,
     array: Option<String>,
@@ -179,7 +169,7 @@ pub fn submit(
     let history = root.join(HISTORY);
     let cwd = cwd.strip_prefix(&root).unwrap().to_path_buf();
     let (dir, mut job) = (|| -> io::Result<_> {
-        ensure_history(&history)?;
+        generated::ensure_ignored_directory(&history)?;
         storage::collect_if_due(&history);
         let _lease = storage::lease(&history)?;
         let dir = tempfile::Builder::new()

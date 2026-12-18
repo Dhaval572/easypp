@@ -412,7 +412,7 @@ fn unpack(file: &fs::File, destination: Option<&Path>) -> io::Result<PathBuf> {
 pub fn restore(archive: &Path) -> io::Result<PathBuf> {
     let history = project().map_err(io::Error::other)?.join(HISTORY);
     let file = generated::open_regular(archive)?;
-    ensure_history(&history)?;
+    generated::ensure_ignored_directory(&history)?;
     let _lease = storage::lease(&history)?;
     let temp = staging(&history)?;
     let name = unpack(&file, Some(temp.path()))?;
