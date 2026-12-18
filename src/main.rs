@@ -82,6 +82,9 @@ fn run() -> Result<ExitCode, String> {
         env,
         watch,
     } = Cli::parse_from(std::iter::once(executable).chain(args));
+    if let Err(error) = build.validate_targets(command.as_ref()) {
+        error.exit();
+    }
     if search || new_template.is_some() {
         if command.is_some() || watch {
             return Err("--search and --new are standalone commands".into());
@@ -255,14 +258,6 @@ fn run_action(
             serde_json::to_string(&available).map_err(|error| error.to_string())?
         );
         return Ok(ExitCode::SUCCESS);
-    }
-    if opts.board.is_some()
-        && !matches!(
-            action,
-            Actions::Build { .. } | Actions::Run { .. } | Actions::Doctor { .. }
-        )
-    {
-        return Err("--board selects firmware for easypp build, run, or doctor".into());
     }
     #[cfg(target_os = "linux")]
     let destination = if let Actions::Install { prefix, .. } = &action {

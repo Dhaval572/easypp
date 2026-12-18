@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand, value_parser};
+use clap::{Args, CommandFactory, Parser, Subcommand, error::ErrorKind, value_parser};
 use easypp_core::{cross, options::Options};
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
@@ -57,15 +57,53 @@ pub struct BuildArgs {
     #[arg(long, global = true, value_name = "TRIPLE")]
     pub(crate) target: Option<String>,
     /// Override the automatically detected target SDK and QEMU runtime root.
-    #[arg(long, global = true, requires = "target", value_name = "DIR")]
+    #[arg(long, global = true, value_name = "DIR")]
     sysroot: Option<PathBuf>,
     /// Configured build tree for the target Linux kernel.
-    #[arg(long, global = true, requires = "target", value_name = "DIR")]
+    #[arg(long, global = true, value_name = "DIR")]
     kernel_build: Option<PathBuf>,
     /// Select a bare-metal firmware board: a built-in board such as mps2-an385,
     /// or one defined in src/firmware/<board>/board.toml.
-    #[arg(long, global = true, conflicts_with = "target", value_name = "BOARD")]
+    #[arg(long, global = true, value_name = "BOARD")]
     board: Option<String>,
+}
+
+impl BuildArgs {
+    // Clap checks argument relationships separately on each side of the
+    // subcommand. Validate global flags once their values have been merged.
+    pub fn validate_targets(&self, action: Option<&Actions>) -> Result<(), clap::Error> {
+        if self.target.is_none() {
+            for (name, value) in [
+                ("--sysroot", &self.sysroot),
+                ("--kernel-build", &self.kernel_build),
+            ] {
+                if value.is_some() {
+                    return Err(Cli::command().error(
+                        ErrorKind::MissingRequiredArgument,
+                        format!("{name} requires --target <TRIPLE>"),
+                    ));
+                }
+            }
+        }
+        if self.board.is_some() {
+            if self.target.is_some() {
+                return Err(Cli::command().error(
+                    ErrorKind::ArgumentConflict,
+                    "--board cannot be used with --target",
+                ));
+            }
+            if !matches!(
+                action,
+                Some(Actions::Build { .. } | Actions::Run { .. } | Actions::Doctor { .. })
+            ) {
+                return Err(Cli::command().error(
+                    ErrorKind::ArgumentConflict,
+                    "--board selects firmware for easypp build, run, or doctor",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]

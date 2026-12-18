@@ -194,6 +194,38 @@ fn arm64_package_runs_from_the_staged_files() {
 }
 
 #[test]
+fn target_options_are_validated_across_the_subcommand_boundary() {
+    let p = Project::temporary("global-target-options");
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n");
+    let target = ["--target", "aarch64-linux-gnu"];
+    let sysroot = ["--sysroot", "."];
+    let list = ["test", "--list"];
+    for (before, after) in [(target, sysroot), (sysroot, target)] {
+        let out = p.ok(&[before, list, after].concat());
+        assert!(out.contains("check"), "{out}");
+    }
+    let board = ["--board", "mps2-an385"];
+    for (before, after) in [(target, board), (board, target)] {
+        let out = p.fails(&[before, list, after].concat());
+        assert!(out.contains("--board") && out.contains("--target"), "{out}");
+    }
+    for option in ["--sysroot", "--kernel-build"] {
+        assert!(
+            p.fails(&["test", "--list", option, "."])
+                .contains("--target")
+        );
+    }
+    for args in [
+        &["--board", "demo", "test", "--list"][..],
+        &["uninstall", "--board", "demo", "--prefix", "/nonexistent"],
+        &["clean", "--unused", "--dry-run", "--board", "demo"],
+    ] {
+        assert!(p.fails(args).contains("--board"));
+    }
+    assert!(!p.exists("build"));
+}
+
+#[test]
 fn clean_rejects_board_selection_before_removing_outputs() {
     let p = Project::new("clean-board");
     p.write("build/debug/bin/host-program", "existing build");
