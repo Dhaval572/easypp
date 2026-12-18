@@ -183,6 +183,14 @@ pub struct BuildPlan<'a> {
 }
 
 impl<'a> BuildPlan<'a> {
+    pub fn project(&self) -> &'a Project {
+        self.project
+    }
+
+    pub fn options(&self) -> &'a Options {
+        self.opts
+    }
+
     pub fn new(project: &'a Project, opts: &'a Options) -> Self {
         let qml_dependencies = project.qml_dependencies();
         let libs = project

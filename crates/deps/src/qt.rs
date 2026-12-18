@@ -31,6 +31,15 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+/// Qt tests run without a display and report Qt's own warnings. Without a
+/// platform, Qt aborts before the first test function; without stderr
+/// logging, it sends the reason to the system journal. Variables the user
+/// set win, so `QT_QPA_PLATFORM=xcb easypp test` shows the windows.
+pub const TEST_ENVIRONMENT: [(&str, &str); 2] = [
+    ("QT_QPA_PLATFORM", "offscreen"),
+    ("QT_FORCE_STDERR_LOGGING", "1"),
+];
+
 pub const QML_MANIFEST: &str = "easypp_qml.qrc";
 pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 pub const QML_METATYPES: &str = "easypp_metatypes.json";

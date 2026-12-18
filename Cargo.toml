@@ -21,6 +21,7 @@ easypp-core = { version = "0.1.0", path = "crates/core" }
 easypp-deps = { version = "0.1.0", path = "crates/deps" }
 easypp-experiments = { version = "0.1.0", path = "crates/experiments" }
 easypp-hpc = { version = "0.1.0", path = "crates/hpc" }
+easypp-packaging = { version = "0.1.0", path = "crates/packaging" }
 easypp-platforms = { version = "0.1.0", path = "crates/platforms" }
 easypp-provision = { version = "0.1.0", path = "crates/provision" }
 rustix = { version = "1", features = ["fs"] }
@@ -31,6 +32,7 @@ easypp-build.workspace = true
 easypp-core.workspace = true
 easypp-deps.workspace = true
 easypp-hpc.workspace = true
+easypp-packaging.workspace = true
 easypp-platforms.workspace = true
 clap = { version = "4.6", features = ["derive"] }
 ctrlc = { version = "3.5", features = ["termination"] }

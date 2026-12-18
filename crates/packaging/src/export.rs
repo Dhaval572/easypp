@@ -1280,10 +1280,8 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         let _ = writeln!(w, "set_tests_properties({name} PROPERTIES TIMEOUT 60)");
         let mut environment = Vec::new();
         if build.system.iter().any(qt::is_qt) {
-            environment.extend(
-                crate::testrun::QT_TEST_ENVIRONMENT
-                    .map(|(name, value)| format!("{name}=set:{value}")),
-            );
+            environment
+                .extend(qt::TEST_ENVIRONMENT.map(|(name, value)| format!("{name}=set:{value}")));
         }
         if !project.gettext.is_empty() {
             environment.push("XDG_DATA_DIRS=path_list_prepend:${PROJECT_BINARY_DIR}/share".into());

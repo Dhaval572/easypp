@@ -615,6 +615,7 @@ dependencies = [
  "easypp-deps",
  "easypp-experiments",
  "easypp-hpc",
+ "easypp-packaging",
  "easypp-platforms",
  "include_dir",
  "rustix 1.1.6",
@@ -700,6 +701,20 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "easypp-packaging"
+version = "0.1.0"
+dependencies = [
+ "easypp-build",
+ "easypp-core",
+ "easypp-deps",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

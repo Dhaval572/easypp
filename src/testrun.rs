@@ -30,15 +30,6 @@ pub struct Test {
     qt: bool,
 }
 
-/// Qt tests run without a display and report Qt's own warnings. Without a
-/// platform, Qt aborts before the first test function; without stderr
-/// logging, it sends the reason to the system journal. Variables the user
-/// set win, so `QT_QPA_PLATFORM=xcb easypp test` shows the windows.
-pub const QT_TEST_ENVIRONMENT: [(&str, &str); 2] = [
-    ("QT_QPA_PLATFORM", "offscreen"),
-    ("QT_FORCE_STDERR_LOGGING", "1"),
-];
-
 /// Keep tests, their shared libraries, and already built project programs
 /// available after the project lock is released.
 pub fn snapshot(
@@ -374,7 +365,7 @@ fn run_one(
         .and_then(|mut command| {
             crate::runtime_data(&mut command, root, &test.exe);
             if test.qt {
-                let defaults = QT_TEST_ENVIRONMENT
+                let defaults = easypp_deps::qt::TEST_ENVIRONMENT
                     .into_iter()
                     .filter(|(name, _)| std::env::var_os(name).is_none());
                 command.envs(defaults);

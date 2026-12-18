@@ -26,14 +26,14 @@ fn home_prefix() -> Option<PathBuf> {
         .map(|path| path.join("easypp"))
 }
 
-pub(crate) enum Destination {
+pub enum Destination {
     Default,
     Explicit(PathBuf),
     Staged { root: PathBuf, prefix: PathBuf },
 }
 
 impl Destination {
-    pub(crate) fn resolve(prefix: Option<&Path>) -> Result<Self, String> {
+    pub fn resolve(prefix: Option<&Path>) -> Result<Self, String> {
         let prefix = prefix
             .map(|path| absolute_path(path, "--prefix"))
             .transpose()?;
@@ -61,7 +61,7 @@ impl Destination {
         .flatten()
     }
 
-    pub(crate) fn recover_pending(&self, lock: Option<&File>) -> Result<(), String> {
+    pub fn recover_pending(&self, lock: Option<&File>) -> Result<(), String> {
         let report = |path: &Path, error: std::io::Error| {
             format!("cannot recover installation in {}: {error}", path.display())
         };
@@ -82,18 +82,18 @@ fn absolute_path(path: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(path.components().collect())
 }
 
+/// Install the artifacts from a completed build of all programs and libraries.
 pub fn run(
-    project: &Project,
-    opts: &Options,
+    built: &builder::BuildResult<'_>,
     destination: &Destination,
     overwrite: bool,
+    cancelled: impl Fn() -> bool,
 ) -> Result<(), String> {
-    let programs: Vec<_> = project.bins.iter().collect();
-    let plan = crate::build_project(project, opts, &programs, builder::Libraries::All)?.plan;
-
+    let project = built.plan.project();
+    let opts = built.plan.options();
     let root = canonical_project(&project.root)?;
     let mut files = BTreeMap::new();
-    for program in programs {
+    for program in &project.bins {
         files.insert(
             Path::new("bin").join(&program.name),
             builder::exe_path(opts, program),
@@ -105,7 +105,7 @@ pub fn run(
             files.insert(Path::new("lib").join(path.file_name().unwrap()), path);
         }
     }
-    let metadata = library_metadata(project, opts, &plan, &mut files)?;
+    let metadata = library_metadata(project, opts, &built.plan, &mut files)?;
     let data = Path::new("data");
     match data.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -133,7 +133,6 @@ pub fn run(
     }
 
     let owner = rustix::process::getuid().as_raw();
-    let cancelled = crate::interrupt_handler("installation")?;
 
     let install = |prefix: &Path, installation, launcher: bool| {
         let payloads = files
@@ -187,13 +186,17 @@ pub fn run(
     Ok(())
 }
 
-pub fn uninstall(root: &Path, destination: &Destination, lock: &File) -> Result<(), String> {
+pub fn uninstall(
+    root: &Path,
+    destination: &Destination,
+    lock: &File,
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
     if matches!(destination, Destination::Staged { .. }) {
         return Err("easypp uninstall requires an installed prefix. DESTDIR selects a packaging staging tree.".into());
     }
     let root = canonical_project(root)?;
     let owner = rustix::process::getuid().as_raw();
-    let cancelled = crate::interrupt_handler("installation")?;
     let mut found = false;
     for prefix in destination.managed_prefixes() {
         let removal = uninstall_from(Some(lock), &prefix, &root, owner, &cancelled)

@@ -1,12 +1,6 @@
 mod cli;
 mod doctor;
-#[cfg(target_os = "linux")]
-use easypp_experiments as experiment;
-mod export;
-#[cfg(target_os = "linux")]
-mod install;
 mod invocation_env;
-mod package;
 mod project_templates;
 mod runtime;
 mod template_catalog;
@@ -33,7 +27,11 @@ use easypp_deps::{
     system::SysDep,
 };
 #[cfg(target_os = "linux")]
+use easypp_experiments as experiment;
+#[cfg(target_os = "linux")]
 use easypp_hpc::{self as hpc, slurm};
+#[cfg(target_os = "linux")]
+use easypp_packaging::install;
 use easypp_platforms::{firmware, kernel};
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -199,7 +197,12 @@ fn run_action(
         let current = std::env::current_dir().map_err(|e| e.to_string())?;
         let root = layout::find_root(&current).unwrap_or(current);
         let lock = layout::lock(&root)?;
-        install::uninstall(&root, &destination, &lock)?;
+        install::uninstall(
+            &root,
+            &destination,
+            &lock,
+            interrupt_handler("installation")?,
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Actions::Test(args) = &action
@@ -619,11 +622,18 @@ fn run_action(
         }
         #[cfg(target_os = "linux")]
         Actions::Install { overwrite, .. } => {
-            install::run(&project, &opts, destination.as_ref().unwrap(), overwrite)?;
+            let programs: Vec<_> = project.bins.iter().collect();
+            let built = build_project(&project, &opts, &programs, builder::Libraries::All)?;
+            install::run(
+                &built,
+                destination.as_ref().unwrap(),
+                overwrite,
+                interrupt_handler("installation")?,
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Actions::ExportCmake { force } => {
-            let count = export::write(&project, force, opts.shared)?;
+            let count = easypp_packaging::export_cmake(&project, force, opts.shared)?;
             ui::status(
                 "Wrote",
                 &format!(

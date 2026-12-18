@@ -1,0 +1,20 @@
+[package]
+name = "easypp-packaging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CMake export, library metadata and native installation for easypp"
+
+[dependencies]
+easypp-build.workspace = true
+easypp-core.workspace = true
+easypp-deps.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
