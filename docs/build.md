@@ -585,7 +585,7 @@ the selected categories and preserve outputs from unselected executables.
 Existing sources in unselected categories keep their last compile commands
 in `compile_commands.json`. Shared module caches are cleaned on a full build.
 Automatic Lmod and EasyBuild discovery follows the build selection. The
-Conan recipe and any recorded `hpc.conf` still apply to the whole project.
+Conan recipe and the selected module stack still apply to the whole project.
 `--test` compiles test executables without starting them, so cross-target
 tests can be built before an emulator is available. `easypp test` discovers
 the same categories as `build --test` and runs the matching tests. Use
@@ -743,6 +743,61 @@ build system, list those dependencies in the application manifest.
 * Matching declarations share one copy. Otherwise easypp reports the two
   conflicting chains for the same name. Align their declarations or use a
   project path override. Cycles are errors.
+
+## Project environments
+
+Use the top level of `easypp.conf` for the default build. Add an environment
+when a laptop and a cluster need different providers for the same source.
+This example builds against zlib from Conan locally and Spack on a cluster.
+
+```toml
+[packages]
+conan = ["zlib/1.3.1"]
+
+[environment.hpc.packages]
+spack = ["zlib"]
+
+[environment.hpc.slurm]
+nodes = 2
+tasks_per_node = 4
+```
+
+```sh
+easypp build --release --report
+easypp build --environment hpc --release --report
+easypp run --environment local --backend local --release
+```
+
+Easypp selects an environment in this order.
+
+1. `--environment NAME` selects a profile. The reserved name `local` uses the
+   top-level defaults and skips module discovery.
+2. `EASYPP_ENVIRONMENT` selects a profile for the shell or site.
+3. On Linux, an active Slurm job, an initialized Lmod shell (an absolute
+   `LMOD_CMD`), or requesting Slurm selects `hpc` if it exists. This also
+   applies when `submit` detects a Slurm backend.
+4. Otherwise, Easypp uses the defaults. Installing Spack alone does not
+   activate a profile. Spack can also be the default provider.
+
+Other names such as `environment.aion` are opt-in. An unknown name or
+missing required provider fails the build. Use `--verbose` to see the
+selection. `--env FILE` loads variable assignments and `--backend` selects
+where a program runs. For a local run inside an allocation, specify both
+`--environment local` and `--backend local`.
+
+An environment inherits common sources, compile rules and project settings.
+Its optional `packages` table replaces the default native package list.
+An empty table requests no project packages. A library may supply its own
+matching package table. Easypp combines the selected library requirements
+with the project's list and checks for conflicts. Each build uses one native
+package manager. [Lmod and EasyBuild](hpc.md#hpc-module-environments) can
+prepare its compiler and modules before installation.
+
+`easypp deps add --environment hpc --spack zlib` edits the selected table.
+The first such entry starts a replacement list. For a named environment,
+native builds and generated package manifests live under
+`build/environment/NAME/`. Local builds keep the usual `build/` layout.
+The build report records the selection, and a frozen build checks it.
 
 ## Dependency managers
 

@@ -345,7 +345,8 @@ packages from recipes and Slurm allocates resources @lmod-user
 `CC`, `CXX` and pkg-config search paths, probes visible modules for
 missing dependencies and rejects candidates that unload an active module.
 With provisioning enabled it can also request a compatible EasyBuild
-recipe. A project can record module and recipe choices in `hpc.conf`.
+recipe. Projects can pin modules and recipes in `easypp.conf`. Automatic
+discovery records its choices in `easypp.lock`.
 Installed packages remain in the site or user prefix across submissions.
 
 Slurm provides the allocation @slurm-quickstart. Inside an existing

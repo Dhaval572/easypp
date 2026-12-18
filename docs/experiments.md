@@ -26,7 +26,7 @@ submit the dependent tasks.
 
 | Command | Behaviour |
 | --- | --- |
-| `easypp run` | Run in the foreground. Use an existing Slurm allocation, request one for a configured `[slurm]` profile, or run locally. |
+| `easypp run` | Run in the foreground. Use an existing Slurm allocation, request one for a selected Slurm profile, or run locally. |
 | `easypp submit` | Select Slurm when a profile, allocation, `SLURM_CLUSTER_NAME`, `SLURM_CONF`, or an executable `sbatch` is present. Otherwise run locally in the background. |
 | `easypp submit --backend local` | Start a local job even when Slurm is configured. |
 | `easypp submit --backend slurm` | Require `sbatch` and submit using the [Slurm resource settings](hpc.md#slurm-batch-jobs). |
@@ -117,8 +117,12 @@ reports changes through file metadata.
 
 Submission holds the project lock while it reads dependency declarations
 and snapshots the checkout. It releases the lock before contacting Slurm
-or starting a local worker. Editing the original sources, changing `hpc.conf`
-or cleaning the checkout after submission leaves the queued inputs unchanged.
+or starting a local worker. The snapshot includes `easypp.conf`, any
+`easypp.lock` and legacy `hpc.conf`. Editing the checkout after submission
+leaves queued inputs unchanged. For projects with profiles, the submission
+records `project_environment` and pins it in the worker arguments. The
+environment contributes to the build key. Workers never write discovery
+results back into the snapshot.
 
 - The submission also keeps a read-only copy of the running easypp
   executable. With two or more available CPUs, easypp can snapshot the

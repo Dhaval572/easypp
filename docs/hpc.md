@@ -41,9 +41,21 @@ simulation with a desktop interface and a headless CPU comparison.
 
 ## HPC module environments
 
+Declare site settings under a [project environment](build.md#project-environments)
+in `easypp.conf`. Use `--environment hpc` to select it from a login shell
+without initialized Lmod. `--environment local` skips the cluster settings
+but preserves variables already exported by your shell.
+
+Projects without environment tables still read the legacy `hpc.conf` and
+support automatic module discovery. To migrate, copy its `[lmod]`,
+`[easybuild]` and `[slurm]` tables into `easypp.conf` as
+`[environment.hpc.lmod]`, `[environment.hpc.easybuild]` and
+`[environment.hpc.slurm]`. Once profiles exist, Easypp uses those profiles
+and ignores the old file. The old file can then be removed.
+
 For a reproducible build, load your stack and run `easypp build --release
---report` on a compute node. Save `build/release/build-report.json` with
-the experiment. In another allocation, reload the same stack and run
+--report` on a compute node. Save `build/environment/hpc/release/build-report.json` for the
+`hpc` profile or `build/release/build-report.json` for the default build. In another allocation, reload the same stack and run
 `easypp build --release --frozen path/to/build-report.json`. Frozen builds
 compare the environment before compilation and skip module discovery.
 
@@ -110,25 +122,27 @@ the launcher. A custom `run.slurm` can save this plan for an
 experiment. Keep the launcher in the foreground until all ranks finish.
 Easypp removes the directory when the launcher returns.
 
-To run from a Slurm login node, add a `[slurm]` section to `hpc.conf`. For
+To run from a Slurm login node, add a `[environment.hpc.slurm]` section to `easypp.conf`. For
 example, this requests one node and two tasks.
 
 ```toml
-[slurm]
+[environment.hpc.slurm]
 nodes = 1
 tasks_per_node = 2
 cpus_per_task = 2
 time = "00:05:00"
 ```
 
-`easypp run` requests those resources via `salloc` when no allocation is active.
+Run `easypp run --environment hpc` to request these resources via
+`salloc` when no allocation is active. In an initialized Lmod shell,
+`easypp run` selects this environment automatically.
 Optional allocation settings include `account`, `memory` (per node, e.g.
 `"8G"`), `partition`, `qos`, `constraint`, and `gpus_per_node`. An existing
 allocation supplies the task and CPU counts. Without
-`[slurm]` or an active allocation, `easypp run` runs locally. Invoke easypp from
+`[environment.hpc.slurm]` or an active allocation, `easypp run` runs locally. Invoke easypp from
 the allocation shell to let it manage the build and launch steps.
 
-For one GPU per MPI rank, add these settings under `[slurm]` on a site
+For one GPU per MPI rank, add these settings under `[environment.hpc.slurm]` on a site
 that supports per-task GPU requests.
 
 ```toml
@@ -145,7 +159,7 @@ follow `srun --cpu-bind` and `--gpu-bind` syntax. Explicit options in a
 custom `run.slurm` take precedence.
 
 For MPI launches, easypp checks `srun --mpi=list`. Set `mpi = "pmix_v6"`
-under `[slurm]` to select that specific installed plugin. With `mpi = "auto"`
+under `[environment.hpc.slurm]` to select that specific installed plugin. With `mpi = "auto"`
 or no setting, easypp honors `SLURM_MPI_TYPE`, then prefers `pmix` and
 falls back to `pmi2` if PMIx is unavailable. An unavailable explicit choice
 stops the MPI launch. Serial launches set `SLURM_MPI_TYPE=none`. Array
@@ -179,12 +193,13 @@ The build starts on a compute node when the allocation begins. With
 multiple executables, name one and pass its arguments after `--`, as in
 `easypp submit --release simulation -- "case one"`.
 
-The request uses the same `[slurm]` resources as `easypp run`. Without that
+The request uses the same `[environment.hpc.slurm]` resources as `easypp run`. Without that
 section it requests one node, one task and one CPU. Choose a partition,
-account and time limit in `hpc.conf` if your site requires them.
+account and time limit in `easypp.conf` if your site requires them.
 
 Before calling `sbatch`, easypp freezes a copy of the project, including
-`.env`, the selected `--env` file, `hpc.conf` and any existing `run.slurm`.
+`.env`, the selected `--env` file, `easypp.conf`, `easypp.lock` and any existing
+`run.slurm`.
 Submissions by the same user in the same project share identical frozen
 inputs, executables, project libraries and generated runtime data. Each
 submission keeps its own launch plans and results. Keep the project
@@ -242,18 +257,18 @@ For unresolved headers and required build tools in an Lmod environment, easypp
 looks for visible module families that can supply them. It checks headers with
 the compiler and linker, and checks tools by running their version command.
 It rejects candidates that would unload an active module. If more than one
-module works, list your choice in `hpc.conf`. Installed EasyBuild modules in
+module works, list your choice in `easypp.conf`. Installed EasyBuild modules in
 `EASYBUILD_PREFIX/modules/all` are also available for discovery.
 
 When no matching Lmod module is visible, easypp searches the configured
 EasyBuild recipe index if `eb` is available. It provisions a unique recipe
 for the active toolchain when the dry run has only that recipe to install.
-Use an explicit recipe in `hpc.conf` to choose between versions or install
+Use an explicit recipe in `easypp.conf` to choose between versions or install
 additional missing dependencies.
 
 Pass `--no-provision` on clusters where packages are provisioned separately.
 Easypp can still discover and load installed modules, including modules under
-the EasyBuild prefix. If replaying `hpc.conf` needs a missing module, install
+the EasyBuild prefix. If replaying `easypp.conf` needs a missing module, install
 it separately before retrying.
 
 Use `easypp build --verbose` or `easypp run --verbose` to see which Lmod
@@ -266,14 +281,16 @@ it is waiting for and the elapsed time on standard error. These progress
 messages also appear without `--verbose`. EasyBuild installation output
 continues to stream while the recipe builds.
 
-After a successful build that automatically loaded modules, easypp records
-the modules and any EasyBuild recipes selected during discovery in `hpc.conf`. Keep the site's base
-toolchain available when replaying the file. Edit the listed modules to
-choose a different provider. easypp uses an existing file for builds and runs
-and preserves your edits.
+After a successful build, Easypp records automatically selected modules
+and EasyBuild recipes under the selected environment in `easypp.lock`.
+It leaves your configuration untouched. Keep the site's base toolchain
+available when replaying the file. Changing an explicit module or recipe
+pin invalidates the discovery record for that environment. To rediscover
+all modules, remove `easypp.lock` before rebuilding. Provider-specific
+locks such as `conan.lock` and `spack.lock` retain their existing roles.
 
 For repeated experiments, keep the same EasyBuild prefix on compatible
-nodes and retain `hpc.conf`. The prefix lets new checkouts reuse the installed
+nodes and retain `easypp.lock`. The prefix lets new checkouts reuse the installed
 software. The file lets easypp load the selected providers directly and
 continue discovery for any new dependencies. Launch with `easypp run` or
 load the same modules before starting the executable directly. A fresh
@@ -289,17 +306,17 @@ detects the environment afresh. Candidate modules still undergo the
 compiler and linker checks before selection.
 
 ```toml
-[lmod]
+[environment.hpc.lmod]
 modules = ["mpi/OpenMPI/4.1.6-GCC-13.2.0", "system/CUDA/12.6.0"]
 
-[easybuild]
+[environment.hpc.easybuild]
 recipes = []
 ```
 
 For modules you want EasyBuild to provision, list the exact `.eb` recipe
-filenames in `easybuild.recipes` and their resulting module names in
-`lmod.modules`. Easypp runs EasyBuild from the directory containing
-`hpc.conf`, even when you start the build from a subdirectory.
+filenames in `environment.hpc.easybuild.recipes` and their resulting module names in
+`environment.hpc.lmod.modules`. Easypp runs EasyBuild from the directory containing
+`easypp.conf`, even when you start the build from a subdirectory.
 During replay, easypp preserves active modules and stops if a load would
 displace one. If a load fails, easypp checks `module is-avail`. Only a
 confirmed missing module triggers a dry run of the listed recipes. The

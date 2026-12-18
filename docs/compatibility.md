@@ -326,7 +326,7 @@ per node and two CPUs per task in the interactive partition.
 | Aion | `16841522` | `aion-0130`, `aion-0140` | `pmix_v6` | CPUs 100–101 and 125–126 |
 
 To repeat the check, set `cpu_bind = "cores"` and the corresponding `mpi`
-value in `[slurm]`. From the allocation shell in the fixture directory, run
+value in `[environment.hpc.slurm]`. From the allocation shell in the fixture directory, run
 
 ```sh
 export CC=gcc CXX=g++

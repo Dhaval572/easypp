@@ -101,7 +101,8 @@ The source archive is already available locally when timing begins. Use
   including its EasyBuild plan check. Both start with empty private prefixes.
 - For reuse, each workflow keeps its own installed prefix. The shell omits
   `eb`. The two easypp variants add `--no-provision`. Only the discovery
-  variant starts without `hpc.conf`. It must write the expected module name.
+  variant starts without `hpc.conf`. It checks the selected module in
+  `easypp.lock` or, for older binaries, the generated `hpc.conf`.
   All three start from new project trees with fresh XDG cache directories
   and no loaded module. The harness verifies that the installed header
   and module file retain their inodes and change timestamps across reuse.

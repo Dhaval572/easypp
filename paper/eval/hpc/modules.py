@@ -161,8 +161,12 @@ def sample(tool, phase, env, args):
             if program.stat().st_mtime_ns != stamp:
                 raise ValueError("unexpected relink on unchanged project")
         if tool == "discover":
-            config = tomllib.loads((project / "hpc.conf").read_text())
-            if config["lmod"]["modules"] != [args.module]:
+            lock = project / "easypp.lock"
+            if lock.exists():
+                config = tomllib.loads(lock.read_text())["environment"]["hpc"]
+            else:
+                config = tomllib.loads((project / "hpc.conf").read_text())["lmod"]
+            if config["modules"] != [args.module]:
                 raise ValueError(config)
         if case == ZLIB:
             row.update(validate_zlib(program, project, clean, args, binary, tool, phase))
