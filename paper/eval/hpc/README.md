@@ -2,9 +2,10 @@
 
 The MPI and storage comparisons on 18 December 2026 used easypp at
 `83b869fecf4edfd7b4f22ea75489568abd656aea` and the example catalog at
-`2c3b92ab9e715a695cbdf93c5406b71ecc69b38a`. The module comparison used the
-same binary at checkout `dfe7dcb`. The JSON files record the SHA-256 of the
-release executable. The paper reads all three files directly.
+`2c3b92ab9e715a695cbdf93c5406b71ecc69b38a`. The Random123 and zlib
+comparisons used the same binary at checkouts `dfe7dcb` and `83ae25d`,
+respectively. The JSON files record the SHA-256 of the release executable.
+The paper reads all four files directly.
 Run `typst compile paper/main.typ paper/easypp.pdf` from the repository root
 to render the archived measurements without running any experiments.
 
@@ -108,3 +109,42 @@ The source archive is already available locally when timing begins. Use
   Samples give end-to-end wall milliseconds through successful compilation
   and linking. The sampler runs outside the timer for every trial. Its
   deterministic output is a consistency check across builds.
+
+## Compiled library and runtime selection
+
+The second module experiment uses the same Bash environment and the stock
+`zlib-1.3.2.eb` recipe from EasyBuild 5.4.2. It also needs GCC and a host
+`libz.so.1`. The measurement host provided zlib 1.4. If the host already
+provides 1.3.2, the program cannot distinguish the two copies by version.
+The script checks the hashes of both local downloads before starting.
+
+```bash
+work=$(mktemp -d)
+curl -fLsS https://zlib.net/fossils/zlib-1.3.2.tar.gz -o "$work/zlib-1.3.2.tar.gz"
+curl -fLsS https://raw.githubusercontent.com/chipp/gnu-config/28ea239c53a2d5d8800c472bc2452eaa16e37af2/config.guess \
+  -o "$work/config.guess"
+python3 -B paper/eval/hpc/modules.py --case roundtrip \
+  --archive "$work/zlib-1.3.2.tar.gz" --config-guess "$work/config.guess" \
+  > "$work/roundtrip.json"
+```
+
+- Each block starts from two empty prefixes. Both workflows explicitly
+  select zlib 1.3.2. Each then reuses its installation from a fresh project.
+  The two orders occur six times each in both phases. Source downloads,
+  file staging and application execution are outside the wall timer.
+- The `ms` field includes all work from starting the build workflow through
+  linking the application. During installation, `eb_build_s` is the package
+  build time in seconds reported in EasyBuild's own log. This interval
+  falls within `ms` and includes recipe steps beyond C compilation.
+- The script checks the compiler dependency file against the installed
+  header path. It tracks the inode and change time of that header, the
+  shared library and the module file across reuse. Each executable runs
+  twice. The `direct` field comes from a shell environment without the
+  loaded module. For `output`, the baseline loads the module before exec
+  and easypp invokes `run --release --jobs 2 --no-provision`. The executable
+  must retain its modification time.
+- Each output records the header version, runtime version and number of
+  bytes recovered after lossless compression and decompression. The
+  program rejects any difference between the decoded and original bytes.
+  The test requires the module-aware launch to report 1.3.2 for both
+  versions. It records the direct launch result as a host-dependent control.
