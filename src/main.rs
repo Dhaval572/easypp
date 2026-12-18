@@ -306,18 +306,20 @@ fn run_action(
     }
     // Slurm must start its build step before we take the project lock.
     #[cfg(target_os = "linux")]
-    if opts.cross.is_none()
-        && opts.board.is_none()
-        && root.join(BIN_DIR).is_dir()
-        && let Actions::Run {
-            program: args,
-            backend,
-        } = &action
+    if let Actions::Run {
+        program: args,
+        backend,
+    } = &action
     {
-        if let Some(plan) = slurm::prepared(&root)? {
+        if opts.cross.is_some() || opts.board.is_some() || !root.join(BIN_DIR).is_dir() {
+            if *backend == Some(cli::Backend::Slurm) {
+                return Err(
+                    "--backend slurm requires a native user-space program in src/bin".into(),
+                );
+            }
+        } else if let Some(plan) = slurm::prepared(&root)? {
             return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
-        }
-        if *backend != Some(cli::Backend::Local)
+        } else if *backend != Some(cli::Backend::Local)
             && let Some(status) = slurm::run(&root, backend.is_some())?
         {
             return Ok(process::exit_code(status));

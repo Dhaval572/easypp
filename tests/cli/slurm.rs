@@ -1,6 +1,22 @@
 use super::support::*;
 
 #[test]
+fn explicit_slurm_never_falls_back_to_cross_or_firmware_runners() {
+    let p = Project::temporary("slurm-target");
+    let reject = |options: &[&str]| {
+        let out = p.fails(&[&["run", "--backend", "slurm"][..], options].concat());
+        assert!(out.contains("--backend slurm requires a native"), "{out}");
+        assert!(!p.exists("build"));
+    };
+    p.write("src/bin/demo.c", "int main(void) { return 0; }\n");
+    p.write("src/firmware/demo/main.c", "void main(void) {}\n");
+    reject(&["--target", "aarch64-linux-gnu", "--sysroot", "."]);
+    reject(&["--board", "demo"]);
+    p.remove("src/bin");
+    reject(&[]);
+}
+
+#[test]
 fn slurm_limits_explicit_job_counts_even_without_a_cpu_request() {
     let p = Project::temporary("slurm-cpu");
     p.write("src/bin/check.c", "int main(void) { return 0; }\n");

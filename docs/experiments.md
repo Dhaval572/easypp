@@ -31,8 +31,10 @@ submit the dependent tasks.
 | `easypp submit --backend local` | Start a local job even when Slurm is configured. |
 | `easypp submit --backend slurm` | Require `sbatch` and submit using the [Slurm resource settings](hpc.md#slurm-batch-jobs). |
 
-Both commands accept `--backend local` and `--backend slurm`. A Slurm
-failure never triggers a local retry. Local execution bypasses the scheduler
+Both commands accept `--backend local` and `--backend slurm`. Slurm requires
+a native program in `src/bin`. An explicit Slurm request for a cross target
+or firmware fails before building. A Slurm failure never triggers a local
+retry. Local execution bypasses the scheduler
 and launches one program instance. It still needs the project's compiler,
 libraries and any explicitly configured Lmod modules. On a shared cluster,
 follow site policy on where computation may run.
