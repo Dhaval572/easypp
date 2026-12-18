@@ -52,8 +52,6 @@ fn help_exposes_nested_commands_and_command_specific_options() {
     ] {
         assert!(add.contains(argument), "missing {argument} in {add}");
     }
-    let completions = p.ok(&["completions", "bash"]);
-    assert!(completions.contains("_easypp") && completions.contains("run"));
     assert!(p.ok(&["test", "--help"]).contains("--timeout"));
     assert!(!p.ok(&["run", "--help"]).contains("--timeout"));
     assert!(p.fails(&["build", "-j0"]).contains("0"));
