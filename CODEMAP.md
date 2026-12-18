@@ -48,11 +48,15 @@ flowchart TD
 1. **Dispatch.** For a hosted build, `run` parses build options, finds the
    project root, and takes the project lock. When a native `run` uses Slurm,
    the job step starts before the lock so its ranks can enter the build path.
-   The CLI installs missing or stale Conan dependencies before loading the
-   project for build, run, test, debug, or install. [CLI dispatch](src/main.rs)
-2. **Discovery.** Native HPC builds apply pinned modules before checking
-   for missing dependencies. The [header probe](crates/hpc/src/discovery.rs)
+   `clean` and `fmt` take the same lock and skip compiler and dependency
+   discovery. [CLI dispatch](src/main.rs)
+2. **Discovery.** The CLI prepares Git and local source dependencies before
+   HPC discovery so Lmod can see the project's vendored headers. Native HPC
+   builds apply pinned modules before searching for missing dependencies.
+   The [header probe](crates/hpc/src/discovery.rs)
    and native build can share the [host snapshot](crates/deps/src/system/discovery.rs).
+   For ordinary native builds, the CLI checks the selected package manager
+   and installs missing or stale dependencies when provisioning is enabled.
    `project::load_selected` opens the project cache when enabled
    and calls `discover`. The latter turns `src/libs`, `src/bin`, `src/tests`, and
    `src/thirdparty` into a `Project`, classifies includes as project or
@@ -65,6 +69,8 @@ flowchart TD
 4. **Launch.** `run_bin` and `run_tests` stage local executables before
    releasing the project lock. The test runner keeps the stage alive while
    it runs tests in parallel, enforces timeouts, and captures output and exit status.
+   Firmware runs use the same [temporary directory helper](crates/core/src/generated.rs)
+   to keep private image copies available to QEMU or the flasher.
    [Run and test dispatch](src/main.rs) · [Test runner](crates/runner/src/testrun.rs)
 
 The discovery cache lives at `<build-dir>/easypp.db`. Objects, generated
@@ -78,13 +84,14 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
 | --- | --- |
 | CLI options, project creation, and diagnostics | [Clap arguments](src/cli.rs) · [Project templates](project-templates/default/) · [Template installation](src/project_templates.rs) · [Doctor](src/doctor.rs) |
 | Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Source classification](crates/core/src/source.rs) · [Project include discovery](crates/build/src/project/includes.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
-| Header-to-library resolution and Conan | [`System::resolve` and dependency flags](crates/deps/src/system.rs) · [Compiler and pkg-config discovery](crates/deps/src/system/discovery.rs) · [Conan install and metadata](crates/provision/src/conan.rs) |
+| Header-to-library resolution | [`System::resolve` and dependency flags](crates/deps/src/system.rs) · [Compiler and pkg-config discovery](crates/deps/src/system/discovery.rs) |
+| Dependency provisioning | [Manager selection](crates/provision/src/dependency.rs) · [Git and local sources](crates/provision/src/dependency/sources.rs) · [Conan](crates/provision/src/conan.rs) · [vcpkg and Spack](crates/provision/src/dependency/manifests.rs) |
 | Code generators (Qt, QML, KConfig, D-Bus, Wayland, translations, GResource, Flex/Bison, gettext) | [Steps, stages and output roles](crates/deps/src/codegen.rs) · [Per-component inputs, needs and plan](crates/deps/src/codegen/inputs.rs) · [Tool lookup and install hints](crates/deps/src/codegen/tools.rs) · [Running generators](crates/build/src/builder/plan.rs) · [Qt](crates/deps/src/qt.rs) · [KDE](crates/deps/src/kde.rs) |
 | Compiler flags, linkage, and compiler caches | [Toolchain selection](crates/core/src/toolchain.rs) · [Compiler commands](crates/build/src/builder/compile.rs) · [Linking](crates/build/src/builder.rs) · [ccache and sccache selection](crates/core/src/compiler_cache.rs) |
 | C++ modules, header units, and CUDA | [C++ module graph](crates/build/src/modules.rs) · [Module and header-unit compilation](crates/build/src/builder/compile.rs) · [CUDA toolkit and architecture selection](crates/build/src/cuda.rs) |
 | Linux cross targets, firmware, and Linux kernel modules | [Linux sysroot and QEMU user mode](crates/core/src/cross.rs) ([target catalog](crates/core/src/targets.toml)) · [Firmware startup and linking](crates/platforms/src/firmware.rs) ([board catalog](crates/platforms/src/firmware/boards.toml), [board.toml resolution](crates/platforms/src/firmware/board.rs)) · [Kbuild and QEMU kernel tests](crates/platforms/src/kernel.rs) |
 | Build reports and frozen builds | [Build environment and comparison](crates/build/src/report.rs) |
-| Batch experiments | [Submission and provenance](crates/experiments/src/lib.rs) · [Frozen inputs and worker](crates/experiments/src/snapshot.rs) · [Local supervisor](crates/experiments/src/local.rs) · [Array records](crates/experiments/src/records.rs) · [History](crates/experiments/src/history.rs) |
+| Batch experiments | [Submission and worker](crates/experiments/src/lib.rs) · [Frozen inputs and workspace preparation](crates/experiments/src/snapshot.rs) · [Local supervisor](crates/experiments/src/local.rs) · [Array records](crates/experiments/src/records.rs) · [History](crates/experiments/src/history.rs) |
 | Experiment storage | [Usage and cleanup](crates/experiments/src/storage.rs) · [Archive and restore](crates/experiments/src/archive.rs) |
 | Slurm batch execution | [Scheduler commands](crates/hpc/src/slurm/batch.rs) · [Restarts and failed starts](crates/experiments/src/attempts.rs) · [Accounting](crates/experiments/src/accounting.rs) |
 | HPC modules and Slurm | [`hpc.conf` discovery and replay](crates/hpc/src/hpc.rs) · [Slurm invocation](crates/hpc/src/slurm.rs) · [Launcher template](crates/hpc/src/run.slurm) |
