@@ -8,6 +8,35 @@ use std::{ffi::OsStr, fs};
 
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
+/// Sleep until the child exits or the caller needs to check on it again.
+/// The caller still reaps the child, including any per-process usage data.
+pub fn child_waiter(child: &Child, fallback: Duration) -> impl Fn(Duration) + use<> {
+    #[cfg(target_os = "linux")]
+    let fd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_child(child),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .ok();
+    #[cfg(not(target_os = "linux"))]
+    let _ = child;
+    move |delay| {
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = &fd
+            && let Ok(timeout) = rustix::event::Timespec::try_from(delay)
+        {
+            use rustix::event::{PollFd, PollFlags, poll};
+
+            let mut fds = [PollFd::new(fd, PollFlags::IN)];
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => return,
+                Ok(_) if fds[0].revents().intersects(PollFlags::IN | PollFlags::HUP) => return,
+                _ => {}
+            }
+        }
+        std::thread::sleep(delay.min(fallback));
+    }
+}
+
 /// Wait for a child to exit and report elapsed time at regular intervals.
 pub fn wait_with_progress(
     child: &mut Child,
@@ -16,34 +45,7 @@ pub fn wait_with_progress(
 ) -> io::Result<ExitStatus> {
     let start = Instant::now();
     let mut next = interval;
-    #[cfg(target_os = "linux")]
-    if let Some(pid) = rustix::process::Pid::from_raw(i32::try_from(child.id()).unwrap_or_default())
-        && let Ok(fd) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
-    {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
-        use rustix::io::Errno;
-
-        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
-        loop {
-            let delay = next.saturating_sub(start.elapsed());
-            let Ok(timeout) = Timespec::try_from(delay) else {
-                break;
-            };
-            match poll(&mut fds, Some(&timeout)) {
-                Ok(0) => {
-                    let elapsed = start.elapsed();
-                    progress(elapsed);
-                    next = elapsed.saturating_add(interval);
-                }
-                Ok(_) if fds[0].revents().intersects(PollFlags::IN | PollFlags::HUP) => {
-                    return child.wait();
-                }
-                Err(Errno::INTR) => {}
-                _ => break,
-            }
-        }
-    }
-
+    let wait = child_waiter(child, Duration::from_millis(10));
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
@@ -53,7 +55,7 @@ pub fn wait_with_progress(
             progress(elapsed);
             next = elapsed + interval;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        wait(next.saturating_sub(start.elapsed()));
     }
 }
 

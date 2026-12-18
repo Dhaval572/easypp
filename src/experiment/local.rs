@@ -105,6 +105,8 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
             return write(&path, &task);
         }
         let mut child = cmd.spawn()?;
+        let cancel_interval = Duration::from_millis(100);
+        let wait = process::child_waiter(&child, cancel_interval);
         loop {
             if let Some(status) = poll(&child, &mut task)? {
                 task.finish(Some(&status));
@@ -121,7 +123,7 @@ fn run(job: &Job, base: &Path, index: Option<u32>, args: &[OsString]) -> io::Res
                 task.state = "CANCELLED".into();
                 break;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            wait(cancel_interval);
         }
     }
     task.finished = Some(now());
