@@ -307,6 +307,8 @@ pub enum Actions {
         /// Shell to generate completions for.
         #[arg(value_enum)]
         shell: clap_complete::Shell,
+    },
+    
     Clean {
         /// Reclaim idle experiment build caches and unreferenced frozen files only.
         #[cfg(target_os = "linux")]
@@ -316,9 +318,7 @@ pub enum Actions {
         #[cfg(target_os = "linux")]
         #[arg(long, requires = "unused")]
         dry_run: bool,
-    },
-
-    Clean,
+    }
 }
 
 #[cfg(target_os = "linux")]
