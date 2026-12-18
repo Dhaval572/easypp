@@ -28,7 +28,7 @@ impl Config {
         {
             prepared = prepared.use_first(&lmod, &path)?;
         }
-        let mut installed = false;
+        let mut ran_install = false;
         let mut active = prepared.clone();
         for name in &self.lmod.modules {
             if active.loaded().any(|item| item == name) {
@@ -38,7 +38,7 @@ impl Config {
             active = match active.load(&lmod, name, false) {
                 Ok(next) => next,
                 Err(error) => {
-                    if installed || self.easybuild.recipes.is_empty() {
+                    if ran_install || self.easybuild.recipes.is_empty() {
                         return Err(error);
                     }
                     if !provision {
@@ -52,8 +52,7 @@ impl Config {
                     // Run eb with the original toolchain, before any partial replay.
                     let root = std::env::current_dir().map_err(|error| error.to_string())?;
                     let easybuild = EasyBuild::new(&prepared, &root)?;
-                    easybuild.provision(&self.easybuild.recipes, name)?;
-                    installed = true;
+                    ran_install = easybuild.provision(&self.easybuild.recipes, name)?;
                     active
                         .use_first(&lmod, &easybuild.module_path())?
                         .load(&lmod, name, false)?

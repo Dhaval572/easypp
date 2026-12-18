@@ -114,7 +114,11 @@ case "$2 $3" in
         echo 'export LOADEDMODULES=mpi/OpenMPI/3'
         echo 'export PKG_CONFIG_PATH="$PWD/second/pkgconfig"'
         ;;
-    'is-avail mpi/OpenMPI/3')
+    'load math/Second/1')
+        test -f "${MODULEPATH-}/second"
+        echo 'export LOADEDMODULES="$LOADEDMODULES:math/Second/1"'
+        ;;
+    'is-avail mpi/OpenMPI/3'|'is-avail math/Second/1')
         if [[ -f lookup-error ]]; then echo 'Lmod unavailable' >&2; exit 1; fi
         if [[ ! -f conflict ]]; then printf 'export _ModuleTable_Sz_=1;\nfalse\n'; exit 1; fi
         ;;
@@ -134,6 +138,9 @@ for arg do
             mkdir -p "$EASYBUILD_PREFIX/modules/all"
             touch "$EASYBUILD_PREFIX/modules/all/provisioned"
             echo ' * [x] /recipes/OpenMPI-3.eb (module: mpi/OpenMPI/3)'
+            case "$*" in
+                *Second-1.eb*) echo ' * [ ] /recipes/Second-1.eb (module: math/Second/1)' ;;
+            esac
         elif [ -f wrong-plan ]; then
             echo ' * [ ] /recipes/Other.eb (module: lib/Other/1)'
         else
@@ -145,6 +152,7 @@ done
 echo install >> easybuild-calls
 mkdir -p "$EASYBUILD_PREFIX/modules/all"
 touch "$EASYBUILD_PREFIX/modules/all/provisioned"
+touch "$EASYBUILD_PREFIX/modules/all/second"
 "#,
     );
     fs::set_permissions(p.dir.join("tools/eb"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -197,10 +205,9 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
     assert!(replayed.status.success(), "{}", text(&replayed));
     assert_eq!(fs::read_to_string(p.dir.join("hpc.conf")).unwrap(), edited);
 
-    p.write(
-        "hpc.conf",
-        "[lmod]\nmodules = [\"mpi/OpenMPI/3\"]\n\n[easybuild]\nrecipes = [\"OpenMPI-3.eb\"]\n",
-    );
+    let single =
+        "[lmod]\nmodules = [\"mpi/OpenMPI/3\"]\n\n[easybuild]\nrecipes = [\"OpenMPI-3.eb\"]\n";
+    p.write("hpc.conf", single);
     let blocked = run(2, &["--no-provision"]);
     assert!(!blocked.status.success(), "{}", text(&blocked));
     assert!(text(&blocked).contains("EasyBuild provisioning is disabled by --no-provision"));
@@ -234,6 +241,19 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
         fs::read_to_string(p.dir.join("easybuild-calls")).unwrap(),
         "dry-run\n"
     );
+    p.remove("easybuild-calls");
+    p.remove("prefix/modules/all/provisioned");
+    p.write(
+        "hpc.conf",
+        "[lmod]\nmodules = [\"mpi/OpenMPI/3\", \"math/Second/1\"]\n\n[easybuild]\nrecipes = [\"OpenMPI-3.eb\", \"Second-1.eb\"]\n",
+    );
+    let partial = run(2, &[]);
+    assert!(partial.status.success(), "{}", text(&partial));
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easybuild-calls")).unwrap(),
+        "dry-run\ndry-run\ninstall\n"
+    );
+    p.write("hpc.conf", single);
     p.remove("easybuild-calls");
     p.remove("concurrently-installed");
     p.remove("prefix/modules/all/provisioned");

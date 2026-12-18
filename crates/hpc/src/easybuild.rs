@@ -74,7 +74,8 @@ impl<'a> EasyBuild<'a> {
         command
     }
 
-    pub fn provision(&self, recipes: &[String], missing: &str) -> Result<(), String> {
+    /// Returns true only if we ran the installation for the full recipe list.
+    pub fn provision(&self, recipes: &[String], missing: &str) -> Result<bool, String> {
         let names = recipes.join(", ");
         ui::status("Planning", &names);
         let plan = progress::output(
@@ -91,7 +92,7 @@ impl<'a> EasyBuild<'a> {
         // A competing installation can finish between Lmod discovery and
         // this dry run. The caller still reloads and verifies the module.
         if installed(&output).any(|(_, module)| module == missing) {
-            return Ok(());
+            return Ok(false);
         }
         if !output
             .lines()
@@ -107,7 +108,8 @@ impl<'a> EasyBuild<'a> {
         self.run(
             self.command(false).args(recipes),
             &format!("EasyBuild to install {names}"),
-        )
+        )?;
+        Ok(true)
     }
 
     fn run(&self, command: &mut Command, context: &str) -> Result<(), String> {
