@@ -4,11 +4,13 @@
 use easypp_build::project::Target;
 use easypp_core::{cross, options::Options, parallel, ui};
 #[cfg(unix)]
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+#[cfg(unix)]
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 #[cfg(unix)]
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::fmt::Write as _;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::fd::AsFd;
 #[cfg(unix)]
@@ -436,21 +438,34 @@ fn supervise(
     out: &mut Vec<u8>,
     err: &mut Vec<u8>,
 ) -> io::Result<Outcome> {
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
-    // Propagate setup failures inside the wait so we always reap the child.
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
     #[cfg(unix)]
-    let setup = nonblocking(&stdout).and_then(|_| nonblocking(&stderr));
     let mut drain = || {
-        drain_pipe(out, "stdout", |buffer| read_pipe(&mut stdout, buffer))?;
-        drain_pipe(err, "stderr", |buffer| read_pipe(&mut stderr, buffer))
+        drain_pipe(out, "stdout", |buf| Ok(rustix::io::read(&stdout, buf)?))?;
+        drain_pipe(err, "stderr", |buf| Ok(rustix::io::read(&stderr, buf)?))
+    };
+    #[cfg(windows)]
+    let mut drain = {
+        let (mut stdout, mut stderr) = (stdout, stderr);
+        move || {
+            drain_pipe(out, "stdout", |buf| read_pipe(&mut stdout, buf))?;
+            drain_pipe(err, "stderr", |buf| read_pipe(&mut stderr, buf))
+        }
     };
     #[cfg(unix)]
     let outcome = {
         let pid = Pid::from_child(&child);
         let waited = (|| -> io::Result<Option<Outcome>> {
-            setup?;
+            // Propagate setup failures inside the wait so we always reap the child.
+            nonblocking(&stdout)?;
+            nonblocking(&stderr)?;
             let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            let mut pipes = vec![
+                PollFd::new(&stdout, PollFlags::IN),
+                PollFd::new(&stderr, PollFlags::IN),
+            ];
+            let interval = Timespec::try_from(Duration::from_millis(5)).unwrap();
             loop {
                 // Leave the child PID allocated until the process group is cleaned up.
                 match waitid(WaitId::Pid(pid), options) {
@@ -462,7 +477,13 @@ fn supervise(
                     return Ok(Some(reason));
                 }
                 drain()?;
-                std::thread::sleep(Duration::from_millis(5));
+                // Wake as soon as the test can make progress. Stop polling
+                // pipes closed early so a quiet test cannot cause a busy loop.
+                match poll(&mut pipes, Some(&interval)) {
+                    Ok(0) | Err(rustix::io::Errno::INTR) => {}
+                    Ok(_) => pipes.retain(|pipe| pipe.revents() != PollFlags::HUP),
+                    Err(error) => return Err(error.into()),
+                }
             }
         })();
 
@@ -530,14 +551,9 @@ fn reap_group(
     Ok(stopped.unwrap_or_else(|| exit_outcome(status)))
 }
 
-#[cfg(unix)]
-fn read_pipe(pipe: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
-    pipe.read(buffer)
-}
-
 #[cfg(windows)]
 fn read_pipe(
-    pipe: &mut (impl Read + std::os::windows::io::AsRawHandle),
+    pipe: &mut (impl io::Read + std::os::windows::io::AsRawHandle),
     buffer: &mut [u8],
 ) -> io::Result<usize> {
     use std::ptr::null_mut;
@@ -582,8 +598,9 @@ fn drain_pipe(
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
 ) -> io::Result<()> {
     let mut buffer = [0; 8192];
-    // A continuously writing child must leave time for the deadline check.
-    for _ in 0..16 {
+    // Bound work between deadline checks, but allow a final drain to fill
+    // the capture buffer and detect truncation even with a large pipe.
+    for _ in 0..=OUTPUT_LIMIT / buffer.len() {
         match read(&mut buffer) {
             Ok(0) => break,
             // Once the marker extends past the limit, just drain the pipe.

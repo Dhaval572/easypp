@@ -172,14 +172,20 @@ fn test_failure_output_is_bounded_per_stream() {
 int main(void) {
     static char block[4096];
     if (fputs("stdout prefix\n", stdout) == EOF || fputs("stderr prefix\n", stderr) == EOF) return 2;
-    for (int i = 0; i < 160; ++i) {
+    for (int i = 0; i < 8192; ++i) {
         if (fwrite(block, 1, sizeof block, stdout) != sizeof block) return 2;
     }
     return 1;
 }
 "#,
     );
-    let out = p.fails(&["test", "noisy", "--no-sanitize"]);
+    // A fixed delay after each read batch can turn 32 MiB of output into a timeout.
+    let out = p.fails(&["test", "noisy", "--no-sanitize", "--timeout", "1"]);
+    assert!(
+        out.contains("noisy (exit code 1)"),
+        "{}",
+        out.lines().take(12).collect::<Vec<_>>().join("\n")
+    );
     assert!(out.contains("stdout prefix") && out.contains("stderr prefix"));
     assert!(out.contains("[easypp: stdout truncated"));
     assert!(out.len() < 300 * 1024);
