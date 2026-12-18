@@ -222,6 +222,11 @@ fn target_options_are_validated_across_the_subcommand_boundary() {
     ] {
         assert!(p.fails(args).contains("--board"));
     }
+    let out = p.fails(&[target, ["clean", "--unused"]].concat());
+    assert!(
+        out.contains("--target") && out.contains("--unused"),
+        "{out}"
+    );
     assert!(!p.exists("build"));
 }
 

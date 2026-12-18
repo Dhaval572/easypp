@@ -252,6 +252,17 @@ fn ambiguous_manifests_require_an_explicit_manager() {
             .fails(&["build", "--no-provision"])
             .contains("multiple dependency manifests")
     );
+    project.write("build/stale", "old build");
+    if have("clang-format") {
+        project.ok(&["fmt", "--check"]);
+    }
+    let clean = command(&project, &["clean"])
+        .current_dir(project.dir.join("src/bin"))
+        .env("CFLAGS", "'")
+        .output()
+        .unwrap();
+    assert!(clean.status.success(), "{}", text(&clean));
+    assert!(!project.exists("build/stale"));
     project.write("easypp.conf", "dependency_manager = \"vcpkg\"\n");
     assert_stale(&project, "vcpkg");
     project.write("easypp.conf", "dependency_manager = \"none\"\n");

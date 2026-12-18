@@ -119,7 +119,14 @@ fn run() -> Result<ExitCode, String> {
         Actions::Clean {
             unused: true,
             dry_run,
-        } => return experiment::clean(dry_run),
+        } => {
+            if build.target.is_some() {
+                return Err(
+                    "clean --unused cannot restrict experiment cleanup to a --target".into(),
+                );
+            }
+            return experiment::clean(dry_run);
+        }
         Actions::Submit {
             backend,
             array,
@@ -227,7 +234,6 @@ fn run_action(
     }
     let mut opts = Options::try_from(build)?;
     opts.explain = matches!(action, Actions::Build { explain: true, .. });
-    toolchain::validate_flags(&opts)?;
     #[cfg(not(target_os = "linux"))]
     if opts.cross.is_some()
         || opts.board.is_some()
@@ -245,6 +251,20 @@ fn run_action(
     if opts.shared {
         return Err("--linkage shared currently requires Linux".into());
     }
+    // Neither operation needs a working compiler or resolved dependencies.
+    // Keep the project lock so they cannot race a build.
+    let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
+    if matches!(action, Actions::Clean { .. } | Actions::Fmt { .. }) {
+        let root = layout::find_root(&invoked_from)?;
+        opts.lock_project(&root)?;
+        if let Actions::Fmt { check } = action {
+            return Ok(command_status(tools::format(&root, &opts, check)?));
+        }
+        std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
+        builder::clean(&opts)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    toolchain::validate_flags(&opts)?;
     #[cfg(target_os = "linux")]
     if let Actions::HpcProbe {
         link,
@@ -286,7 +306,6 @@ fn run_action(
     }
 
     // Everything below works from the project root, with paths relative to it.
-    let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
     easypp_deps::system::validate_header_providers()?;
     if let Actions::Doctor { explain } = action {
         let ok = match &opts.board {
@@ -513,26 +532,16 @@ fn run_action(
         }
     );
     dependency::configure(&root, &opts, add_package)?;
-    match action {
-        Actions::Deps { action } => {
-            let (references, args) = match action {
-                DependencyAction::Add {
-                    references,
-                    install,
-                } => (references, install.into_flags()),
-                DependencyAction::Install(install) => (Vec::new(), install.into_flags()),
-            };
-            dependency::install(&root, &opts, &references, &args)?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        Actions::Clean { .. } => {
-            builder::clean(&opts)?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        Actions::Fmt { check } => {
-            return Ok(command_status(tools::format(&root, &opts, check)?));
-        }
-        _ => {}
+    if let Actions::Deps { action } = action {
+        let (references, args) = match action {
+            DependencyAction::Add {
+                references,
+                install,
+            } => (references, install.into_flags()),
+            DependencyAction::Install(install) => (Vec::new(), install.into_flags()),
+        };
+        dependency::install(&root, &opts, &references, &args)?;
+        return Ok(ExitCode::SUCCESS);
     }
 
     #[cfg(not(target_os = "linux"))]
