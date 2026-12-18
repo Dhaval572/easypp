@@ -280,3 +280,14 @@ rsync:
   url:
     value: https://download.samba.org/pub/rsync/rsync.1
     date: 2026-12-18
+
+philox:
+  type: article
+  title: "Parallel Random Numbers: As Easy as 1, 2, 3"
+  author: ["Salmon, John K.", "Moraes, Mark A.", "Dror, Ron O.", "Shaw, David E."]
+  date: 2011
+  serial-number:
+    doi: 10.1145/2063384.2063405
+  parent:
+    type: proceedings
+    title: "SC '11: Proceedings of the International Conference for High Performance Computing, Networking, Storage and Analysis"

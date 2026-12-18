@@ -9,25 +9,25 @@
   let high = int(calc.ceil(h))
   xs.at(low) + (h - low) * (xs.at(high) - xs.at(low))
 }
-#let median-delta(project, baseline, phase: "fresh") = {
-  let a = samples(project, "easypp")
-  let b = samples(project, baseline)
+#let paired(a, b, value) = {
   let delta = a.zip(b).map(pair => {
     assert(pair.first().block == pair.last().block)
-    pair.first().ms.at(phase) - pair.last().ms.at(phase)
+    value(pair.first()) - value(pair.last())
   })
   calc.round(quantile(delta, 0.5))
+}
+#let median-delta(project, baseline, phase: "fresh") = paired(
+  samples(project, "easypp"), samples(project, baseline), r => r.ms.at(phase))
+#let interval(values, digits: 0) = {
+  let point(q) = calc.round(quantile(values, q), digits: digits)
+  [#point(0.5) #text(fill: luma(75), size: 8.5pt)[(#point(.25)–#point(.75))]]
 }
 #let row(name, project, label, tool) = {
   let runs = samples(project, tool)
   assert(runs.len() == 12)
-  let interval(key) = {
-    let v = runs.map(r => r.ms.at(key))
-    let point(q) = calc.round(quantile(v, q), digits: if key == "unchanged" { 1 } else { 0 })
-    [#point(0.5) #text(fill: luma(75), size: 8.5pt)[(#point(.25)–#point(.75))]]
-  }
-  (name, label, str(builds.at(project).lines.at(tool)), interval("fresh"),
-   interval("unchanged"), interval("edit"))
+  (name, label, str(builds.at(project).lines.at(tool)),
+   interval(runs.map(r => r.ms.fresh)), interval(runs.map(r => r.ms.unchanged), digits: 1),
+   interval(runs.map(r => r.ms.edit)))
 }
 
 == Local MPI build comparison <sec-mpi>
@@ -103,6 +103,87 @@ errors were #raw("4.44089e-15") for Stencil and #raw("2.44249e-15") for
 Spectral. Spectral also reported the same field checksum,
 `2186db0fa90c57e4`, in every run. We checked that the checkpoint was
 nonempty. We did not compare the HDF5 containers byte for byte.
+
+#pagebreak(weak: true)
+== Installing and reusing an Lmod module <sec-hpc-modules>
+
+The MPI comparison assumes that all development packages are visible.
+How does the workflow change when one is missing? We used EasyBuild
+5.4.2 and Lmod 9.5.1 on the same host to install a header-only library
+for a small C++ sampler. Its Philox generator @philox produces a fixed
+sequence of integer coordinate pairs. The application counts how many
+fall inside a quarter circle. The stock `random123-20250226.eb` recipe
+installs the headers from a checksum-verified local archive. Download time
+and compilation of the library itself are absent from this workload.
+
+*First installation.* Two workflows began with separate empty prefixes.
+The Bash baseline invoked `eb --robot random123-20250226.eb`, loaded
+`random123/20250226` through Lmod and ran Make @easybuild-usage @lmod-user.
+The #easypp project named the same module and recipe in `hpc.conf`.
+On finding the module absent, #easypp checked the EasyBuild dry run
+before installation, then loaded the resulting module and built the sampler.
+Both workflows used Clang 23.1.7 with the release flags from @sec-mpi.
+Make invoked the compiler driver once to compile and link. #easypp ran
+separate compilation and link commands. Both workflows started with a
+known recipe, so the experiment excludes searching the EasyBuild index.
+
+*Reuse.* Each workflow retained its installation. In a new shell the
+baseline loaded the module and ran Make. We tested #easypp twice against
+its installed prefix with provisioning disabled. One project supplied
+the module name in `hpc.conf`. The other began with source alone, so
+#easypp had to identify a provider for `<Random123/philox.h>`, check it
+with a compile and link probe, and write the selection to `hpc.conf`.
+
+*Protocol.* We discarded one warm-up block and measured 12 blocks of
+two installations followed by three reuse trials. Both installation
+orders occurred six times and all six reuse orders occurred twice.
+Every trial started with a fresh project, an empty user cache directory
+and no loaded module. We timed the entire workflow through linking.
+Outside the timer, all 60 binaries reported 51,381 hits in 65,536 samples.
+We checked the generated module choice and verified that the installed
+header and module file kept their inode numbers and change timestamps
+throughout reuse.
+
+#let module-data = json("eval/hpc/modules.json").samples
+#let runs(tool, phase) = {
+  let rows = module-data.filter(r => r.tool == tool and r.phase == phase).sorted(key: r => r.block)
+  assert(rows.len() == 12)
+  rows
+}
+#let times(tool, phase) = interval(runs(tool, phase).map(r => r.ms))
+#let difference(tool, baseline, phase) = paired(runs(tool, phase), runs(baseline, phase), r => r.ms)
+#let reuse-saving(tool) = paired(runs(tool, "install"), runs(tool, "reuse"), r => r.ms)
+#figure(
+  table(
+    columns: (1fr, auto, auto),
+    align: (left, right, right),
+    table.header[*Workflow*][*Install and build*][*Reuse and build*],
+    [Bash, Lmod and Make], times("shell", "install"), times("shell", "reuse"),
+    [#easypp with pinned module], times("pinned", "install"), times("pinned", "reuse"),
+    [#easypp with module discovery], [—], times("discover", "reuse"),
+  ),
+  caption: [Wall time in milliseconds, median (25th–75th percentiles)
+    across 12 trials. The discovery variant requires an installed module.
+    All reuse trials compile the application from scratch.],
+) <tab-modules>
+
+*Results.* The paired median cost of the pinned workflow relative to
+Bash and Make was #difference("pinned", "shell", "install") ms on first
+installation and #difference("pinned", "shell", "reuse") ms on reuse.
+These differences include the build drivers and the additional plan
+check on first installation. Within #easypp, discovery added a median
+#difference("discover", "pinned", "reuse") ms over loading the recorded
+module (@tab-modules). This comparison holds the installed package and
+build driver fixed. It measures the combined cost of finding, validating
+and recording the provider in a one-module search path. The pinned
+variant was faster in all 12 blocks.
+
+Reusing the installation reduced median paired workflow time by
+#reuse-saving("shell") ms for the shell baseline and
+#reuse-saving("pinned") ms for pinned #easypp. Installation always
+preceded reuse, so these differences may include cache warming.
+Sharing the prefix let independent projects reuse the package. Recording
+the module let them also skip the provider search.
 
 #pagebreak(weak: true)
 == Queued revisions and storage <sec-retention>

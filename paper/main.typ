@@ -34,8 +34,8 @@
 #block(inset: (x: 1.5em))[
   *Abstract.* How much build configuration can C++ projects omit when
   their directory layout identifies targets and their includes identify
-  dependencies? We evaluate #easypp on a 12-target SDL2 game and two
-  numerical MPI programs. The game builds without the 25–38 lines in our
+  dependencies? We evaluate #easypp on a 12-target SDL2 game, two
+  MPI solvers and a sampling program. The game builds without the 25–38 lines in our
   Make, CMake and Meson descriptions. After a library extraction, only
   #easypp passes the tests without a build-file edit.
 
@@ -43,7 +43,9 @@
   across #easypp, Make with `mpicxx` and CMake with Ninja. For the MPI
   program using FFTW and HDF5, median fresh builds took 1224 ms with
   #easypp, 865 ms with Make and 1915 ms with CMake including configuration.
-  Ninja had the lowest median time on unchanged trees. In an offline
+  Ninja had the lowest median time on unchanged trees. With a local
+  EasyBuild installation, loading a recorded Lmod module saved a median
+  969 ms over automatic discovery in 12 paired builds. In an offline
   Slurm submission experiment, eight revisions sharing a 16 MiB file
   occupied 41.4 MiB with #easypp, 128.1 MiB with full copies and 16.0 MiB
   with hard-linked rsync snapshots. The #easypp total includes a frozen
@@ -68,7 +70,7 @@ library stack and a way to launch ranks. For queued work, they also need
 to know which revision ran if they edited the program after submission.
 
 We examine three questions. How much configuration does a fixed layout
-replace? What build cost accompanies dependency discovery? What does it
+replace? What do dependency discovery and installation cost? What does it
 cost to preserve the inputs of queued experiments? We contribute
 
 + #easypp, a Linux build tool that derives targets and dependencies from
@@ -76,8 +78,8 @@ cost to preserve the inputs of queued experiments? We contribute
   testing and framework code generation (@sec-design).
 + A comparison of project tools (@sec-landscape) and a controlled change
   to a game built with CMake, Meson, Make and #easypp (@sec-eval).
-+ Paired measurements of fresh and incremental MPI builds (@sec-mpi)
-  and a comparison of four input retention policies (@sec-retention).
++ Paired measurements of MPI builds (@sec-mpi), module installation
+  and reuse (@sec-hpc-modules), and four input retention policies (@sec-retention).
   We publish the baselines, scripts and individual observations.
 
 = The C++ build landscape <sec-landscape>
@@ -793,21 +795,23 @@ resolution can be ambiguous. `easypp info` shows which packages were chosen.
 The discovery cache uses metadata timestamps. Adding headers inside an
 existing include subtree can require a clean rebuild to refresh discovery.
 
-*Measurements.* The controlled comparisons use Blockfall and two MPI
-programs. KMines is a separate build-and-launch case study with source
+*Measurements.* The controlled comparisons use Blockfall, two MPI
+programs and a sampler. KMines is a separate build-and-launch case study with source
 adaptation and a narrower scope than its upstream installation build.
 The same project supplied #easypp and the baselines. This creates a risk
 of author bias, so we publish the build files for independent review. Line
 counts describe the supplied implementations. Alternative scripts, imported
 targets and site templates could change the counts. Blockfall timings
-are historical medians of three runs. The MPI comparison uses a different
-revision, workloads and protocol, so the two timing series cannot be pooled.
+are historical medians of three runs. The HPC comparisons use a different
+revision, workloads and protocols, so we report the series separately.
 
 *External validity of the HPC results.* Both MPI programs fit on one
 host. The paired observations share a machine and its caches. No inference
 about parallel speedup, energy use or queue delays follows from them.
-We held packages fixed, so the experiment provides no estimate of Lmod
-discovery time or EasyBuild installation cost. The submission recorder
+The module experiment used one visible package, a cached source archive
+and a header-only installation. Large hierarchical module trees, network
+transfers and compiled dependencies could change both timings and rankings.
+The submission recorder
 checks command arguments and local files. A live controller, a parallel
 filesystem and site quota policies could change the operational costs.
 
@@ -828,7 +832,9 @@ examples show how the workflow can extend to later assignments.
 
 For both MPI programs, #easypp eliminated project build files and took
 less time on fresh builds than CMake with Ninja. Make had the lowest
-median fresh time and Ninja the lowest unchanged time. In the queue experiment, sharing
+median fresh time and Ninja the lowest unchanged time. The module
+experiment shows how recording the selected module avoids repeating
+discovery in later checkouts that share an EasyBuild prefix. In the queue experiment, sharing
 unchanged inputs reduced growth across submissions. The rsync workflow
 achieved the lowest storage cost among policies that retained every revision.
 #easypp also retained the worker executable and experiment records. A follow-up on a shared cluster should measure metadata traffic,
@@ -842,7 +848,7 @@ already know. Testing that teaching sequence with students is the next step.
 #v(1em)
 *Availability.* The implementation is MIT-licensed. Find it in `src/` and
 `crates/`, with a navigation guide in `CODEMAP.md`. Tests and evaluation
-artifacts are in `tests/` and `paper/eval/`. The MPI baselines, raw
+artifacts are in `tests/` and `paper/eval/`. The HPC baselines, raw
 measurements and reproduction instructions are in `paper/eval/hpc/`.
 The examples are in the
 #link("https://github.com/tcanabrava/easypp-examples")[example catalog].
