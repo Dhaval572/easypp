@@ -16,42 +16,45 @@ pub struct Stage {
 }
 
 impl Stage {
-    pub fn new(project: &Project, opts: &Options) -> Result<Self, String> {
-        // A stable parent keeps creating and removing stages from touching
-        // the project root (it can be an include path via -I.).
-        let base = project.root.join(layout::RUNTIME_DIR);
-        let dir = generated::ensure_ignored_directory(&base)
-            .and_then(|()| tempfile::tempdir_in(base))
-            .map_err(|error| format!("cannot prepare runtime directory: {error}"))?;
-        Ok(Self {
-            build: opts.dir(),
-            dir,
-        })
+    /// Create the stable parent before compilation because the project root
+    /// can be an include path via -I. Allocate the temporary stage only after
+    /// the build succeeds, so an interrupted compiler leaves no stage behind.
+    pub fn prepare(project: &Project) -> Result<(), String> {
+        generated::ensure_ignored_directory(&project.root.join(layout::RUNTIME_DIR))
+            .map_err(|error| format!("cannot prepare runtime directory: {error}"))
     }
 
-    pub fn populate(&self, project: &Project, opts: &Options) -> Result<(), String> {
+    pub fn new(project: &Project, opts: &Options) -> Result<Self, String> {
+        let base = project.root.join(layout::RUNTIME_DIR);
+        let dir = generated::check_directory(&base, false)
+            .and_then(|()| tempfile::tempdir_in(base))
+            .map_err(|error| format!("cannot prepare runtime directory: {error}"))?;
+        let stage = Self {
+            build: opts.dir(),
+            dir,
+        };
         let generated = builder::generated_share(opts);
         for catalog in &project.gettext {
-            self.link(&generated.join(catalog.destination()))?;
+            stage.link(&generated.join(catalog.destination()))?;
         }
         if opts.shared {
             for name in project.libs.keys() {
                 let path = builder::library_path(opts, name);
                 if path.is_file() {
-                    self.link(&path)?;
+                    stage.link(&path)?;
                 }
             }
         }
-        let binaries = self.build.join("bin");
+        let binaries = stage.build.join("bin");
         if std::fs::symlink_metadata(&binaries).is_ok_and(|metadata| metadata.is_dir()) {
             for binary in layout::sorted_entries(&binaries) {
                 if std::fs::symlink_metadata(&binary).is_ok_and(|metadata| metadata.is_file()) {
-                    self.link(&binary)?;
+                    stage.link(&binary)?;
                 }
             }
         }
 
-        Ok(())
+        Ok(stage)
     }
 
     pub fn executable(&self, opts: &Options, target: &Target) -> Result<PathBuf, String> {

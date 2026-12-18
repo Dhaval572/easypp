@@ -178,6 +178,10 @@ fn local_runs_leave_no_staged_binaries_or_spurious_rebuilds() {
         !warm.contains("Compiling") && !warm.contains("Linking"),
         "{warm}"
     );
+    assert_no_runtime_stages(&p);
+}
+
+fn assert_no_runtime_stages(p: &Project) {
     assert!(
         fs::read_dir(p.dir.join(".easypp-runtime"))
             .unwrap()
@@ -239,7 +243,7 @@ fn a_compiler_keeps_the_lock_when_easypp_is_killed() {
 
     let p = Project::new("interrupted-writer");
     p.remove("src");
-    p.write("src/bin/hello.c", "int main(void) { return 0; }\n");
+    p.write("src/tests/hello.c", "int main(void) { return 0; }\n");
     let compiler = Command::new("sh")
         .args(["-c", "command -v clang"])
         .output()
@@ -271,7 +275,7 @@ exec "$REAL_CLANG" "$@"
     .unwrap();
     let log = fs::File::create(p.dir.join("interrupted.log")).unwrap();
     let mut build = Command::new(easypp())
-        .args(["build", "--release"])
+        .args(["test", "--release"])
         .current_dir(&p.dir)
         .env("PATH", path)
         .env("REAL_CLANG", compiler)
@@ -282,7 +286,7 @@ exec "$REAL_CLANG" "$@"
     let compiler_reported_progress = || {
         fs::read_to_string(p.dir.join("interrupted.log"))
             .unwrap_or_default()
-            .contains("still producing build/release/obj/bin/hello.c.o")
+            .contains("still producing build/release/obj/tests/hello.c.o")
     };
     while !compiler_reported_progress()
         && build.try_wait().unwrap().is_none()
@@ -302,4 +306,5 @@ exec "$REAL_CLANG" "$@"
     );
     assert!(matches!(acquired, Err(TryLockError::WouldBlock)));
     p.ok(&["clean"]);
+    assert_no_runtime_stages(&p);
 }

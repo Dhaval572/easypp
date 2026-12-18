@@ -763,7 +763,7 @@ fn run_bin(
     debug: bool,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), debug)?;
-    let stage = runner::Stage::new(project, opts)?;
+    runner::Stage::prepare(project)?;
     let _built = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let qml = target.build.system.iter().any(|dep| {
         matches!(dep, SysDep::Pkg(name)
@@ -799,7 +799,7 @@ fn run_bin(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    stage.populate(project, opts)?;
+    let stage = runner::Stage::new(project, opts)?;
     let exe = stage.executable(opts, target)?;
     opts.release_project();
     if debug {
@@ -876,7 +876,7 @@ fn run_tests(
     if let Some(file) = results {
         file.phase = testrun::Phase::Build;
     }
-    let stage = runner::Stage::new(project, opts)?;
+    runner::Stage::prepare(project)?;
     build_with_report(
         project,
         opts,
@@ -888,7 +888,8 @@ fn run_tests(
         args.environment.report,
         expected,
     )?;
-    stage.populate(project, opts)?;
+    let interrupted = interrupt_handler("test")?;
+    let stage = runner::Stage::new(project, opts)?;
     let tests = testrun::snapshot(stage, opts, &tests)?;
     opts.release_project();
     if let Some(file) = results {
@@ -899,7 +900,7 @@ fn run_tests(
         &project.root,
         opts,
         Duration::from_secs(args.timeout),
-        interrupt_handler("test")?,
+        interrupted,
     );
     if let Some(file) = results.take() {
         file.write_suite(&suite)?;
