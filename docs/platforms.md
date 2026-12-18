@@ -87,6 +87,9 @@ outputs = ["bin"]
 output. `run = { command = [...] }` runs any program, such as a flasher or
 debug probe. Use `{elf}` for the executable and the extension of each
 declared output as its placeholder. Without `run`, the board is build-only.
+Easypp gives the runner private copies of the images under `.easypp-runtime/`.
+They remain available until the command exits, even across a concurrent
+rebuild or `easypp clean`. Easypp returns the command's exit code.
 
 Each output can specify the format passed to `objcopy -O` and the extension
 used for the file. The shorthands `"bin"` and `"hex"` select `binary` and

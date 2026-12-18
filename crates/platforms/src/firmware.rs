@@ -7,6 +7,7 @@ use easypp_core::{
     depfile, generated,
     layout::{BUILD_DIR, LIBS_DIR},
     options::Options,
+    process,
     source::Lang,
     ui,
 };
@@ -61,7 +62,23 @@ pub fn run(project: &Project, opts: &mut Options) -> Result<ExitCode, String> {
                 .display()
         ));
     };
-    let image = image_path(&board, opts);
+    let built = build_board(project, &board, opts)?;
+    let stage = generated::runtime_stage(&project.root)?;
+    // Board commands run at the project root. Keep checkout names (which
+    // may contain spaces or shell syntax) out of placeholder expansions.
+    let image = stage
+        .path()
+        .strip_prefix(&project.root)
+        .unwrap_or(stage.path())
+        .join("firmware.elf");
+    // Flashers may modify their input. Keep the build cache independent.
+    for extension in
+        std::iter::once("elf").chain(board.outputs.iter().map(|o| o.extension.as_str()))
+    {
+        let source = built.with_extension(extension);
+        std::fs::copy(&source, image.with_extension(extension))
+            .map_err(|e| format!("cannot stage {}: {e}", source.display()))?;
+    }
     let mut command = match method {
         Run::Qemu(args) => crate::qemu(&args[0], &args[1..], &image),
         Run::Command(args) => {
@@ -73,17 +90,12 @@ pub fn run(project: &Project, opts: &mut Options) -> Result<ExitCode, String> {
         }
     };
     let program = command.get_program().to_string_lossy().into_owned();
-    let image = build_board(project, &board, opts)?;
     opts.release_project();
     ui::status("Running", &image.display().to_string());
     let status = command
         .status()
         .map_err(|e| format!("cannot run {program}: {e}"))?;
-    Ok(if status.success() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(process::exit_code(status))
 }
 
 fn boards(opts: &Options) -> Result<Vec<String>, String> {

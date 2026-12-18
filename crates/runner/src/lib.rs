@@ -25,13 +25,9 @@ impl Stage {
     }
 
     pub fn new(project: &Project, opts: &Options) -> Result<Self, String> {
-        let base = project.root.join(layout::RUNTIME_DIR);
-        let dir = generated::check_directory(&base, false)
-            .and_then(|()| tempfile::tempdir_in(base))
-            .map_err(|error| format!("cannot prepare runtime directory: {error}"))?;
         let stage = Self {
             build: opts.dir(),
-            dir,
+            dir: generated::runtime_stage(&project.root)?,
         };
         let generated = builder::generated_share(opts);
         for catalog in &project.gettext {

@@ -714,6 +714,41 @@ run = { command = ["test", "-s", "{rom}"] }
 }
 
 #[test]
+fn firmware_runner_keeps_its_images_across_clean_and_returns_the_tool_status() {
+    if !have("clang") || !have("ld.lld") {
+        return;
+    }
+    let p = Project::temporary("firmware-clean");
+    p.write(
+        "src/firmware/demo/board.toml",
+        r#"toolchain = "clang"
+triple = "arm-none-eabi"
+startup = "external"
+linker_script = "cart.ld"
+outputs = [{ format = "copy", extension = "rom" }]
+run = { command = ["sh", "flash", "{elf}", "{rom}"] }
+"#,
+    )
+    .write(
+        "src/firmware/demo/cart.ld",
+        "ENTRY(main)\nSECTIONS { .text : { *(.text*) } }\n",
+    )
+    .write("src/firmware/demo/main.c", "int main(void) { return 1; }\n")
+    .write(
+        "flash",
+        "set -eu\n\"$EASYPP\" clean\ntest -s \"$1\"\ncmp \"$1\" \"$2\"\nexit 17\n",
+    );
+    let out = Command::new("timeout")
+        .args(["15", easypp(), "run", "--board", "demo"])
+        .env("EASYPP", easypp())
+        .current_dir(&p.dir)
+        .output()
+        .unwrap();
+    assert!(!p.exists("build"), "{}", text(&out));
+    assert_eq!(out.status.code(), Some(17), "{}", text(&out));
+}
+
+#[test]
 fn firmware_copy_uses_regular_outputs_and_skips_objcopy() {
     if !["clang", "clang++", "ld.lld"].into_iter().all(have) {
         return;
