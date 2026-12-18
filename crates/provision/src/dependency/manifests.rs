@@ -59,11 +59,11 @@ pub(super) fn spack_dirs(root: &Path) -> Vec<PathBuf> {
         .into()
 }
 
-pub(super) fn spack_current(root: &Path) -> Result<bool, String> {
+pub(super) fn spack_current(root: &Path, request: Option<&str>) -> Result<bool, String> {
     let Some(record) = read(&stamp(root, "spack"))? else {
         return Ok(false);
     };
-    Ok(record == spack_snapshot(root)?.as_bytes())
+    Ok(record == spack_snapshot(root, request)?.as_bytes())
 }
 
 pub(super) fn install_spack(
@@ -71,6 +71,7 @@ pub(super) fn install_spack(
     opts: &Options,
     packages: &[String],
     flags: &[String],
+    request: Option<&str>,
 ) -> Result<(), String> {
     check_install("Spack", SPACK, root, packages, flags)?;
     let program =
@@ -78,7 +79,9 @@ pub(super) fn install_spack(
     install(
         root,
         "Spack",
-        &[SPACK],
+        // Spack can add detected compilers to a generated environment.
+        // Track the original specs and the resulting file separately.
+        if request.is_some() { &[] } else { &[SPACK] },
         opts.build_command(&program)
             .args(["-e", ".", "install", "-j"])
             .arg(opts.jobs.to_string()),
@@ -86,7 +89,7 @@ pub(super) fn install_spack(
             if !spack_view(root).is_dir() && !spack_is_empty(&program, root, opts)? {
                 return Err("Spack did not produce .spack-env/view. Enable the default view in spack.yaml (view: true).".into());
             }
-            spack_snapshot(root)
+            spack_snapshot(root, request)
         },
     )
 }
@@ -127,13 +130,18 @@ fn spack_view(root: &Path) -> PathBuf {
     root.join(".spack-env/view")
 }
 
-fn spack_snapshot(root: &Path) -> Result<String, String> {
+fn spack_snapshot(root: &Path, request: Option<&str>) -> Result<String, String> {
     let view = if spack_view(root).is_dir() {
         "view"
     } else {
         "empty"
     };
-    snapshot(root, &[SPACK, SPACK_LOCK], &spack_dirs(root), view)
+    snapshot(
+        root,
+        &[SPACK, SPACK_LOCK],
+        &spack_dirs(root),
+        &format!("{view}{}", request.unwrap_or_default()),
+    )
 }
 
 fn spack_is_empty(program: &Path, root: &Path, opts: &Options) -> Result<bool, String> {

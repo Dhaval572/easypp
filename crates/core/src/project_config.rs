@@ -21,6 +21,10 @@ pub struct Configuration {
     pub version: Option<String>,
     pub dependency_manager: Option<DependencyManagerKind>,
     #[serde(default)]
+    pub packages: Packages,
+    #[serde(default)]
+    pub target: BTreeMap<String, TargetPackages>,
+    #[serde(default)]
     pub dependencies: BTreeMap<String, SourceDependency>,
     #[serde(default)]
     pub soap: Vec<SoapBinding>,
@@ -138,7 +142,15 @@ fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+pub type Packages = BTreeMap<DependencyManagerKind, Vec<String>>;
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetPackages {
+    pub packages: Packages,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
 #[serde(rename_all = "lowercase")]
 pub enum DependencyManagerKind {
     #[default]

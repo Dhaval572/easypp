@@ -525,13 +525,6 @@ fn run_action(
         watch::run(&root, &mut opts);
         return Ok(ExitCode::SUCCESS);
     }
-    let add_package = matches!(
-        action,
-        Actions::Deps {
-            action: DependencyAction::Add { .. }
-        }
-    );
-    dependency::configure(&root, &opts, add_package)?;
     if let Actions::Deps { action } = action {
         let (references, args) = match action {
             DependencyAction::Add {
@@ -543,6 +536,7 @@ fn run_action(
         dependency::install(&root, &opts, &references, &args)?;
         return Ok(ExitCode::SUCCESS);
     }
+    dependency::configure(&root, &opts, false)?;
 
     #[cfg(not(target_os = "linux"))]
     if full_build

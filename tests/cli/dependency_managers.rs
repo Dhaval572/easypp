@@ -785,3 +785,89 @@ fn failed_transitive_update_keeps_the_last_working_graph_offline() {
     ]);
     p.ok(&["run", "--release", "--no-provision"]);
 }
+
+#[test]
+fn inline_packages_merge_reachable_libraries_and_check_freshness_offline() {
+    for (provider, manifest, first, second, script) in [
+        (
+            "vcpkg",
+            "vcpkg.json",
+            "fmt",
+            "zlib",
+            "#!/bin/sh\ntest -f vcpkg.json\n",
+        ),
+        (
+            "spack",
+            "spack.yaml",
+            "hdf5+mpi",
+            "zlib@1.3",
+            "#!/bin/sh\nmkdir -p .spack-env/view\necho '# compiler settings' >> spack.yaml\n",
+        ),
+        (
+            "conan",
+            "conanfile.txt",
+            "fmt/11",
+            "zlib/1.3",
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then echo "Conan version 2.8.0"; exit 0; fi
+if [ "$1" = profile ]; then exit 0; fi
+while [ "$1" != "--output-folder" ]; do shift || exit 1; done
+mkdir -p "$2"
+"#,
+        ),
+    ] {
+        let p = Project::temporary(provider);
+        let config = format!("[packages]\n{provider} = ['{first}']\n");
+        p.write("src/bin/main.c", "int main(void) { return 0; }\n")
+            .write(
+                "easypp.conf",
+                &format!("{config}[dependencies]\nlib={{path='../lib'}}\n"),
+            )
+            .write("../lib/include/empty.h", "")
+            .write(
+                "../lib/easypp.conf",
+                &format!("[packages]\n{provider}=['{second}', '{first}']\n"),
+            );
+        fixture(&p, provider, script);
+        p.remove("src/bin/check.c");
+        assert_ok(&p, &["deps", "install", "--release"]);
+        let generated = format!("build/deps/{manifest}");
+        let bytes = fs::read_to_string(p.dir.join(&generated)).unwrap();
+        assert_eq!(bytes.matches(first).count(), 1);
+        assert!(bytes.contains(second), "{bytes}");
+        assert!(!p.exists(manifest));
+        p.remove(&format!("tools/{provider}"));
+        assert_ok(&p, &["build", "--no-provision", "--release"]);
+        p.write("easypp.conf", &config);
+        assert_stale(
+            &p,
+            if provider == "conan" {
+                "Conan"
+            } else if provider == "spack" {
+                "Spack"
+            } else {
+                "vcpkg"
+            },
+        );
+        assert_eq!(fs::read_to_string(p.dir.join(generated)).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn package_declarations_reject_conflicts_before_installation() {
+    let p = Project::new("declarations");
+    for (entry, expected) in [
+        ("conan=['fmt/10','fmt/11']", "conflicting Conan"),
+        ("vcpkg=['fmt']\nspack=['zlib']", "one package provider"),
+        ("conan=['bad']", "invalid Conan"),
+        ("vcpkg=['--triplet=bad']", "invalid vcpkg"),
+    ] {
+        p.write("easypp.conf", &format!("[packages]\n{entry}"));
+        let err = p.fails(&["deps", "install"]);
+        assert!(err.contains(expected), "{err}");
+    }
+    p.write("easypp.conf", "[packages]\nconan=['fmt/11']")
+        .write("conanfile.txt", "[requires]\nfmt/10\n");
+    assert!(p.fails(&["build"]).contains("use either conanfile.txt"));
+    assert!(!p.exists("build/deps"));
+}

@@ -85,7 +85,7 @@ fn read_input(path: &Path) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-pub(crate) fn needs_install(root: &Path, opts: &Options) -> Result<bool, String> {
+pub(crate) fn needs_install(root: &Path, project: &Path, opts: &Options) -> Result<bool, String> {
     let Some(manifest) = read_input(&root.join(MANIFEST))? else {
         return Ok(false);
     };
@@ -93,7 +93,7 @@ pub(crate) fn needs_install(root: &Path, opts: &Options) -> Result<bool, String>
     if !metadata_directory(&installed)? {
         return Ok(true);
     }
-    let lockfile = read_input(&root.join(LOCKFILE))?;
+    let lockfile = read_input(&project.join(LOCKFILE))?;
     Ok(Some(manifest) != read_input(&installed.join(MANIFEST))?
         || lockfile != read_input(&installed.join(LOCKFILE))?
         || Some(install_context(&installed)) != read_input(&installed.join(INSTALL_CONTEXT))?)
@@ -101,6 +101,7 @@ pub(crate) fn needs_install(root: &Path, opts: &Options) -> Result<bool, String>
 
 pub(crate) fn install(
     root: &Path,
+    project: &Path,
     requested: &[String],
     flags: &[String],
     opts: &Options,
@@ -143,7 +144,15 @@ pub(crate) fn install(
     metadata_directory(&dir)?;
     generated::create_directory(&staging)
         .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
-    let result = install_into(&dir, &staging, requested, flags, opts);
+    let result = install_into(
+        &dir,
+        &staging,
+        requested,
+        flags,
+        opts,
+        &root.join(MANIFEST),
+        &project.join(LOCKFILE),
+    );
     // Keep the backup if rollback itself failed.
     if result.is_ok() || !staging.join("previous").exists() {
         let _ = fs::remove_dir_all(&staging);
@@ -321,9 +330,9 @@ fn install_into(
     requested: &[String],
     flags: &[String],
     opts: &Options,
+    project_recipe: &Path,
+    project_lockfile: &Path,
 ) -> Result<(), String> {
-    let project_recipe = Path::new(MANIFEST);
-    let project_lockfile = Path::new(LOCKFILE);
     let previous = read_input(project_recipe)?;
     let lockfile = read_input(project_lockfile)?;
     let recipe = match &previous {

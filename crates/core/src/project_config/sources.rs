@@ -15,6 +15,10 @@ type Dependencies = BTreeMap<String, SourceDependency>;
 #[serde(deny_unknown_fields)]
 struct Library {
     #[serde(default)]
+    packages: super::Packages,
+    #[serde(default)]
+    target: BTreeMap<String, super::TargetPackages>,
+    #[serde(default)]
     compile: Vec<CompileRule>,
     #[serde(default)]
     dependencies: Dependencies,
@@ -69,6 +73,15 @@ impl<'a> Sources<'a> {
         let path = staged.unwrap_or_else(|| self.root.join(dir)).join(FILE);
         let mut library: Library = read_file(&path)?;
         validate_sources(&path, &library.dependencies)?;
+        for (kind, specs) in library.packages {
+            self.config.packages.entry(kind).or_default().extend(specs);
+        }
+        for (target, group) in library.target {
+            let packages = &mut self.config.target.entry(target).or_default().packages;
+            for (kind, specs) in group.packages {
+                packages.entry(kind).or_default().extend(specs);
+            }
+        }
         for rule in &mut library.compile {
             rule.scope = dir.to_owned();
         }

@@ -746,7 +746,30 @@ build system, list those dependencies in the application manifest.
 
 ## Dependency managers
 
-Easypp selects a dependency manager from the manifest at the project root.
+For a simple native build, choose one provider in `easypp.conf`.
+
+```toml
+[packages]
+conan = ["fmt/11.0.2", "zlib/1.3.1"]
+# Alternatively, replace the conan line with one of these
+# vcpkg = ["fmt", "zlib"]
+# spack = ["hdf5+mpi", "zlib"]
+```
+
+Easypp combines these lists with those in reachable source libraries.
+Repeated specifications install once. Conflicting versions or providers
+stop the build. Git and local sources still belong in `[dependencies]`.
+Use `easypp deps install` to prepare packages explicitly or let the first
+build install them. `--no-provision` checks the existing installation.
+
+Easypp writes generated manifests under `build/deps/`. Cleaning the build
+also removes that generated environment, including any generated Spack lock.
+Use a project manifest for advanced provider settings, vcpkg baselines or
+a committed Spack lock. A project `conan.lock` also applies to inline Conan
+requirements. Avoid declaring the same provider in both places.
+
+Without a package list, Easypp selects a dependency manager from the
+manifest at the project root.
 
 | Manifest | Manager |
 |---|---|
