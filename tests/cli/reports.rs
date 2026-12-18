@@ -321,6 +321,54 @@ fn frozen_tests_check_the_test_build_before_execution() {
 }
 
 #[test]
+fn reported_and_frozen_tests_reject_edits_during_compilation() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("test-input-changed");
+    p.write(
+        "src/tests/check.c",
+        "#include <stdio.h>\nint main(void) { return !fopen(\"test-ran\", \"w\"); }\n",
+    )
+    .write("src/tests/fixture.txt", "original")
+    .write(
+        "tools/clang",
+        r#"#!/bin/sh
+clang "$@" || exit 1
+case " $* " in
+    *" -c src/tests/check.c "*) if test -f edit; then echo changed > src/tests/fixture.txt; fi ;;
+esac
+"#,
+    );
+    let compiler = p.dir.join("tools/clang");
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CC", &compiler)
+            .env("CCACHE_DISABLE", "1")
+            .args(["test", "--release"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let report = "build/release/test-build-report.json";
+    let first = run(&["--report"]);
+    assert!(first.status.success(), "{}", text(&first));
+    p.remove("test-ran");
+    fs::copy(p.dir.join(report), p.dir.join("expected.json")).unwrap();
+    p.write("edit", "");
+    for args in [&["--frozen", "expected.json"][..], &["--report"]] {
+        p.ok(&["clean"]);
+        p.write("src/tests/fixture.txt", "original");
+        let output = run(args);
+        let log = text(&output);
+        assert!(log.contains("Compiling"), "{log}");
+        assert!(!output.status.success(), "{log}");
+        assert!(log.contains("src/tests/fixture.txt"), "{log}");
+        assert!(!p.exists("test-ran") && !p.exists(report));
+    }
+}
+
+#[test]
 fn frozen_tests_require_the_recorded_arguments_and_timeout() {
     let p = Project::temporary("frozen-test-invocation");
     p.write(

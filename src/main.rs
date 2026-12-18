@@ -696,12 +696,16 @@ fn build_with_report(
         builder::Libraries::All
     };
     if let Some(expected) = expected {
-        report::check(expected, project, opts, targets, kind)?;
-        return builder::build(project, opts, targets, libraries).map(drop);
+        let inputs = report::check(expected, project, opts, targets, kind)?;
+        builder::build(project, opts, targets, libraries)?;
+        return inputs.recheck(&project.root);
     }
+    let before = write_report
+        .then(|| kind.test_inputs(&project.root))
+        .transpose()?;
     build_project(project, opts, targets, libraries)?;
-    if write_report {
-        report::write(project, opts, targets, kind)?;
+    if let Some(inputs) = before {
+        report::write(project, opts, targets, kind, inputs)?;
     }
     Ok(())
 }

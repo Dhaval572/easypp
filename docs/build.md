@@ -553,9 +553,10 @@ cp build/release/test-build-report.json expected-tests.json
 easypp test --release --frozen expected-tests.json
 ```
 
-The test report is written after compilation. The test command returns the test
-suite's exit status. With `--frozen`, a mismatch stops the command before
-compilation or test execution.
+Easypp checks the test file hashes before and after compilation with
+`--report` and `--frozen`. If they change, it stops before writing a report
+or running the tests. A mismatch with a frozen report stops the build before
+compilation. The test command returns the suite's exit status.
 
 Tests can launch a project executable from `../bin/` relative to the test
 executable. Build it with `easypp build --binaries` using the same profile,

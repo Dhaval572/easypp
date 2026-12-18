@@ -32,6 +32,30 @@ impl TargetKind<'_> {
             Self::Tests { .. } => "test-build-report.json",
         }
     }
+
+    pub fn test_inputs(self, root: &Path) -> Result<TestInputs, String> {
+        Ok(TestInputs(match self {
+            Self::Programs => Value::Null,
+            _ => json!(test_files(root)?),
+        }))
+    }
+}
+
+/// Compare both sides of compilation without repeating toolchain discovery.
+pub struct TestInputs(Value);
+
+impl TestInputs {
+    fn verify(&self, after: &Value) -> Result<(), String> {
+        compare(&self.0, after, "test_files")
+            .map_err(|detail| format!("test inputs changed during compilation: {detail}"))
+    }
+
+    pub fn recheck(self, root: &Path) -> Result<(), String> {
+        if self.0.is_null() {
+            return Ok(());
+        }
+        self.verify(&json!(test_files(root)?))
+    }
 }
 
 pub fn read(path: &Path) -> Result<Value, String> {
@@ -55,7 +79,7 @@ pub fn check(
     opts: &Options,
     targets: &[&Target],
     kind: TargetKind<'_>,
-) -> Result<(), String> {
+) -> Result<TestInputs, String> {
     if let Some(cuda) = &project.cuda
         && cuda.architecture().is_none()
         && cuda::contains_sources(
@@ -89,8 +113,9 @@ pub fn check(
     }
     let root = project.root.to_string_lossy();
     let expected = comparable(expected, &root);
-    let actual = comparable(snapshot(project, opts, targets, kind)?, &root);
-    compare(&expected, &actual, "").map_err(|detail| format!("frozen build: {detail}"))
+    let mut actual = comparable(snapshot(project, opts, targets, kind)?, &root);
+    compare(&expected, &actual, "").map_err(|detail| format!("frozen build: {detail}"))?;
+    Ok(TestInputs(actual["test_files"].take()))
 }
 
 fn comparable(mut report: Value, fallback_root: &str) -> Value {
@@ -161,8 +186,10 @@ pub fn write(
     opts: &Options,
     targets: &[&Target],
     kind: TargetKind<'_>,
+    before: TestInputs,
 ) -> Result<(), String> {
     let report = snapshot(project, opts, targets, kind)?;
+    before.verify(&report["test_files"])?;
     let path = opts.dir().join(kind.filename());
     let error = |error| format!("cannot write {}: {error}", path.display());
     let content = format!("{report:#}\n");
