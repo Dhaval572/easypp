@@ -211,8 +211,8 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     assert!(!p.exists("run.slurm"));
     p.remove("easypp.lock");
     p.remove("build");
-    let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 2\ngpus_per_task = 1\ngpu_bind = \"closest\"\ncpu_bind = \"cores\"\nmpi = \"pmix_v6\"\naccount = \"science\"\nmemory = \"8G\"\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
-    p.write("hpc.conf", profile);
+    let profile = "[environment.hpc.slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 2\ngpus_per_task = 1\ngpu_bind = \"closest\"\ncpu_bind = \"cores\"\nmpi = \"pmix_v6\"\naccount = \"science\"\nmemory = \"8G\"\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
+    p.write("easypp.conf", profile);
     p.write("slow-prepare", "");
     let first = run(true, &serial);
     p.remove("slow-prepare");
@@ -249,7 +249,10 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
         "{first}\n{second}"
     );
     assert_eq!(fs::read_to_string(p.dir.join("run.slurm")).unwrap(), edited);
-    assert_eq!(fs::read_to_string(p.dir.join("hpc.conf")).unwrap(), profile);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easypp.conf")).unwrap(),
+        profile
+    );
     assert!(
         fs::read_to_string(p.dir.join("easypp.lock"))
             .unwrap()
@@ -277,15 +280,15 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
         fs::read_to_string(p.dir.join("thread-limit")).unwrap(),
         "2\n3\n"
     );
-    let recorded = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
-    p.write("hpc.conf", &recorded.replace("pmix_v6", "pmix_v99"));
+    let recorded = fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    p.write("easypp.conf", &recorded.replace("pmix_v6", "pmix_v99"));
     let unavailable = run(true, &["run", "--release", "parallel"]);
     assert!(
         !unavailable.status.success() && text(&unavailable).contains("pmix_v99"),
         "{}",
         text(&unavailable)
     );
-    p.write("hpc.conf", &recorded);
+    p.write("easypp.conf", &recorded);
 
     p.write("src/bin/probe.c", "#error failed build\n");
     let failure = run(true, &serial);
@@ -303,10 +306,10 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
         &format!(r#"
 set -eu
 cp "$EASYPP_SLURM_PLAN" saved-plan.json
-sha256sum build/shared/release/bin/parallel build/shared/release/lib/libparallel.so > expected-hashes
-cp /bin/false build/shared/release/bin/parallel
-: > build/shared/release/lib/libparallel.so
-export LD_LIBRARY_PATH="$PWD/build/shared/release/lib:${{LD_LIBRARY_PATH-}}"
+sha256sum build/environment/hpc/shared/release/bin/parallel build/environment/hpc/shared/release/lib/libparallel.so > expected-hashes
+cp /bin/false build/environment/hpc/shared/release/bin/parallel
+: > build/environment/hpc/shared/release/lib/libparallel.so
+export LD_LIBRARY_PATH="$PWD/build/environment/hpc/shared/release/lib:${{LD_LIBRARY_PATH-}}"
 {launcher}"#),
     );
     let isolated = run(
@@ -344,8 +347,8 @@ fn submit_passes_resources_and_literal_program_arguments_to_sbatch() {
         "#error must not compile on login node\n",
     );
     p.write(
-        "hpc.conf",
-        "[slurm]\nnodes = 2\ntasks_per_node = 3\ncpus_per_task = 4\nmemory = \"8G\"\n",
+        "easypp.conf",
+        "[environment.hpc.slurm]\nnodes = 2\ntasks_per_node = 3\ncpus_per_task = 4\nmemory = \"8G\"\n",
     );
     p.write(
         "tools/sbatch",
@@ -423,7 +426,7 @@ echo '123;test-cluster'
     let single = output_dir(&options, "slurm-%j.out");
     assert_eq!(
         fs::read_to_string(p.dir.join("src/arguments")).unwrap(),
-        "--easypp-worker\n--release\n--no-provision\n--jobs\n3\n--linkage\nshared\nsubmit\n--\ntwo words\n$(touch injected)\n--release\n\n"
+        "--easypp-worker\n--environment\nhpc\n--release\n--no-provision\n--jobs\n3\n--linkage\nshared\nsubmit\n--\ntwo words\n$(touch injected)\n--release\n\n"
     );
     assert!(!p.exists("src/injected") && !p.exists("build"));
     let array = Command::new(easypp())
@@ -483,7 +486,12 @@ echo '123;test-cluster'
     }
     // A failed initial verification must leave no workspace for a later task.
     fs::write(dir.join("source/extra"), "unexpected").unwrap();
-    reject(&dir, "7", &["--"], "SHA-256 verification");
+    reject(
+        &dir,
+        "7",
+        &["--environment", "hpc", "--"],
+        "SHA-256 verification",
+    );
     let builds = dir.parent().unwrap().join("builds");
     assert!(!builds.exists() || fs::read_dir(builds).unwrap().next().is_none());
     assert!(!dir.join("7.work").exists());

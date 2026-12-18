@@ -297,7 +297,7 @@ in the earlier test below applies only to the earlier implementation.
 
 The static Linux binary from `8b82dfb` had SHA-256
 `e3822b8ac7056f99cba949850ba4ba99a60da2f069a3281315096372f350c400`.
-Both projects selected `toolchain/gompi/2023b` in `hpc.conf` and GCC in
+Both projects selected `toolchain/gompi/2023b` in their project settings and GCC in
 `.env`. Each used `easypp submit --release --no-provision` with one node in
 the interactive partition, debug QoS and a three-minute limit.
 

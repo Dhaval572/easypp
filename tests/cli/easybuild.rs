@@ -179,7 +179,6 @@ fi
         fs::read_to_string(p.dir.join("easypp.conf")).unwrap(),
         "# User note\n[environment.hpc.slurm]\nnodes = 2 # preserve this\n"
     );
-    assert!(!p.exists("hpc.conf"));
     let config = fs::read_to_string(p.dir.join("easypp.lock")).unwrap();
     for entry in [
         "[environment.hpc]",

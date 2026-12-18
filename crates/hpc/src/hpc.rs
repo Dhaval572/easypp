@@ -151,7 +151,7 @@ pub fn resolve(
         environment.set("EASYBUILD_PREFIX", prefix);
     }
     let name = opts.named_environment();
-    let mut config = Config::read(root, name)?.unwrap_or_default();
+    let mut config = Config::read(root, name)?;
     if environment.lmod().is_some() || name.is_some() {
         config = config.with_discovery(root, name.unwrap_or("hpc"))?;
     }

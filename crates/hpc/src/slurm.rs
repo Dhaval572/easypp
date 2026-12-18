@@ -575,7 +575,7 @@ fn in_task_step() -> bool {
 }
 
 pub fn configured(root: &Path, environment: Option<&str>) -> Result<bool, String> {
-    Ok(job_id().is_some() || Config::read(root, environment)?.is_some_and(|c| c.slurm.is_some()))
+    Ok(job_id().is_some() || Config::read(root, environment)?.slurm.is_some())
 }
 
 pub fn run(
@@ -588,7 +588,7 @@ pub fn run(
             return Err("salloc started easypp without a Slurm job ID".into());
         }
         if let Some(profile) = Config::read(root, environment)?
-            .and_then(|config| config.slurm)
+            .slurm
             .or_else(|| force.then(Profile::default))
         {
             return profile.allocate(&current_program()?).map(Some);
@@ -600,9 +600,7 @@ pub fn run(
         return Ok(None);
     }
 
-    let profile = Config::read(root, environment)?
-        .and_then(|config| config.slurm)
-        .unwrap_or_default();
+    let profile = Config::read(root, environment)?.slurm.unwrap_or_default();
     let program = current_program()?;
     let temporary;
     let bundle = experiment_bundle(root);

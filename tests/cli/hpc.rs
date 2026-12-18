@@ -308,7 +308,6 @@ touch "$EASYBUILD_PREFIX/modules/all/second"
     let run = |expected, extra: &[&str]| run_from(&p.dir, expected, extra);
     let first = run(1, &["--no-provision"]);
     assert!(first.status.success(), "{}", text(&first));
-    assert!(!p.exists("hpc.conf"));
     let generated = fs::read_to_string(p.dir.join("easypp.lock")).unwrap();
     assert!(generated.contains("modules = ["), "{generated}");
     let replayed = run(1, &["--no-provision"]);
@@ -322,15 +321,18 @@ touch "$EASYBUILD_PREFIX/modules/all/second"
     }
     p.remove("active-compiler");
 
-    let edited = "# use a different installation\n[lmod]\nmodules = [\"mpi/OpenMPI/2\"]\n";
-    p.write("hpc.conf", edited);
+    let edited =
+        "# use a different installation\n[environment.hpc.lmod]\nmodules = [\"mpi/OpenMPI/2\"]\n";
+    p.write("easypp.conf", edited);
     let replayed = run(2, &[]);
     assert!(replayed.status.success(), "{}", text(&replayed));
-    assert_eq!(fs::read_to_string(p.dir.join("hpc.conf")).unwrap(), edited);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easypp.conf")).unwrap(),
+        edited
+    );
 
-    let single =
-        "[lmod]\nmodules = [\"mpi/OpenMPI/3\"]\n\n[easybuild]\nrecipes = [\"OpenMPI-3.eb\"]\n";
-    p.write("hpc.conf", single);
+    let single = "[environment.hpc.lmod]\nmodules = [\"mpi/OpenMPI/3\"]\n\n[environment.hpc.easybuild]\nrecipes = [\"OpenMPI-3.eb\"]\n";
+    p.write("easypp.conf", single);
     let blocked = run(2, &["--no-provision"]);
     assert!(!blocked.status.success(), "{}", text(&blocked));
     assert!(text(&blocked).contains("EasyBuild provisioning is disabled by --no-provision"));
@@ -346,7 +348,7 @@ touch "$EASYBUILD_PREFIX/modules/all/second"
         assert!(!p.exists("easybuild-calls"), "{}", text(&failed));
         p.remove(marker);
     }
-    // Recipe names in hpc.conf must resolve from the project root even
+    // Recipe names in easypp.conf must resolve from the project root even
     // when the user runs easypp inside a source directory.
     p.write("wrong-plan", "");
     let unrelated = run_from(&p.dir.join("src"), 2, &[]);
@@ -373,8 +375,8 @@ touch "$EASYBUILD_PREFIX/modules/all/second"
     p.remove("easybuild-calls");
     p.remove("prefix/modules/all/provisioned");
     p.write(
-        "hpc.conf",
-        "[lmod]\nmodules = [\"mpi/OpenMPI/3\", \"math/Second/1\"]\n\n[easybuild]\nrecipes = [\"OpenMPI-3.eb\", \"Second-1.eb\"]\n",
+        "easypp.conf",
+        "[environment.hpc.lmod]\nmodules = [\"mpi/OpenMPI/3\", \"math/Second/1\"]\n\n[environment.hpc.easybuild]\nrecipes = [\"OpenMPI-3.eb\", \"Second-1.eb\"]\n",
     );
     let partial = run(2, &[]);
     assert!(partial.status.success(), "{}", text(&partial));
@@ -382,7 +384,7 @@ touch "$EASYBUILD_PREFIX/modules/all/second"
         fs::read_to_string(p.dir.join("easybuild-calls")).unwrap(),
         "dry-run\ndry-run\ninstall\n"
     );
-    p.write("hpc.conf", single);
+    p.write("easypp.conf", single);
     p.remove("easybuild-calls");
     p.remove("concurrently-installed");
     p.remove("prefix/modules/all/provisioned");
@@ -396,10 +398,13 @@ touch "$EASYBUILD_PREFIX/modules/all/second"
         "dry-run\ninstall\n"
     );
 
-    p.write("hpc.conf", "[lmod]\nmodules = [\"../unsafe\"]\n");
+    p.write(
+        "easypp.conf",
+        "[environment.hpc.lmod]\nmodules = [\"../unsafe\"]\n",
+    );
     let invalid = run(2, &[]);
     assert!(!invalid.status.success());
-    assert!(text(&invalid).contains("hpc.conf: invalid Lmod module name"));
+    assert!(text(&invalid).contains("easypp.conf: environment.hpc: invalid Lmod module name"));
 }
 
 #[test]
@@ -542,7 +547,10 @@ esac
             .unwrap()
     };
     let run = || invoke(&["run", "--release"]);
-    p.write("hpc.conf", "# Keep this comment\n[lmod]\nmodules = []\n");
+    p.write(
+        "easypp.conf",
+        "# Keep this comment\n[environment.hpc.lmod]\nmodules = []\n",
+    );
     let output = invoke(&["run", "--release", "--verbose"]);
     assert!(output.status.success(), "{}", text(&output));
     let diagnostics = text(&output);
@@ -555,8 +563,8 @@ esac
         assert!(diagnostics.contains(line), "{diagnostics}");
     }
     assert_eq!(
-        fs::read_to_string(p.dir.join("hpc.conf")).unwrap(),
-        "# Keep this comment\n[lmod]\nmodules = []\n"
+        fs::read_to_string(p.dir.join("easypp.conf")).unwrap(),
+        "# Keep this comment\n[environment.hpc.lmod]\nmodules = []\n"
     );
     let recorded = fs::read_to_string(p.dir.join("easypp.lock")).unwrap();
     assert!(recorded.contains("io/Archive/1"), "{recorded}");
@@ -566,14 +574,17 @@ esac
     assert!(replayed.status.success(), "{}", text(&replayed));
 
     // Applying a pin restarts easypp before it discovers the remaining headers.
-    p.write("hpc.conf", "[lmod]\nmodules = [\"io/Archive/1\"]\n");
+    p.write(
+        "easypp.conf",
+        "[environment.hpc.lmod]\nmodules = [\"io/Archive/1\"]\n",
+    );
     let partial = run();
     assert!(partial.status.success(), "{}", text(&partial));
     let merged = fs::read_to_string(p.dir.join("easypp.lock")).unwrap();
     assert!(!merged.contains("io/Archive/1"));
     assert!(merged.contains("math/Transform/1"), "{merged}");
 
-    p.remove("hpc.conf");
+    p.remove("easypp.conf");
     p.write("allow-second", "");
     let output = run();
     assert!(!output.status.success(), "{}", text(&output));
@@ -588,7 +599,6 @@ esac
     );
     assert!(!output.contains("HPC:"), "{output}");
     assert!(!output.contains("missing-transform-fixture"), "{output}");
-    assert!(!p.exists("hpc.conf"));
 
     p.write(
         "src/libs/helper/helper.c",
@@ -598,7 +608,6 @@ esac
     let output = invoke(&["test", "--release"]);
     assert!(output.status.success(), "{}", text(&output));
     assert!(text(&output).contains("1 passed; 0 failed"));
-    assert!(!p.exists("hpc.conf"));
     fs::rename(
         p.dir.join("src/bin/example.cpp"),
         p.dir.join("src/tests/example.cpp"),
@@ -607,7 +616,6 @@ esac
     let output = invoke(&["build", "--release", "--libs"]);
     assert!(output.status.success(), "{}", text(&output));
     assert!(p.exists("build/release/lib/libhelper.a"));
-    assert!(!p.exists("hpc.conf"));
 
     let output = invoke(&["build", "--release", "--test"]);
     assert!(!output.status.success(), "{}", text(&output));

@@ -117,8 +117,8 @@ reports changes through file metadata.
 
 Submission holds the project lock while it reads dependency declarations
 and snapshots the checkout. It releases the lock before contacting Slurm
-or starting a local worker. The snapshot includes `easypp.conf`, any
-`easypp.lock` and legacy `hpc.conf`. Editing the checkout after submission
+or starting a local worker. The snapshot includes `easypp.conf` and
+`easypp.lock` when present. Editing the checkout after submission
 leaves queued inputs unchanged. For projects with profiles, the submission
 records `project_environment` and pins it in the worker arguments. The
 environment contributes to the build key. Workers never write discovery

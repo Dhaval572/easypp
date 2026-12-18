@@ -113,7 +113,7 @@ pub fn submit(
     environment: Option<&str>,
 ) -> Result<Option<Submitted>, String> {
     let mut profile = Config::read(&cwd.join("source"), environment)?
-        .and_then(|config| config.slurm)
+        .slurm
         .unwrap_or_default();
     let mut command = Command::new("sbatch");
     if matches!(submission, Submission::Build) {

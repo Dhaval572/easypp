@@ -55,7 +55,7 @@ int main(int argc, char **argv){printf("%s/%d\n",argv[1],argc);return 7;}"#,
 #[test]
 fn local_array_cancellation_and_backend_override() {
     let p = Project::temporary("local-array");
-    p.write("hpc.conf", "[slurm]\nnodes = 2\n");
+    p.write("easypp.conf", "[environment.hpc.slurm]\nnodes = 2\n");
     p.write(
         "src/bin/check.c",
         r#"#include <unistd.h>
@@ -70,7 +70,15 @@ int main(void){
     );
     let id = submit(
         &p,
-        &["--release", "--backend", "local", "--array", "0-4:2%1"],
+        &[
+            "--release",
+            "--backend",
+            "local",
+            "--environment",
+            "hpc",
+            "--array",
+            "0-4:2%1",
+        ],
     );
     let first = format!("{id}_0");
     let last = format!("{id}_4");
@@ -104,8 +112,8 @@ fn slurm_errors_never_fall_back_to_local_execution() {
         );
     };
     missing(&["submit", "--backend", "slurm"]);
-    p.write("hpc.conf", "[slurm]\nnodes=1\n");
-    missing(&["submit"]);
+    p.write("easypp.conf", "[environment.hpc.slurm]\nnodes=1\n");
+    missing(&["submit", "--environment", "hpc"]);
     assert!(!p.exists("build"));
     p.ok(&["run", "--backend", "local", "--release"]);
 }

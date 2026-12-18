@@ -155,7 +155,7 @@ pub struct Environment {
 
 pub const ENVIRONMENT: &str = "EASYPP_ENVIRONMENT";
 
-/// None preserves discovery and hpc.conf replay in projects without profiles.
+/// None preserves automatic discovery in projects without profiles.
 /// "local" explicitly selects project defaults without cluster discovery.
 pub fn select_environment(
     root: &Path,

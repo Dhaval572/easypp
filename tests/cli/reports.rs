@@ -249,7 +249,6 @@ fn frozen_build_checks_a_relocated_report_before_compiling() {
         moved.dir.join("expected.json"),
     )
     .unwrap();
-    moved.write("hpc.conf", "[lmod]\nmodules = [\"../invalid-module\"]\n");
     let frozen = || {
         command(&moved)
             .current_dir(moved.dir.join("src/bin"))
@@ -260,10 +259,6 @@ fn frozen_build_checks_a_relocated_report_before_compiling() {
     };
     let output = frozen();
     assert!(output.status.success(), "{}", text(&output));
-    assert_eq!(
-        fs::read_to_string(moved.dir.join("hpc.conf")).unwrap(),
-        "[lmod]\nmodules = [\"../invalid-module\"]\n"
-    );
 
     moved.write(source, "#include <frozenfixture.h>\nint main() { # }\n");
     moved.write(pc, &package("1.2.4"));

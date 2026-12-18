@@ -46,12 +46,8 @@ in `easypp.conf`. Use `--environment hpc` to select it from a login shell
 without initialized Lmod. `--environment local` skips the cluster settings
 but preserves variables already exported by your shell.
 
-Projects without environment tables still read the legacy `hpc.conf` and
-support automatic module discovery. To migrate, copy its `[lmod]`,
-`[easybuild]` and `[slurm]` tables into `easypp.conf` as
-`[environment.hpc.lmod]`, `[environment.hpc.easybuild]` and
-`[environment.hpc.slurm]`. Once profiles exist, Easypp uses those profiles
-and ignores the old file. The old file can then be removed.
+Projects without environment tables can still discover modules automatically
+in an initialized Lmod shell. Easypp saves those choices in `easypp.lock`.
 
 For a reproducible build, load your stack and run `easypp build --release
 --report` on a compute node. Save `build/environment/hpc/release/build-report.json` for the
