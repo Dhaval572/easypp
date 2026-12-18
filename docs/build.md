@@ -448,6 +448,15 @@ To select the settings from a separate file for one build, run
   a new `ui_form.h` exists as soon as `form.ui` is saved.
   Commands that update one project take turns, including builds, watch
   refreshes, and cleanup.
+- Local `run`, `debug` and `test` commands release the project lock before
+  starting the program. Each uses a temporary directory under
+  `.easypp-runtime/` for the executable, project shared libraries, built
+  helper programs and generated translation catalogs. Easypp uses hard
+  links where possible and copies otherwise. A concurrent build or clean
+  can then proceed while the program runs. The executable path seen by the
+  program or debugger includes the temporary directory.
+  Easypp removes the temporary directory on normal exit. If Easypp is
+  killed, leftover directories can be removed once all local runs have ended.
 - Before reusing a result, Easypp checks the recorded command and metadata
   for its outputs, including dependency files. If an input changes while
   a command runs, **run the build again**. The next build compares input

@@ -103,6 +103,70 @@ fn clean_waits_for_the_project_writer_lock() {
 }
 
 #[test]
+fn local_runs_leave_no_staged_binaries_or_spurious_rebuilds() {
+    let p = Project::temporary("run-reuse");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n")
+        .write(".env", "CPPFLAGS=-I.\n");
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("Compiling"));
+    let warm = run();
+    assert!(
+        !warm.contains("Compiling") && !warm.contains("Linking"),
+        "{warm}"
+    );
+    assert!(
+        fs::read_dir(p.dir.join(".easypp-runtime"))
+            .unwrap()
+            .all(|entry| entry.unwrap().file_name() == ".gitignore")
+    );
+}
+
+#[test]
+fn running_program_can_restart_with_its_shared_library_after_clean() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let p = Project::temporary("running-clean");
+    p.write("src/libs/demo/demo.h", "int value(void);\n")
+        .write("src/libs/demo/demo.c", "int value(void) { return 42; }\n")
+        .write(
+            "src/bin/main.c",
+            r#"#include "demo/demo.h"
+#include <stdio.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc > 1) return value() != 42;
+    puts("started");
+    fflush(stdout);
+    getchar();
+    execl(argv[0], argv[0], "restart", (char *)0);
+    return 2;
+}
+"#,
+        );
+    let mut run = Command::new(easypp())
+        .args(["run", "--release", "--linkage", "shared"])
+        .current_dir(&p.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut started = String::new();
+    BufReader::new(run.stdout.take().unwrap())
+        .read_line(&mut started)
+        .unwrap();
+    assert_eq!(started.trim(), "started");
+    // The program must not keep the build lock for its whole lifetime.
+    let lock = fs::File::open(&p.dir).unwrap();
+    lock.try_lock().unwrap();
+    drop(lock);
+    p.ok(&["clean"]);
+    assert!(!p.exists("build"));
+    drop(run.stdin.take());
+    assert!(run.wait().unwrap().success());
+}
+
+#[test]
 fn a_compiler_keeps_the_lock_when_easypp_is_killed() {
     use std::fs::TryLockError;
     use std::os::unix::fs::PermissionsExt;

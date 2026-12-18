@@ -1,11 +1,8 @@
 //! Runs test programs: in parallel, with a time limit each, output shown only
 //! for the ones that fail.
 
-use easypp_build::{
-    builder,
-    project::{Project, Target},
-};
-use easypp_core::{cross, layout, options::Options, parallel, ui};
+use easypp_build::project::Target;
+use easypp_core::{cross, options::Options, parallel, ui};
 #[cfg(unix)]
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 #[cfg(unix)]
@@ -45,61 +42,19 @@ pub const QT_TEST_ENVIRONMENT: [(&str, &str); 2] = [
 /// Keep tests, their shared libraries, and already built project programs
 /// available after the project lock is released.
 pub fn snapshot(
-    project: &Project,
+    stage: &crate::runtime::Stage,
     opts: &Options,
     targets: &[&Target],
-) -> Result<(tempfile::TempDir, Vec<Test>), String> {
-    let root = &project.root;
-    let build = root.join(opts.dir());
-    let stage = tempfile::Builder::new()
-        .prefix(".easypp-tests-")
-        .tempdir_in(root)
-        .map_err(|error| format!("cannot prepare test executables: {error}"))?;
-    let link = |source: &Path| {
-        let relative = source.strip_prefix(&build).map_err(|_| {
-            format!(
-                "test artifact outside build directory: {}",
-                source.display()
-            )
-        })?;
-        let destination = stage.path().join(relative);
-        std::fs::create_dir_all(destination.parent().unwrap())
-            .and_then(|()| {
-                std::fs::hard_link(source, &destination)
-                    .or_else(|_| std::fs::copy(source, &destination).map(|_| ()))
-            })
-            .map_err(|error| format!("cannot stage {} for testing: {error}", source.display()))?;
-        Ok::<_, String>(destination)
-    };
-    let generated = root.join(builder::generated_share(opts));
-    for catalog in &project.gettext {
-        link(&generated.join(catalog.destination()))?;
-    }
-    if opts.shared {
-        for name in project.libs.keys() {
-            let path = root.join(builder::library_path(opts, name));
-            if path.is_file() {
-                link(&path)?;
-            }
-        }
-    }
-    let binaries = build.join("bin");
-    if std::fs::symlink_metadata(&binaries).is_ok_and(|metadata| metadata.is_dir()) {
-        for binary in layout::sorted_entries(&binaries) {
-            if std::fs::symlink_metadata(&binary).is_ok_and(|metadata| metadata.is_file()) {
-                link(&binary)?;
-            }
-        }
-    }
+) -> Result<Vec<Test>, String> {
     let mut tests = Vec::with_capacity(targets.len());
     for target in targets {
         tests.push(Test {
             name: target.name.clone(),
-            exe: link(&root.join(builder::exe_path(opts, target)))?,
+            exe: stage.executable(opts, target)?,
             qt: target.build.system.iter().any(easypp_deps::qt::is_qt),
         });
     }
-    Ok((stage, tests))
+    Ok(tests)
 }
 
 enum Outcome {

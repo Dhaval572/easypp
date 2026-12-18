@@ -13,7 +13,12 @@ type Links<'a> = HashMap<&'a Path, Option<(u64, u64)>>;
 fn excluded(name: &str) -> bool {
     matches!(
         name,
-        HISTORY | "build" | "compile_commands.json" | ".easypp.lock" | ".cache"
+        HISTORY
+            | "build"
+            | "compile_commands.json"
+            | ".easypp.lock"
+            | ".cache"
+            | crate::runtime::DIRECTORY
     ) || name.starts_with(".easypp-slurm-")
         || (name.starts_with("slurm-") && name.ends_with(".out"))
 }

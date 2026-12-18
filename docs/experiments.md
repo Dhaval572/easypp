@@ -128,7 +128,7 @@ after submission leaves the queued inputs unchanged.
   `run.slurm`. Avoid editing inputs while the initial copy is in progress.
 - In `src/thirdparty/.easypp/`, only active source dependencies and their
   transitive dependencies enter the snapshot. Old cached copies remain local.
-- It skips Git metadata, the top-level `build/`, `.cache/`, experiment
+- It skips Git metadata, the top-level `build/`, `.cache/`, `.easypp-runtime/`, experiment
   history, `.easypp-slurm-*` staging paths, `.easypp.lock`,
   `compile_commands.json` and `slurm-*.out`. Project symlinks, special
   files and non-UTF-8 paths cause submission to fail.

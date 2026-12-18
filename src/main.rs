@@ -9,6 +9,7 @@ mod invocation_env;
 mod package;
 mod project_templates;
 mod report;
+mod runtime;
 mod template_catalog;
 mod testrun;
 mod tools;
@@ -801,21 +802,18 @@ fn run_bin(
     debug: bool,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), debug)?;
+    let stage = runtime::Stage::new(project, opts)?;
     let _built = build_project(project, opts, &[target], builder::Libraries::Required)?;
-    let exe = builder::exe_path(opts, target);
-    if debug {
-        opts.release_project();
-        return debug_bin(&project.root, &exe, args, invoked_from);
-    }
     let qml = target.build.system.iter().any(|dep| {
         matches!(dep, SysDep::Pkg(name)
             if name.starts_with("Qt6Qml") || name.starts_with("Qt6Quick"))
     });
     #[cfg(target_os = "linux")]
-    if opts.cross.is_none()
+    if !debug
+        && opts.cross.is_none()
         && slurm::save(
             &project.root,
-            &exe,
+            &builder::exe_path(opts, target),
             _built
                 .plan
                 .linked_libraries(&target.build)
@@ -840,7 +838,12 @@ fn run_bin(
         }
         return Ok(ExitCode::SUCCESS);
     }
+    stage.populate(project, opts)?;
+    let exe = stage.executable(opts, target)?;
     opts.release_project();
+    if debug {
+        return debug_bin(&project.root, &exe, args, invoked_from);
+    }
     launch_program(
         &project.root,
         &exe,
@@ -913,6 +916,7 @@ fn run_tests(
     if let Some(file) = results {
         file.phase = testrun::Phase::Build;
     }
+    let stage = runtime::Stage::new(project, opts)?;
     build_with_report(
         project,
         opts,
@@ -924,7 +928,8 @@ fn run_tests(
         args.environment.report,
         expected,
     )?;
-    let (_stage, tests) = testrun::snapshot(project, opts, &tests)?;
+    stage.populate(project, opts)?;
+    let tests = testrun::snapshot(&stage, opts, &tests)?;
     opts.release_project();
     if let Some(file) = results {
         file.phase = testrun::Phase::Run;

@@ -127,6 +127,7 @@ int main(void){
     );
     p.write("data/input", "A");
     p.write("build/stale", "ignore");
+    p.write(".easypp-runtime/bin/app", "local run");
     p.write("settings", "FROM_FILE=before\n");
     let id = submit(
         &p,
@@ -142,6 +143,7 @@ int main(void){
     );
     let dir = p.dir.join(".easypp-experiments").join(&id);
     assert!(!dir.join("source/build").exists());
+    assert!(!dir.join("source/.easypp-runtime").exists());
     assert!(
         dir.join("source/data/input")
             .metadata()
