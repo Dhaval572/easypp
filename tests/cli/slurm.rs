@@ -463,6 +463,12 @@ echo '123;test-cluster'
             "FAILED"
         );
     }
+    // A failed initial verification must leave no workspace for a later task.
+    fs::write(dir.join("source/extra"), "unexpected").unwrap();
+    reject(&dir, "7", &["--"], "SHA-256 verification");
+    let builds = dir.parent().unwrap().join("builds");
+    assert!(!builds.exists() || fs::read_dir(builds).unwrap().next().is_none());
+    assert!(!dir.join("7.work").exists());
 }
 
 #[test]

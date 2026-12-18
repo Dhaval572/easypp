@@ -43,52 +43,38 @@ fn excluded(name: &str) -> bool {
         || (name.starts_with("slurm-") && name.ends_with(".out"))
 }
 
-fn copy_tree(
+fn visit_tree(
     from: &Path,
-    to: Option<(&Path, &Path)>,
     relative: &Path,
-    files: &mut Manifest,
-    verified: &mut Verified,
+    submitting: bool,
+    visit: &mut impl FnMut(PathBuf, fs::FileType) -> io::Result<()>,
 ) -> io::Result<()> {
-    if let Some((to, _)) = to {
-        fs::create_dir(to.join(relative))?;
-    }
     for entry in fs::read_dir(from.join(relative))? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name
             .to_str()
             .ok_or_else(|| io::Error::other("experiment paths must be UTF-8"))?;
-        if to.is_some() && (name == ".git" || (relative.as_os_str().is_empty() && excluded(name))) {
+        if submitting && (name == ".git" || (relative.as_os_str().is_empty() && excluded(name))) {
             continue;
         }
         let path = relative.join(name);
         let kind = entry.file_type()?;
-        let item = if kind.is_dir() {
-            // A read-only file can still be replaced via a writable parent.
+        if kind.is_dir() {
             // Seal linked input directories before exposing them to a task.
-            if to.is_none() && !entry.metadata()?.permissions().readonly() {
+            if !submitting && !entry.metadata()?.permissions().readonly() {
                 fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o500))?;
             }
-            copy_tree(from, to, &path, files, verified)?;
-            None
+            visit(path.clone(), kind)?;
+            visit_tree(from, &path, submitting, visit)?;
         } else if kind.is_file() {
-            Some(if let Some((to, store)) = to {
-                Input::freeze(store, &entry.path(), &to.join(&path), verified)?
-            } else {
-                let (hash, meta) = verified.digest(&entry.path(), &path)?;
-                Input {
-                    content: (hash, meta.mode() & 0o111 != 0),
-                    link: Some((meta.dev(), meta.ino())),
-                }
-            })
+            visit(path, kind)?;
         } else {
             return Err(io::Error::other(format!(
                 "cannot snapshot symlink or special file {}",
                 path.display()
             )));
-        };
-        files.insert(path, item);
+        }
     }
     Ok(())
 }
@@ -129,13 +115,23 @@ fn freeze_inputs(root: &Path, dir: &Path, env: Option<&Path>, store: &Path) -> i
     let source = dir.join("source");
     let mut files = Manifest::new();
     let mut verified = Verified::load(dir, &source);
-    copy_tree(
-        root,
-        Some((&source, store)),
-        Path::new(""),
-        &mut files,
-        &mut verified,
-    )?;
+    fs::create_dir(&source)?;
+    visit_tree(root, Path::new(""), true, &mut |path, kind| {
+        let dest = source.join(&path);
+        let input = if kind.is_dir() {
+            fs::create_dir(dest)?;
+            None
+        } else {
+            Some(Input::freeze(
+                store,
+                &root.join(&path),
+                &dest,
+                &mut verified,
+            )?)
+        };
+        files.insert(path, input);
+        Ok(())
+    })?;
     if let Some(path) = env {
         let path = path
             .canonicalize()
@@ -157,7 +153,7 @@ fn freeze_inputs(root: &Path, dir: &Path, env: Option<&Path>, store: &Path) -> i
 
 // Ignore runtime arguments and job IDs. The regular incremental builder checks
 // headers, discovered packages, compiler identities and generated inputs.
-fn build_key(job: &Job, files: &Manifest, base: &Path) -> String {
+fn build_key(job: &Job, files: &[(PathBuf, fs::FileType)], base: &Path) -> String {
     use easypp_core::toolchain;
     let mut sha = Sha256::new();
     for field in [
@@ -185,8 +181,8 @@ fn build_key(job: &Job, files: &Manifest, base: &Path) -> String {
         sha.update(arg.to_string());
     }
     if files
-        .keys()
-        .any(|p| p.extension().is_some_and(|ext| ext == "cu"))
+        .iter()
+        .any(|(p, _)| p.extension().is_some_and(|ext| ext == "cu"))
         || env::var_os("SLURM_JOB_GPUS").is_some()
     {
         match easypp_build::cuda::visible_gpu() {
@@ -237,37 +233,64 @@ fn check_workspace(root: &Path, files: &Manifest) -> io::Result<()> {
     Ok(())
 }
 
-// All entries are on the same filesystem. Hard links keep a cached project's
-// inputs valid even after the original submission is archived.
-fn workspace(source: &Path, files: &Manifest, key: &str) -> io::Result<PathBuf> {
-    let cache = source.parent().unwrap().parent().unwrap().join("builds");
+fn snapshot_entries(source: &Path) -> io::Result<Vec<(PathBuf, fs::FileType)>> {
+    generated::open_directory(source, false)?;
+    let mut entries = Vec::new();
+    visit_tree(source, Path::new(""), false, &mut |path, kind| {
+        entries.push((path, kind));
+        Ok(())
+    })?;
+    Ok(entries)
+}
+
+// A hard link changes ctime. Create all links before hashing, including
+// aliases of the same file, and keep the new tree private until verified.
+fn workspace(job: &Job, dir: &Path, base: &Path) -> io::Result<(PathBuf, String)> {
+    let source = dir.join("source");
+    let entries = snapshot_entries(&source)?;
+    let key = build_key(job, &entries, base);
+    let bundle = dir.join("launches").join(&key);
+    generated::ensure_directory(&bundle)?;
+    let cache = dir.parent().unwrap().join("builds");
     generated::ensure_directory(&cache)?;
-    let root = cache.join(key);
-    if generated::directory_exists(&root)? {
-        check_workspace(&root, files)?;
-    } else {
-        let temp = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(&cache)?;
-        for (path, item) in files {
-            let dest = temp.path().join(path);
-            if let Some(input) = item {
-                fs::hard_link(source.join(path), &dest)?;
-                input.check_link(&dest)?;
-            } else {
-                fs::create_dir(dest)?;
+    let root = cache.join(&key);
+    let mut creating = None;
+    if !generated::directory_exists(&root)? {
+        // Serialize the first publication for this submission and build key.
+        let lock = fs::File::from(generated::open_directory(&bundle, false)?);
+        lock.lock()?;
+        if !generated::directory_exists(&root)? {
+            let temp = tempfile::Builder::new()
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir_in(&cache)?;
+            for (path, kind) in &entries {
+                let dest = temp.path().join(path);
+                if kind.is_dir() {
+                    fs::create_dir(dest)?;
+                } else {
+                    fs::hard_link(source.join(path), dest)?;
+                }
             }
+            creating = Some((temp, lock));
         }
-        // Concurrent workers may have finished the identical tree first.
+    }
+    let mut verified = Verified::load(dir, &source);
+    let files = checked_inputs(job, &source, entries, &mut verified)?;
+    if let Some((temp, _lock)) = creating {
+        check_workspace(temp.path(), &files)?;
+        // A different submission may have published the same build key.
         if let Err(e) = fs::rename(temp.path(), &root) {
             if !generated::directory_exists(&root)? {
                 return Err(e);
             }
-            check_workspace(&root, files)?;
+            check_workspace(&root, &files)?;
         }
+    } else {
+        check_workspace(&root, &files)?;
     }
-    storage::mark_build(&root, key)?;
-    Ok(root)
+    verified.save()?;
+    storage::mark_build(&root, &key)?;
+    Ok((root, key))
 }
 
 // Mirror only the directories on the path to the invocation directory. A
@@ -286,10 +309,34 @@ fn inputs(source: &Path, work: &Path, cwd: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn checked_inputs(job: &Job, source: &Path, verified: &mut Verified) -> io::Result<Manifest> {
-    generated::open_directory(source, false)?;
+fn verify_files(
+    source: &Path,
+    entries: Vec<(PathBuf, fs::FileType)>,
+    verified: &mut Verified,
+) -> io::Result<Manifest> {
     let mut files = Manifest::new();
-    copy_tree(source, None, Path::new(""), &mut files, verified)?;
+    for (path, kind) in entries {
+        let item = if kind.is_dir() {
+            None
+        } else {
+            let (hash, meta) = verified.digest(&source.join(&path), &path)?;
+            Some(Input {
+                content: (hash, meta.mode() & 0o111 != 0),
+                link: Some((meta.dev(), meta.ino())),
+            })
+        };
+        files.insert(path, item);
+    }
+    Ok(files)
+}
+
+fn checked_inputs(
+    job: &Job,
+    source: &Path,
+    entries: Vec<(PathBuf, fs::FileType)>,
+    verified: &mut Verified,
+) -> io::Result<Manifest> {
+    let files = verify_files(source, entries, verified)?;
     if identity(&files)? != job.sha256 {
         return Err(io::Error::other(
             "experiment source snapshot failed SHA-256 verification",
@@ -300,7 +347,12 @@ fn checked_inputs(job: &Job, source: &Path, verified: &mut Verified) -> io::Resu
 
 pub(super) fn verify_archive(job: &Job, dir: &Path) -> io::Result<()> {
     let source = dir.join("source");
-    checked_inputs(job, &source, &mut Verified::default())?;
+    checked_inputs(
+        job,
+        &source,
+        snapshot_entries(&source)?,
+        &mut Verified::default(),
+    )?;
     if identity(&read::<Manifest>(&dir.join("files.json"))?)? != job.sha256
         || generated::digest_file(generated::open_generated(&dir.join("easypp"))?)?
             != job.easypp_sha256
@@ -322,14 +374,7 @@ pub(super) fn prepare(
     let dir = base.parent().unwrap();
     let source = dir.join("source");
     let work = task.work(base);
-    let mut verified = Verified::load(dir, &source);
-    let files = checked_inputs(job, &source, &mut verified)?;
-    let key = build_key(job, &files, base);
-    let root = workspace(&source, &files, &key)?;
-    // Let the first verifier finish linking before waking other workers.
-    // A changed ctime still requires a fresh hash on the next check.
-    verified.save()?;
-    generated::ensure_directory(&dir.join("launches").join(&key))?;
+    let (root, key) = workspace(job, dir, base)?;
     task.build_key = Some(key);
     if job.backend == "local" {
         write(&base.with_extension("json"), task)?;
@@ -359,12 +404,9 @@ fn workspace_links_must_match_the_file_that_was_verified() {
     let cached = cache.join("input");
     fs::write(&input, "original").unwrap();
     fs::hard_link(&input, &cached).unwrap();
-    let mut files = Manifest::new();
-    copy_tree(
+    let files = verify_files(
         &source,
-        None,
-        Path::new(""),
-        &mut files,
+        snapshot_entries(&source).unwrap(),
         &mut Verified::default(),
     )
     .unwrap();

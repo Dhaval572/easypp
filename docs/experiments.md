@@ -97,8 +97,10 @@ tree against the submitted SHA-256 digest. For files of at least 1 MiB,
 they reuse a verified digest while the device, inode, size, mode and Linux
 change timestamp remain unchanged. When a submission reuses a stored
 input, easypp verifies it through the new snapshot link and saves the
-digest for workers. Creating another hard link changes the timestamp
-and can require another verification. One worker computes missing hashes
+digest for workers. On a new build, easypp creates the workspace links
+in a private directory before verifying inputs. This accounts for the
+timestamp changes caused by linking. The workspace becomes available
+only after verification succeeds. One worker computes missing hashes
 while the others wait, then each checks the file metadata again.
 
 Editing the original sources, changing `hpc.conf` or cleaning the checkout

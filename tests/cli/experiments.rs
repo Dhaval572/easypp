@@ -1440,6 +1440,26 @@ fn submissions_share_frozen_executables_and_libraries_but_never_build_outputs() 
 }
 
 #[test]
+fn first_workspace_link_is_included_in_large_input_verification() {
+    use std::os::unix::fs::MetadataExt;
+    let p = Project::temporary("batch-initial-link");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("data/input", &"x".repeat(1024 * 1024));
+    fs::copy(p.dir.join("data/input"), p.dir.join("data/duplicate")).unwrap();
+    let id = submit(&p, &["--backend", "local", "--release"]);
+    wait(&p, &id, "COMPLETED");
+    let dir = p.dir.join(".easypp-experiments").join(id);
+    let stamps: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("verified.json")).unwrap()).unwrap();
+    let meta = dir.join("source/data/input").metadata().unwrap();
+    let stamp = &stamps["data/input"][0];
+    assert_eq!(stamps["data/duplicate"][0], *stamp);
+    assert_eq!(stamp[1], meta.ino());
+    assert_eq!(stamp[3], meta.ctime());
+    assert_eq!(stamp[4], meta.ctime_nsec());
+}
+
+#[test]
 fn submissions_share_unchanged_files_without_linking_the_checkout() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let p = Project::temporary("batch-content");
