@@ -202,7 +202,7 @@ fn install_manager(
     match kind() {
         Kind::None => Err("No dependency manager selected. Declare [dependencies] in easypp.conf or add a conanfile.txt, vcpkg.json, or spack.yaml manifest.".into()),
         Kind::Conan => conan::install(root, packages, flags, opts),
-        Kind::Vcpkg => manifests::install_vcpkg(root, packages, flags),
+        Kind::Vcpkg => manifests::install_vcpkg(root, opts, packages, flags),
         Kind::Spack => manifests::install_spack(root, opts, packages, flags),
     }
 }

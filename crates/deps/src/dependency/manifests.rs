@@ -27,6 +27,7 @@ pub(super) fn vcpkg_dirs(root: &Path, release: bool) -> Result<Vec<PathBuf>, Str
 
 pub(super) fn install_vcpkg(
     root: &Path,
+    opts: &Options,
     packages: &[String],
     flags: &[String],
 ) -> Result<(), String> {
@@ -40,7 +41,7 @@ pub(super) fn install_vcpkg(
         root,
         "vcpkg",
         &[VCPKG, "vcpkg-configuration.json"],
-        Command::new(program)
+        opts.build_command(program)
             .arg("install")
             .arg(format!("--triplet={selection}"))
             .arg(path_option("--x-install-root=", &install_root)),
@@ -75,11 +76,11 @@ pub(super) fn install_spack(
         root,
         "Spack",
         &[SPACK],
-        Command::new(&program)
+        opts.build_command(&program)
             .args(["-e", ".", "install", "-j"])
             .arg(opts.jobs.to_string()),
         || {
-            if !spack_view(root).is_dir() && !spack_is_empty(&program, root)? {
+            if !spack_view(root).is_dir() && !spack_is_empty(&program, root, opts)? {
                 return Err("Spack did not produce .spack-env/view. Enable the default view in spack.yaml (view: true).".into());
             }
             spack_snapshot(root)
@@ -136,8 +137,9 @@ fn spack_snapshot(root: &Path) -> Result<String, String> {
     snapshot(root, &[SPACK, "spack.lock"], &spack_dirs(root), view)
 }
 
-fn spack_is_empty(program: &Path, root: &Path) -> Result<bool, String> {
-    let output = Command::new(program)
+fn spack_is_empty(program: &Path, root: &Path, opts: &Options) -> Result<bool, String> {
+    let output = opts
+        .build_command(program)
         .current_dir(root)
         .args(["-e", ".", "find", "--json"])
         .output()

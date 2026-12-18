@@ -1,18 +1,22 @@
 use super::support::*;
 
-fn invoke(project: &Project, args: &[&str]) -> Output {
+fn command(project: &Project, args: &[&str]) -> Command {
     let path = std::env::join_paths(
         std::iter::once(project.dir.join("tools"))
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    Command::new(easypp())
+    let mut command = Command::new(easypp());
+    command
         .args(args)
         .current_dir(&project.dir)
         .env("PATH", path)
-        .env("VCPKG_DEFAULT_TRIPLET", "fixture-linux")
-        .output()
-        .unwrap()
+        .env("VCPKG_DEFAULT_TRIPLET", "fixture-linux");
+    command
+}
+
+fn invoke(project: &Project, args: &[&str]) -> Output {
+    command(project, args).output().unwrap()
 }
 
 fn fixture(project: &Project, name: &str, body: &str) {
@@ -65,6 +69,41 @@ fn assert_stale(project: &Project, manager: &str) {
         "{diagnostics}"
     );
     assert!(diagnostics.contains(manager), "{diagnostics}");
+}
+
+#[test]
+fn interrupted_installers_keep_the_project_locked_until_they_exit() {
+    use std::fs::TryLockError;
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    for (manager, manifest) in [("vcpkg", "vcpkg.json"), ("spack", "spack.yaml")] {
+        let project = Project::temporary("interrupted-installer");
+        project.write(manifest, "{}\n");
+        fixture(&project, manager, "#!/bin/sh\necho started\nread -r line\n");
+        let mut install = command(&project, &["deps", "install"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Keep the installer's stdin open through the death of its parent.
+        let release = install.stdin.take().unwrap();
+        let mut output = BufReader::new(install.stdout.take().unwrap());
+        let mut started = String::new();
+        output.read_line(&mut started).unwrap();
+        assert_eq!(started.trim(), "started");
+        install.kill().unwrap();
+        install.wait().unwrap();
+        let lock = fs::File::open(&project.dir).unwrap();
+        let acquired = lock.try_lock();
+        drop(release);
+        assert!(
+            matches!(acquired, Err(TryLockError::WouldBlock)),
+            "{manager}"
+        );
+        assert_stale(&project, if manager == "spack" { "Spack" } else { manager });
+        assert_ok(&project, &["clean"]);
+    }
 }
 
 #[test]
