@@ -119,7 +119,11 @@ fn newly_visible_headers_change_optional_and_shadowed_includes() {
         assert!(run().contains("11\n"));
         if include.starts_with("#include") {
             p.write("src/bin/CMakeLists.txt", "# unrelated sibling\n");
-            assert!(!run().contains("Compiling"));
+            p.write("first/pkg/CMakeLists.txt", "# unrelated sibling\n");
+            p.write("fallback/pkg/CMakeLists.txt", "# unrelated sibling\n");
+            p.write("src/bin/pkg/CMakeLists.txt", "# unrelated sibling\n");
+            let unchanged = run();
+            assert!(!unchanged.contains("Compiling"), "{include}: {unchanged}");
         }
         p.write(added, "#define VALUE 42\n");
         let changed = run();

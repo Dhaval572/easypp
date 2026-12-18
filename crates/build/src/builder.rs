@@ -1113,21 +1113,33 @@ fn check_freshness(
     Some(started)
 }
 
-// A new local header can shadow a quoted include. Check the actual names
-// so e.g. exporting CMakeLists.txt beside a source doesn't invalidate it.
-fn local_header_may_have_changed(input: &Path, dir: &Path, inputs: &[PathBuf]) -> bool {
-    use easypp_core::source::{MACRO_INCLUDE, include_tokens};
+// Check names only after a search directory changes. Exporting CMakeLists.txt
+// beside a source or a nested header must not invalidate the translation unit.
+fn header_may_have_changed(
+    input: &Path,
+    root: &Path,
+    nested: Option<&Path>,
+    inputs: &[PathBuf],
+) -> bool {
+    use easypp_core::source::{MACRO_INCLUDE, include_target, include_tokens};
     let Ok(text) = generated::open_regular(input).and_then(std::io::read_to_string) else {
         return true;
     };
     text.contains("__has_include")
         || include_tokens(&text).iter().any(|token| {
-            token == MACRO_INCLUDE
-                || token.strip_prefix('"').is_some_and(|name| {
-                    // Existing depfile inputs already passed the timestamp check.
-                    let candidate = dir.join(name);
-                    !inputs.contains(&candidate) && candidate.is_file()
-                })
+            if token == MACRO_INCLUDE {
+                return true;
+            }
+            let (name, quoted) = include_target(token);
+            let relevant = match nested {
+                Some(dir) => Path::new(name).parent() == Some(dir),
+                None => quoted,
+            };
+            // Existing depfile inputs already passed the timestamp check.
+            relevant && {
+                let candidate = root.join(name);
+                !inputs.contains(&candidate) && candidate.is_file()
+            }
         })
 }
 
@@ -1165,7 +1177,7 @@ impl<'a> Freshness<'a> {
                 let dir = input.parent()?;
                 if dir.starts_with("src")
                     && changed(dir)
-                    && local_header_may_have_changed(input, dir, inputs)
+                    && header_may_have_changed(input, dir, None, inputs)
                 {
                     return Some(dir.to_owned());
                 }
@@ -1180,8 +1192,12 @@ impl<'a> Freshness<'a> {
                         .then_some(dir)
                         .into_iter()
                         .chain(roots.iter().copied())
-                        .map(|root| root.join(subdir))
-                        .find(|dir| changed(dir))
+                        .find_map(|root| {
+                            let dir = root.join(subdir);
+                            (changed(&dir)
+                                && header_may_have_changed(input, root, Some(subdir), inputs))
+                            .then_some(dir)
+                        })
                 })
             })
         };
