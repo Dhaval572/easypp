@@ -1,7 +1,9 @@
 pub mod cluster;
 
 use crate::{options::Options, process, source::Lang};
+use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::LazyLock;
 
@@ -265,11 +267,51 @@ pub const ENVIRONMENT_VARIABLES: &[&str] = &[
     "LDFLAGS",
 ];
 
+pub const SEARCH_PATHS: &[&str] = &[
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "LIBRARY_PATH",
+    "PKG_CONFIG_PATH",
+    "PKG_CONFIG_LIBDIR",
+    "COMPILER_PATH",
+];
+
+/// Record missing or redirected directories. Discovery drops missing paths
+/// and keeps only canonical names, so watching its results alone misses both.
+pub fn resolved_search_paths() -> &'static BTreeMap<&'static str, Vec<Option<PathBuf>>> {
+    static PATHS: LazyLock<BTreeMap<&str, Vec<Option<PathBuf>>>> = LazyLock::new(|| {
+        let mut paths = BTreeMap::new();
+        for &name in SEARCH_PATHS {
+            let Some(value) = std::env::var_os(name) else {
+                continue;
+            };
+            let mut changed = false;
+            let resolved = std::env::split_paths(&value)
+                .map(|path| {
+                    let target = std::fs::canonicalize(&path).ok().filter(|p| p.is_dir());
+                    changed |= target.as_ref() != Some(&path);
+                    target
+                })
+                .collect();
+            if changed {
+                paths.insert(name, resolved);
+            }
+        }
+        paths
+    });
+    &PATHS
+}
+
 pub fn environment_identity() -> &'static str {
     static IDENTITY: LazyLock<String> = LazyLock::new(|| {
         let mut parts = Vec::new();
-        for variable in ENVIRONMENT_VARIABLES {
-            parts.push(format!("{variable}={:?}", std::env::var_os(variable)));
+        for &variable in ENVIRONMENT_VARIABLES {
+            let mut entry = format!("{variable}={:?}", std::env::var_os(variable));
+            if let Some(paths) = resolved_search_paths().get(variable) {
+                entry.push_str(&format!(" -> {paths:?}"));
+            }
+            parts.push(entry);
         }
         if let Some(cluster) = cluster::identity() {
             parts.push(format!("HPC={cluster}"));

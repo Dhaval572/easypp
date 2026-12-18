@@ -401,16 +401,7 @@ fn host_cache_path() -> Option<PathBuf> {
     {
         return None;
     }
-    let search_paths = [
-        "CPATH",
-        "C_INCLUDE_PATH",
-        "CPLUS_INCLUDE_PATH",
-        "LIBRARY_PATH",
-        "PKG_CONFIG_PATH",
-        "PKG_CONFIG_LIBDIR",
-        "COMPILER_PATH",
-    ];
-    if search_paths
+    if toolchain::SEARCH_PATHS
         .iter()
         .filter_map(std::env::var_os)
         .any(|value| std::env::split_paths(&value).any(|path| !path.is_absolute()))

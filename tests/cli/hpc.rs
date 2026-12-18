@@ -1,6 +1,55 @@
 use super::support::*;
 
 #[test]
+fn module_search_paths_follow_new_and_redirected_sdk_directories() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::temporary("module-sdk");
+    p.write(
+        "src/bin/main.cpp",
+        "#include <sdk_fixture.h>\n#include <stdio.h>\nint main() { puts(VERSION); }\n",
+    );
+    // Both headers predate the first object, even after switching SDKs.
+    p.write("v1/include/sdk_fixture.h", "#define VERSION \"one\"\n");
+    p.write("v2/include/sdk_fixture.h", "#define VERSION \"two\"\n");
+    p.write("v2/include/sdk_extra.h", "");
+    let invoke = |args: &[&str]| {
+        p.cached_toolchain()
+            .current_dir(&p.dir)
+            .env("CC", "clang")
+            .env("LOADEDMODULES", "sdk/1")
+            .env("CPATH", p.dir.join("current/include"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let stdout = |args: &[&str]| {
+        let out = invoke(args);
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let probe = ["hpc-probe", "--", "sdk_fixture.h", "sdk_extra.h"];
+    let run = ["run", "--release", "--no-provision"];
+    assert_eq!(stdout(&probe), "[]");
+    symlink("v1", p.dir.join("current")).unwrap();
+    assert_eq!(stdout(&probe), r#"["sdk_fixture.h"]"#);
+    assert_eq!(stdout(&run), "one");
+    stdout(&["build", "--release", "--report"]);
+    fs::remove_file(p.dir.join("current")).unwrap();
+    symlink("v2", p.dir.join("current")).unwrap();
+    assert_eq!(stdout(&probe), r#"["sdk_fixture.h","sdk_extra.h"]"#);
+    let frozen = invoke(&[
+        "build",
+        "--release",
+        "--frozen",
+        "build/release/build-report.json",
+    ]);
+    assert!(!frozen.status.success(), "{}", text(&frozen));
+    assert!(text(&frozen).contains("CPATH"), "{}", text(&frozen));
+    assert_eq!(stdout(&run), "two");
+}
+
+#[test]
 fn pinned_module_reuses_the_header_probe_for_the_build() {
     use std::os::unix::fs::PermissionsExt;
 
