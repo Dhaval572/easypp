@@ -1,5 +1,6 @@
 //! Freeze inputs once. Share build products while keeping relative outputs private.
 use super::*;
+use easypp_core::project_config::{Configuration, MANAGED_SOURCES};
 use easypp_hpc::objects::{self, Verified};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -20,27 +21,36 @@ fn excluded(name: &str) -> bool {
 fn visit_tree(
     from: &Path,
     relative: &Path,
-    submitting: bool,
+    submission: Option<&Configuration>,
     visit: &mut impl FnMut(PathBuf, fs::FileType) -> io::Result<()>,
 ) -> io::Result<()> {
+    let cache = relative == Path::new(MANAGED_SOURCES);
     for entry in fs::read_dir(from.join(relative))? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name
             .to_str()
             .ok_or_else(|| io::Error::other("experiment paths must be UTF-8"))?;
-        if submitting && (name == ".git" || (relative.as_os_str().is_empty() && excluded(name))) {
+        let path = relative.join(name);
+        // Only filter at submission. Verification must still reject any extra entries.
+        if let Some(config) = submission
+            && (name == ".git"
+                || (relative.as_os_str().is_empty() && excluded(name))
+                || (cache && !config.dependencies.contains_key(name))
+                || (name == ".easypp"
+                    && path == Path::new(MANAGED_SOURCES)
+                    && config.dependencies.is_empty()))
+        {
             continue;
         }
-        let path = relative.join(name);
         let kind = entry.file_type()?;
         if kind.is_dir() {
             // Seal linked input directories before exposing them to a task.
-            if !submitting && !entry.metadata()?.permissions().readonly() {
+            if submission.is_none() && !entry.metadata()?.permissions().readonly() {
                 fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o500))?;
             }
             visit(path.clone(), kind)?;
-            visit_tree(from, &path, submitting, visit)?;
+            visit_tree(from, &path, submission, visit)?;
         } else if kind.is_file() {
             visit(path, kind)?;
         } else {
@@ -62,6 +72,7 @@ pub(super) fn freeze(
     dir: &Path,
     env: Option<&Path>,
     jobs: Option<std::num::NonZeroUsize>,
+    config: &Configuration,
 ) -> io::Result<(String, String)> {
     let store = objects::open(dir.parent().unwrap())?;
     // /proc/self/exe refers to this process even during an installation upgrade.
@@ -74,7 +85,7 @@ pub(super) fn freeze(
         } else {
             None
         };
-        let inputs = freeze_inputs(root, dir, env, &store)?;
+        let inputs = freeze_inputs(root, dir, env, &store, config)?;
         let (hash, _) = match background {
             Some(handle) => handle
                 .join()
@@ -85,12 +96,18 @@ pub(super) fn freeze(
     })
 }
 
-fn freeze_inputs(root: &Path, dir: &Path, env: Option<&Path>, store: &Path) -> io::Result<String> {
+fn freeze_inputs(
+    root: &Path,
+    dir: &Path,
+    env: Option<&Path>,
+    store: &Path,
+    config: &Configuration,
+) -> io::Result<String> {
     let source = dir.join("source");
     let mut files = Manifest::<PathBuf>::new();
     let mut verified = Verified::load(dir, &source);
     fs::create_dir(&source)?;
-    visit_tree(root, Path::new(""), true, &mut |path, kind| {
+    visit_tree(root, Path::new(""), Some(config), &mut |path, kind| {
         let dest = source.join(&path);
         let input = if kind.is_dir() {
             fs::create_dir(dest)?;
@@ -215,7 +232,7 @@ fn check_workspace(root: &Path, files: &Links) -> io::Result<()> {
 fn snapshot_entries(source: &Path) -> io::Result<Vec<(PathBuf, fs::FileType)>> {
     generated::open_directory(source, false)?;
     let mut entries = Vec::new();
-    visit_tree(source, Path::new(""), false, &mut |path, kind| {
+    visit_tree(source, Path::new(""), None, &mut |path, kind| {
         entries.push((path, kind));
         Ok(())
     })?;
@@ -519,8 +536,14 @@ fn array_verification_reuses_only_an_unchanged_tree() {
     fs::create_dir(work.join("data")).unwrap();
     fs::write(work.join("data/b"), "other").unwrap();
     fs::create_dir(work.join("empty")).unwrap();
-    let expected =
-        freeze_inputs(&work, dir.path(), None, &objects::open(dir.path()).unwrap()).unwrap();
+    let expected = freeze_inputs(
+        &work,
+        dir.path(),
+        None,
+        &objects::open(dir.path()).unwrap(),
+        &Configuration::default(),
+    )
+    .unwrap();
     let mut entries = snapshot_entries(&source).unwrap();
     let check = |items: &mut [(PathBuf, fs::FileType)]| {
         checked_inputs(&expected, dir.path(), items, true).map(drop)

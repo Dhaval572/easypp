@@ -133,6 +133,11 @@ fn tree(root: &Path, selection: Option<&[String]>, copy: Option<&Path>) -> io::R
                 continue;
             }
             let path = dir.join(&name);
+            // Resolve nested manifests ourselves. A library's own working cache
+            // can contain stale or unrelated checkouts, even during an update.
+            if selection.is_some() && path == Path::new(MANAGED_SOURCES) {
+                continue;
+            }
             if name.eq_ignore_ascii_case(".git") || (!kind.is_dir() && !kind.is_file()) {
                 return Err(Error::other(format!(
                     "unsupported dependency entry {}",
@@ -255,7 +260,11 @@ fn prepare_one(root: &Path, name: &str, source: &SourceDependency, mode: Mode) -
     Ok(())
 }
 
-pub fn prepare(root: &Path, sources: Sources<'_>, mode: Mode) -> Result<(), String> {
+pub fn prepare(
+    root: &Path,
+    sources: Sources<'_>,
+    mode: Mode,
+) -> Result<project_config::Configuration, String> {
     sources.resolve(|name, source| {
         prepare_one(root, name, source, mode).map_err(|e| {
             let location = source
@@ -265,8 +274,7 @@ pub fn prepare(root: &Path, sources: Sources<'_>, mode: Mode) -> Result<(), Stri
                 .unwrap_or_default();
             format!("easypp.conf: dependencies.{name}{location}: {e}")
         })
-    })?;
-    Ok(())
+    })
 }
 
 pub fn records(root: &Path) -> Result<BTreeMap<String, Record>, String> {

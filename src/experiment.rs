@@ -168,14 +168,11 @@ pub fn submit(
     Array::parse(array.as_deref()).map_err(|e| e.to_string())?;
     // Capture external checkouts now, including uncommitted local changes.
     let sources = easypp_core::project_config::Sources::new(&root)?;
-    let _source_lock = if sources.is_empty() {
-        None
-    } else {
-        use easypp_deps::dependency::sources::{self, Mode};
-        let lock = layout::lock(&root)?;
-        sources::prepare(&root, sources, Mode::for_build(provision))?;
-        Some(lock)
-    };
+    use easypp_deps::dependency::sources::{self, Mode};
+    let source_lock = (!sources.is_empty())
+        .then(|| layout::lock(&root))
+        .transpose()?;
+    let config = sources::prepare(&root, sources, Mode::for_build(provision))?;
     if !cluster {
         args.splice(0..0, ["--backend".into(), "local".into()]);
     }
@@ -191,7 +188,8 @@ pub fn submit(
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&history)?;
         let (sha256, easypp_sha256) =
-            snapshot::freeze(&root, dir.path(), env_file.as_deref(), jobs)?;
+            snapshot::freeze(&root, dir.path(), env_file.as_deref(), jobs, &config)?;
+        drop(source_lock);
         let job = Job {
             restored: false,
             id: dir

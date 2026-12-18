@@ -126,6 +126,8 @@ after submission leaves the queued inputs unchanged.
 - The snapshot includes untracked and Git-ignored project files, data,
   generators, `.env`, an explicitly supplied `--env` file and any existing
   `run.slurm`. Avoid editing inputs while the initial copy is in progress.
+- In `src/thirdparty/.easypp/`, only active source dependencies and their
+  transitive dependencies enter the snapshot. Old cached copies remain local.
 - It skips Git metadata, the top-level `build/`, `.cache/`, experiment
   history, `.easypp-slurm-*` staging paths, `.easypp.lock`,
   `compile_commands.json` and `slurm-*.out`. Project symlinks, special

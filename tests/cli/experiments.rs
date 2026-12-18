@@ -1790,3 +1790,47 @@ fn local_source_dependencies_are_frozen_before_submission() {
         ".easypp-experiments/{id}/source/src/thirdparty/.easypp/lib/include/result.h"
     )));
 }
+
+#[test]
+fn submissions_skip_retired_source_dependencies_and_their_changes() {
+    let p = Project::temporary("retired-source");
+    p.write(
+        "src/bin/check.c",
+        "#include <current.h>\nint main(void){return VALUE != 42;}\n",
+    )
+    .write("../retired/include/old.h", "/* private */\n")
+    .write("../current/include/current.h", "#define VALUE 42\n")
+    .write(
+        "../current/src/thirdparty/.easypp/old/include/old.h",
+        "/* private */\n",
+    )
+    .write("easypp.conf", "[dependencies]\nold={path='../retired'}\n");
+    p.ok(&["deps", "install"]);
+    let retired = "src/thirdparty/.easypp/old/include/old.h";
+    assert!(p.exists(retired));
+    p.write(
+        "easypp.conf",
+        "[dependencies]\ncurrent={path='../current'}\n",
+    );
+    let run = || {
+        let id = submit(&p, &["--backend", "local", "--release"]);
+        wait(&p, &id, "COMPLETED");
+        let dir = format!(".easypp-experiments/{id}");
+        assert!(!p.exists(&format!("{dir}/source/{retired}")));
+        assert!(!p.exists(&format!(
+            "{dir}/source/src/thirdparty/.easypp/current/{retired}"
+        )));
+        fs::read(p.dir.join(dir).join("files.json")).unwrap()
+    };
+    let before = run();
+    p.write(retired, "/* modified while unused */\n");
+    assert_eq!(before, run());
+    p.write("easypp.conf", "")
+        .write("src/bin/check.c", "int main(void){return 0;}\n");
+    let id = submit(&p, &["--backend", "local", "--release"]);
+    wait(&p, &id, "COMPLETED");
+    assert!(!p.exists(&format!(
+        ".easypp-experiments/{id}/source/src/thirdparty/.easypp"
+    )));
+    assert!(p.exists(retired));
+}
