@@ -763,10 +763,16 @@ fn run_command(
     compiling: bool,
 ) -> Result<Output, String> {
     let compiler = cmd[0].as_ref();
+    let ccache_masquerade = process::program_path(compiler)
+        .and_then(|path| path.file_name().and_then(OsStr::to_str).map(str::to_owned))
+        .is_some_and(|name| name == "ccache");
     let run = |mut command: Command| {
         command.args(&cmd[1..]);
         if compiling && ui::color() && matches!(compiler.to_str(), Some("clang" | "clang++")) {
             command.arg("-fcolor-diagnostics");
+        }
+        if compiling && ccache_masquerade {
+            command.env("CCACHE_NODIRECT", "1");
         }
         if opts.verbose {
             let program = command.get_program().to_string_lossy();
