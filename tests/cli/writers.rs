@@ -53,28 +53,49 @@ else:
     p.ok(&["clean"]);
 }
 
-#[test]
-fn clean_waits_for_the_project_writer_lock() {
+fn waiting_writer(p: &Project, args: &[&str]) -> std::process::Child {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
 
-    let p = Project::new("project-lock");
-    p.write("build/debug/marker", "build in progress");
-    let held = fs::File::open(&p.dir).unwrap();
-    held.lock().unwrap();
-    let mut clean = Command::new(easypp())
-        .arg("clean")
+    let mut child = Command::new(easypp())
+        .args(args)
         .current_dir(p.dir.join("src/bin"))
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut stderr = BufReader::new(clean.stderr.take().unwrap());
+    let mut stderr = BufReader::new(child.stderr.as_mut().unwrap());
     let mut message = String::new();
     stderr.read_line(&mut message).unwrap();
     assert!(
         message.contains("for another easypp operation"),
         "{message}"
     );
+    child
+}
+
+#[test]
+fn waiting_build_sees_the_first_manifest_published_by_deps_add() {
+    let p = Project::temporary("waiting-build");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n");
+    let held = fs::File::open(&p.dir).unwrap();
+    held.lock().unwrap();
+    let build = waiting_writer(&p, &["build", "--release", "--no-provision"]);
+    // A concurrent deps add publishes its first recipe for the debug profile.
+    p.write("conanfile.txt", "[requires]\nprobe/1.0\n");
+    drop(held);
+    let out = build.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Conan metadata"), "{}", text(&out));
+    assert!(!p.exists("build/release/bin/main"));
+}
+
+#[test]
+fn clean_waits_for_the_project_writer_lock() {
+    let p = Project::new("project-lock");
+    p.write("build/debug/marker", "build in progress");
+    let held = fs::File::open(&p.dir).unwrap();
+    held.lock().unwrap();
+    let mut clean = waiting_writer(&p, &["clean"]);
     assert!(p.exists("build/debug/marker"));
     drop(held);
     assert!(clean.wait().unwrap().success());

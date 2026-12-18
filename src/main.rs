@@ -484,6 +484,11 @@ fn run_action(
         }
     }
 
+    // A previous writer may publish the first Conan manifest or replace
+    // profile metadata while we wait. Select the manager under the lock.
+    if opts.project_lock().is_none() {
+        opts.lock_project(&root)?;
+    }
     let add_package = matches!(
         action,
         Actions::Deps {
@@ -492,10 +497,8 @@ fn run_action(
     );
     dependency::configure(&root, &opts, add_package)?;
     if matches!(action, Actions::Watch) {
+        opts.release_project();
         watch::run(&root, &mut opts);
-    }
-    if opts.project_lock().is_none() {
-        opts.lock_project(&root)?;
     }
     // A concurrent local task may have published the launch plan while
     // we waited. Recheck before installing dependencies or running hooks.
