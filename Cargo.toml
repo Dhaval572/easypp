@@ -32,7 +32,6 @@ serde_json = "1"
 easypp-build.workspace = true
 easypp-core.workspace = true
 easypp-deps.workspace = true
-easypp-hpc.workspace = true
 easypp-packaging.workspace = true
 easypp-platforms.workspace = true
 easypp-runner.workspace = true
@@ -51,6 +50,7 @@ strip = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 easypp-experiments.workspace = true
+easypp-hpc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["process"] }

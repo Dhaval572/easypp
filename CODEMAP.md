@@ -6,6 +6,7 @@ and launch a project. [Command definitions](src/cli.rs) · [Command dispatch](sr
 ## Crate dependencies
 
 Each arrow points from a crate to a direct workspace dependency.
+Only Linux builds of the CLI depend on `easypp-hpc` and `easypp-experiments`.
 
 ```mermaid
 flowchart TD
