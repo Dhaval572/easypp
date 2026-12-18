@@ -92,7 +92,11 @@ fn run() -> Result<ExitCode, String> {
         if let Some(template) = new_template {
             let name = template_catalog::create(&template)?;
             ui::status("Created", &format!("project '{name}'"));
-            eprintln!("\n    cd {name} && easypp run\n");
+            if template.starts_with("packages/") && Path::new(&name).join("README.md").is_file() {
+                eprintln!("\n    See {name}/README.md for provider setup and build commands.\n");
+            } else {
+                eprintln!("\n    cd {name} && easypp run\n");
+            }
         } else {
             for name in template_catalog::search()? {
                 println!("{name}");
