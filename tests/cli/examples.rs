@@ -179,7 +179,29 @@ fn examples_build_and_pass_their_tests() {
             project.remove("src/firmware");
         }
         let mut commands = vec![vec!["build", "-j4"], vec!["test", "-j4"]];
-        if project.exists("conanfile.txt") {
+        if let Ok(relative) = example.strip_prefix(example_path("packages")) {
+            let provider = relative.iter().next().unwrap().to_str().unwrap();
+            let target = "x86_64-w64-mingw32.static";
+            let available = match provider {
+                "conan" => have("conan"),
+                "vcpkg" => easypp_deps::dependency::vcpkg_program().is_some(),
+                "spack" => have("spack"),
+                "mxe" => std::env::var_os("MXE_ROOT").is_some() || have(&format!("{target}-gcc")),
+                _ => panic!("unknown package example provider {provider}"),
+            };
+            if !available {
+                eprintln!("Skipping {name} because {provider} is unavailable");
+                continue;
+            }
+            let first = if provider == "mxe" {
+                vec!["build", "--release", "--target", target]
+            } else {
+                vec!["run", "--release"]
+            };
+            let mut reuse = first.clone();
+            reuse.push("--no-provision");
+            commands = vec![first, reuse];
+        } else if project.exists("conanfile.txt") {
             for args in &mut commands {
                 args.push("--release");
             }
