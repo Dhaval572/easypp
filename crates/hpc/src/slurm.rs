@@ -321,6 +321,7 @@ pub fn save(
     libraries: impl Iterator<Item = PathBuf>,
     mpi: bool,
     qml: bool,
+    record_build: impl FnOnce(&Path, &str) -> Result<(), String>,
 ) -> Result<bool, String> {
     let Some(path) = plan_path(root, "prepare")?.or_else(|| local_plan(root)) else {
         return Ok(false);
@@ -343,8 +344,15 @@ pub fn save(
         snapshot(base, staging, store.as_deref(), &file, &mut sha256)
             .map_err(|e| format!("cannot stage {} for Slurm: {e}", file.display()))?;
     }
+    let relative = executable.strip_prefix(base).unwrap();
+    if store.is_some() {
+        // Publish provenance before the plan makes this bundle available
+        // to other tasks. Use the digest of the copy they will run.
+        let hash = sha256.get(relative).ok_or("missing staged executable")?;
+        record_build(staging, hash)?;
+    }
     let plan = Prepared {
-        executable: staging.join(executable.strip_prefix(base).unwrap()),
+        executable: staging.join(relative),
         sha256,
         qml,
         mpi,

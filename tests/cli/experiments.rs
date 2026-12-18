@@ -259,9 +259,14 @@ fn provenance_tracks_actual_build_and_source_changes() {
             task["build"]["compilers"]["c"]["version"].is_string(),
             "{task}"
         );
+        let key = task["execution"]["build_key"].as_str().unwrap();
+        let staged = Path::new(data[0]["directory"].as_str().unwrap())
+            .join("launches")
+            .join(key)
+            .join("bin/check");
         assert_eq!(
-            task["build"]["executable_sha256"].as_str().unwrap().len(),
-            64
+            task["build"]["executable_sha256"],
+            easypp_core::generated::digest(&staged).unwrap()
         );
         job["sha256"].clone()
     };

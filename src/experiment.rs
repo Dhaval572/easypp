@@ -392,14 +392,12 @@ pub fn record_build(
     project: &crate::Project,
     opts: &crate::Options,
     target: &crate::Target,
-    exe: &Path,
+    executable_sha256: &str,
     work: &easypp_build::builder::BuildWork,
 ) -> Result<(), String> {
-    let root = &project.root;
     let mut report =
         crate::report::snapshot(project, opts, &[target], crate::TargetKind::Programs)?;
-    report["executable_sha256"] =
-        json!(generated::digest(&root.join(exe)).map_err(|e| e.to_string())?);
+    report["executable_sha256"] = json!(executable_sha256);
     report["available_cpus"] = json!(std::thread::available_parallelism().ok());
     report["cpu"] = json!(fs::read_to_string("/proc/cpuinfo").ok().and_then(|info| {
         info.lines()

@@ -780,10 +780,6 @@ fn run_bin(
     let target = pick_target(project, args.name.as_deref(), debug)?;
     let _built = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let exe = builder::exe_path(opts, target);
-    #[cfg(target_os = "linux")]
-    if !debug && let Some(bundle) = slurm::experiment_bundle(&project.root) {
-        experiment::record_build(&bundle, project, opts, target, &exe, &_built.work)?;
-    }
     if debug {
         opts.release_project();
         return debug_bin(&project.root, &exe, args, invoked_from);
@@ -803,6 +799,9 @@ fn run_bin(
                 .filter(|_| opts.shared),
             target.build.system.iter().any(SysDep::is_mpi),
             qml,
+            |bundle, hash| {
+                experiment::record_build(bundle, project, opts, target, hash, &_built.work)
+            },
         )?
     {
         if let Some(plan) = slurm::prepared(&project.root)? {
