@@ -34,40 +34,46 @@ pub fn open(history: &Path) -> io::Result<PathBuf> {
 // Hash before copying: an existing dataset should need no additional data
 // blocks even when a project has almost exhausted its disk quota.
 pub fn freeze(store: &Path, from: &Path, to: &Path) -> io::Result<(String, bool)> {
-    let mut file = generated::open_regular(from)?;
-    let executable = file.metadata()?.mode() & 0o111 != 0;
+    let (mut file, meta) = generated::open_regular_with_metadata(from)?;
+    let executable = meta.mode() & 0o111 != 0;
     let mode = if executable { 0o500 } else { 0o400 };
     let mut digest = Sha256::new();
     io::copy(&mut file, &mut digest)?;
     let hash = format!("{:x}", digest.finalize());
     let object = store.join(format!("{hash}.{mode:o}"));
-    if !object.try_exists()? {
-        file.rewind()?;
-        let mut temp = tempfile::NamedTempFile::new_in(to.parent().unwrap())?;
-        io::copy(&mut file, &mut temp)?;
-        temp.as_file()
-            .set_permissions(fs::Permissions::from_mode(mode))?;
-        if generated::digest(temp.path())? != hash {
-            return Err(io::Error::other(format!(
-                "{} changed during submission",
-                from.display()
-            )));
-        }
-        // Close the writable descriptor before publishing. Another process
-        // may immediately execute the file through a new hard link.
-        let temp = temp.into_temp_path();
-        // Only publish complete objects. Racing submissions use the winner.
-        match fs::hard_link(&temp, &object) {
-            Ok(()) => {
-                fs::hard_link(&object, to)?;
-                return Ok((hash, executable));
+    let (stored, meta) = match generated::open_generated_with_metadata(&object) {
+        Ok(saved) => saved,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            file.rewind()?;
+            let mut temp = tempfile::NamedTempFile::new_in(to.parent().unwrap())?;
+            io::copy(&mut file, &mut temp)?;
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(mode))?;
+            // Hash through the same descriptor, closing it before another
+            // process can execute the published file through a hard link.
+            let (mut copy, temp) = temp.into_parts();
+            copy.rewind()?;
+            if generated::digest_file(copy)? != hash {
+                return Err(io::Error::other(format!(
+                    "{} changed during submission",
+                    from.display()
+                )));
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(e),
+            // Only publish complete objects. Racing submissions use the winner.
+            match fs::hard_link(&temp, &object) {
+                Ok(()) => {
+                    fs::hard_link(&object, to)?;
+                    return Ok((hash, executable));
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    generated::open_generated_with_metadata(&object)?
+                }
+                Err(e) => return Err(e),
+            }
         }
-    }
-    let meta = object.symlink_metadata()?;
-    if !meta.is_file() || meta.mode() & 0o7777 != mode || generated::digest(&object)? != hash {
+        Err(e) => return Err(e),
+    };
+    if meta.mode() & 0o7777 != mode || generated::digest_file(stored)? != hash {
         return Err(io::Error::other(format!(
             "invalid experiment object {}",
             object.display()
@@ -132,6 +138,26 @@ impl Verified {
         self.changed = true;
         Ok((hash, meta))
     }
+}
+
+#[test]
+fn reuse_checks_the_stored_file_and_rejects_redirected_stores() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).unwrap();
+    let input = dir.path().join("input");
+    let dest = dir.path().join("dest");
+    fs::write(&input, "data").unwrap();
+    let (hash, _) = freeze(&store, &input, &dir.path().join("first")).unwrap();
+    let alias = dir.path().join("redirect");
+    std::os::unix::fs::symlink(&store, &alias).unwrap();
+    assert!(freeze(&alias, &input, &dest).is_err());
+    let object = store.join(format!("{hash}.400"));
+    fs::set_permissions(&object, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(freeze(&store, &input, &dest).is_err());
+    fs::write(&object, "edit").unwrap();
+    fs::set_permissions(&object, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(freeze(&store, &input, &dest).is_err());
+    assert!(!dest.try_exists().unwrap());
 }
 
 #[test]

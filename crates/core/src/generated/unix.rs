@@ -188,12 +188,16 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 }
 
 pub fn open_regular(path: &Path) -> io::Result<File> {
+    open_regular_with_metadata(path).map(|(file, _)| file)
+}
+
+pub fn open_regular_with_metadata(path: &Path) -> io::Result<(File, std::fs::Metadata)> {
     let fd = open(
         path,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::empty(),
     )?;
-    regular_file(fd, "expected a regular file").map(|(file, _)| file)
+    regular_file(fd, "expected a regular file")
 }
 
 /// Read a generated record without following symlinks in any path component.
