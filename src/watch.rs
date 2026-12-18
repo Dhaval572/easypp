@@ -11,7 +11,8 @@
 //! needs no platform-specific API and is cheap for projects this size.
 
 use easypp_build::{builder, project};
-use easypp_core::{layout::walk_all, options::Options, project_config, ui};
+use easypp_core::{layout::walk_all, options::Options, process, project_config, ui};
+use easypp_deps::dependency;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -32,11 +33,12 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
         let mut now = listing(Path::new("src"));
         for path in inputs
             .iter()
-            .map(PathBuf::as_path)
-            .chain([Path::new(project_config::FILE)])
+            .cloned()
+            .chain([PathBuf::from(project_config::FILE)])
+            .chain(dependency::watch_inputs(root, opts))
         {
-            if let Ok(meta) = path.metadata() {
-                now.push((path.to_path_buf(), meta.modified().ok(), meta.len()));
+            if let Ok((meta, changed)) = process::input_metadata(&path) {
+                now.push((path, Some(changed), meta.len()));
             }
         }
         if last.as_ref() != Some(&now) {
@@ -56,6 +58,9 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
 fn regenerate(root: &Path, opts: &Options, first: bool, inputs: &mut BTreeSet<PathBuf>) {
     // A broken state (say, a library cycle being edited) is reported, and the
     // watch goes on; the next save will try again.
+    if let Err(e) = dependency::configure(root, opts, false) {
+        return ui::error(&e);
+    }
     let project = match project::load_selected(
         root,
         opts,

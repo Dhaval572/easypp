@@ -6,6 +6,9 @@ use std::process::Command;
 
 pub(super) const VCPKG: &str = "vcpkg.json";
 pub(super) const SPACK: &str = "spack.yaml";
+const SPACK_LOCK: &str = "spack.lock";
+const VCPKG_CONFIG: &str = "vcpkg-configuration.json";
+const VCPKG_STATUS: &str = "build/vcpkg/vcpkg/status";
 
 pub fn vcpkg_program() -> Option<PathBuf> {
     process::executable_in_path("vcpkg").or_else(|| {
@@ -40,7 +43,7 @@ pub(super) fn install_vcpkg(
     install(
         root,
         "vcpkg",
-        &[VCPKG, "vcpkg-configuration.json"],
+        &[VCPKG, VCPKG_CONFIG],
         opts.build_command(program)
             .arg("install")
             .arg(format!("--triplet={selection}"))
@@ -106,11 +109,7 @@ fn vcpkg_metadata_dirs(root: &Path, triplet: &str) -> [PathBuf; 4] {
 fn vcpkg_snapshot(root: &Path, triplet: &str) -> Result<String, String> {
     snapshot(
         root,
-        &[
-            VCPKG,
-            "vcpkg-configuration.json",
-            "build/vcpkg/vcpkg/status",
-        ],
+        &[VCPKG, VCPKG_CONFIG, VCPKG_STATUS],
         &vcpkg_metadata_dirs(root, triplet),
         triplet,
     )
@@ -134,7 +133,7 @@ fn spack_snapshot(root: &Path) -> Result<String, String> {
     } else {
         "empty"
     };
-    snapshot(root, &[SPACK, "spack.lock"], &spack_dirs(root), view)
+    snapshot(root, &[SPACK, SPACK_LOCK], &spack_dirs(root), view)
 }
 
 fn spack_is_empty(program: &Path, root: &Path, opts: &Options) -> Result<bool, String> {
@@ -208,6 +207,22 @@ fn check_install(
         return Err(format!("{name} dependencies require pkg-config"));
     }
     Ok(())
+}
+
+pub(super) fn watch_vcpkg(root: &Path) -> [PathBuf; 3] {
+    [
+        stamp(root, "vcpkg"),
+        root.join(VCPKG_CONFIG),
+        root.join(VCPKG_STATUS),
+    ]
+}
+
+pub(super) fn watch_spack(root: &Path) -> [PathBuf; 3] {
+    [
+        stamp(root, "spack"),
+        root.join(SPACK_LOCK),
+        spack_view(root),
+    ]
 }
 
 fn stamp(root: &Path, key: &str) -> PathBuf {

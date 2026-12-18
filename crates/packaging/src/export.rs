@@ -380,7 +380,7 @@ endif()
     {
         let mut paths = Vec::new();
         for dir in dependency::pkg_config_dirs() {
-            let relative = dir.strip_prefix(&project.root).unwrap_or(dir);
+            let relative = dir.strip_prefix(&project.root).unwrap_or(&dir);
             check_path(relative)?;
             paths.push(project_path_body(relative));
         }

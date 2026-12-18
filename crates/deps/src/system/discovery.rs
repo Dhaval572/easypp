@@ -379,7 +379,6 @@ fn compiler_lib_dirs(driver: &toolchain::Compiler, flags: &[String]) -> Vec<Path
 
 fn pkg_config_paths() -> Vec<PathBuf> {
     crate::dependency::pkg_config_dirs()
-        .cloned()
         .chain(
             std::env::var_os("PKG_CONFIG_PATH")
                 .iter()

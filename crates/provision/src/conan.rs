@@ -30,16 +30,33 @@ pub(crate) const MANIFEST: &str = "conanfile.txt";
 const LOCKFILE: &str = "conan.lock";
 const INSTALL_CONTEXT: &str = ".easypp-install-context.json";
 
-fn install_context(directory: &Path) -> Vec<u8> {
-    let home = std::env::var_os("CONAN_HOME")
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("CONAN_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".conan2")));
-    let profile = |variable: &str| {
-        let name = std::env::var_os(variable).unwrap_or_else(|| "default".into());
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".conan2")))
+}
+
+fn profiles() -> [std::ffi::OsString; 2] {
+    ["CONAN_DEFAULT_PROFILE", "CONAN_DEFAULT_BUILD_PROFILE"]
+        .map(|variable| std::env::var_os(variable).unwrap_or_else(|| "default".into()))
+}
+
+pub(super) fn watch_inputs(root: &Path, installed: &Path) -> Vec<PathBuf> {
+    let mut files = vec![root.join(LOCKFILE)];
+    files.extend([MANIFEST, LOCKFILE, INSTALL_CONTEXT].map(|name| installed.join(name)));
+    if let Some(home) = home_dir() {
+        files.extend(profiles().map(|name| home.join("profiles").join(name)));
+    }
+    files
+}
+
+fn install_context(directory: &Path) -> Vec<u8> {
+    let home = home_dir();
+    let [host, build] = profiles().map(|name| {
         let path = home.as_ref().map(|home| home.join("profiles").join(&name));
         let bytes = path.and_then(|path| fs::read(path).ok());
         serde_json::json!([name.as_encoded_bytes(), bytes])
-    };
+    });
     let mut files: Vec<_> = crate::dependency::pc_files(directory)
         .map(|path| path.file_name().unwrap().as_encoded_bytes().to_vec())
         .collect();
@@ -48,8 +65,8 @@ fn install_context(directory: &Path) -> Vec<u8> {
         "home": home.as_ref().map(|path| path.as_os_str().as_encoded_bytes().to_vec()),
         "cc": toolchain::host(Lang::C).identity(),
         "cxx": toolchain::host(Lang::Cpp).identity(),
-        "host_profile": profile("CONAN_DEFAULT_PROFILE"),
-        "build_profile": profile("CONAN_DEFAULT_BUILD_PROFILE"),
+        "host_profile": host,
+        "build_profile": build,
         "metadata": files,
     })
     .to_string()

@@ -141,6 +141,47 @@ impl Project {
     }
 }
 
+pub(super) struct Watch {
+    child: std::process::Child,
+    log: PathBuf,
+}
+
+impl Watch {
+    pub(super) fn start(p: &Project, mut command: Command) -> Self {
+        let log = p.dir.join("watch.log");
+        let child = command
+            .current_dir(&p.dir)
+            .args(["watch", "--release"])
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        Self { child, log }
+    }
+
+    pub(super) fn until(&mut self, condition: impl Fn(&str) -> bool) {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let log = fs::read_to_string(&self.log).unwrap();
+            if condition(&log) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline && self.child.try_wait().unwrap().is_none(),
+                "{log}"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        self.child.wait().unwrap();
+    }
+}
+
 impl Drop for Project {
     fn drop(&mut self) {
         // Snapshot subdirectories are read-only. Never traverse task symlinks.

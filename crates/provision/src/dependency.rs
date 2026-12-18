@@ -8,7 +8,7 @@ use crate::conan;
 use easypp_core::{options::Options, project_config, ui};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 pub use easypp_core::project_config::DependencyManagerKind as Kind;
 
@@ -59,13 +59,17 @@ pub fn select(root: &Path, default_to_conan: bool) -> Result<Kind, String> {
     }
 }
 
-#[derive(Default)]
 struct Configured {
     kind: Kind,
     metadata_dirs: Vec<PathBuf>,
 }
 
-static CONFIGURED: OnceLock<Configured> = OnceLock::new();
+// One project per process. Watch replaces this between discovery passes,
+// while no workers are using the previous manager or its metadata.
+static CONFIGURED: RwLock<Configured> = RwLock::new(Configured {
+    kind: Kind::None,
+    metadata_dirs: Vec::new(),
+});
 
 pub fn configure(root: &Path, opts: &Options, default_to_conan: bool) -> Result<Kind, String> {
     let existing_conan_metadata =
@@ -78,24 +82,24 @@ pub fn configure(root: &Path, opts: &Options, default_to_conan: bool) -> Result<
         Kind::Vcpkg => manifests::vcpkg_dirs(root, opts.release)?,
         Kind::Spack => manifests::spack_dirs(root),
     };
-    let _ = CONFIGURED.set(Configured {
+    *CONFIGURED.write().unwrap() = Configured {
         kind,
         metadata_dirs,
-    });
+    };
     Ok(kind)
 }
 
 pub fn kind() -> Kind {
-    CONFIGURED.get().map_or(Kind::None, |config| config.kind)
+    CONFIGURED.read().unwrap().kind
 }
 
-pub fn metadata_dirs() -> &'static [PathBuf] {
-    CONFIGURED.get().map_or(&[], |config| &config.metadata_dirs)
+pub fn metadata_dirs() -> Vec<PathBuf> {
+    CONFIGURED.read().unwrap().metadata_dirs.clone()
 }
 
 /// Existing package-manager search paths, in precedence order.
-pub fn pkg_config_dirs() -> impl Iterator<Item = &'static PathBuf> {
-    metadata_dirs().iter().filter(|dir| dir.is_dir())
+pub fn pkg_config_dirs() -> impl Iterator<Item = PathBuf> {
+    metadata_dirs().into_iter().filter(|dir| dir.is_dir())
 }
 
 pub fn metadata_files() -> Vec<PathBuf> {
@@ -105,6 +109,26 @@ pub fn metadata_files() -> Vec<PathBuf> {
         .collect();
     files.sort();
     files.dedup();
+    files
+}
+
+/// Files that can change manager selection, readiness or compiler flags.
+/// Keep watching manifests even when selection is ambiguous or incomplete.
+pub fn watch_inputs(root: &Path, opts: &Options) -> Vec<PathBuf> {
+    let mut files: Vec<_> = MANIFESTS
+        .into_iter()
+        .map(|(_, path)| root.join(path))
+        .collect();
+    let conan_dir = conan::package_dir(root, opts);
+    // Installed Conan packages can select Conan without a project manifest.
+    match kind() {
+        Kind::Conan => files.extend(conan::watch_inputs(root, &conan_dir)),
+        Kind::Vcpkg => files.extend(manifests::watch_vcpkg(root)),
+        Kind::Spack => files.extend(manifests::watch_spack(root)),
+        Kind::None => {}
+    }
+    files.push(conan_dir);
+    files.extend(metadata_files());
     files
 }
 
@@ -122,10 +146,12 @@ pub(crate) fn pc_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 pub fn provider(package: &str) -> Option<&'static str> {
-    metadata_dirs()
+    let config = CONFIGURED.read().unwrap();
+    config
+        .metadata_dirs
         .iter()
         .any(|dir| dir.join(format!("{package}.pc")).is_file())
-        .then(|| name(kind()))
+        .then(|| name(config.kind))
 }
 
 pub fn require_installed(root: &Path, opts: &Options) -> Result<(), String> {

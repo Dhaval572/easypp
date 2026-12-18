@@ -107,6 +107,51 @@ fn interrupted_installers_keep_the_project_locked_until_they_exit() {
 }
 
 #[test]
+fn watch_refreshes_package_selection_and_installed_flags() {
+    let p = Project::temporary("watch-manager");
+    fixture(
+        &p,
+        "vcpkg",
+        r#"#!/bin/sh
+set -eu
+prefix="$PWD/build/vcpkg/fixture-linux"
+tools/make-package "$prefix" "$prefix/lib"
+"#,
+    );
+    let mut watch = Watch::start(&p, command(&p, &[]));
+    watch.until(|_| p.exists("compile_commands.json"));
+    p.write("vcpkg.json", "{}\n");
+    watch.until(|log| log.contains("vcpkg metadata is missing"));
+    assert!(!p.exists("build/vcpkg"));
+    assert_ok(&p, &["deps", "install", "--release"]);
+    let flags = |text: &str| {
+        fs::read_to_string(p.dir.join("compile_commands.json")).is_ok_and(|db| db.contains(text))
+    };
+    watch.until(|_| flags("/fixture-linux/include"));
+
+    let pc = "build/vcpkg/fixture-linux/lib/pkgconfig/easypp-manager-probe.pc";
+    let metadata = fs::read_to_string(p.dir.join(pc)).unwrap();
+    p.write(pc, &metadata.replace("Cflags:", "Cflags: -DREFRESHED"));
+    watch.until(|_| flags("-DREFRESHED"));
+    p.write("easypp.conf", "dependency_manager = 'spack'\n");
+    watch.until(|log| log.contains("Spack metadata is missing"));
+    p.write("easypp.conf", "dependency_manager = 'none'\n");
+    watch.until(|_| flags("check.c") && !flags("/fixture-linux/include"));
+}
+
+#[test]
+fn watch_recovers_from_ambiguous_manifests_at_startup() {
+    let p = Project::temporary("watch-manifests");
+    p.write("src/bin/check.c", "int main(void) { return 0; }\n")
+        .write("spack.yaml", "{}\n")
+        .write("conanfile.txt", "[requires]\n");
+    let mut watch = Watch::start(&p, command(&p, &[]));
+    watch.until(|log| log.contains("multiple dependency manifests"));
+    p.write("easypp.conf", "dependency_manager = 'none'\n");
+    watch.until(|_| p.exists("compile_commands.json"));
+}
+
+#[test]
 fn vcpkg_manifest_drives_both_profiles_and_refreshes_when_inputs_change() {
     let project = Project::temporary("vcpkg-manager");
     project.write(

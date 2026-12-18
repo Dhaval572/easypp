@@ -501,6 +501,10 @@ fn run_action(
         }
     }
 
+    if matches!(action, Actions::Watch) {
+        opts.release_project();
+        watch::run(&root, &mut opts);
+    }
     let add_package = matches!(
         action,
         Actions::Deps {
@@ -508,10 +512,6 @@ fn run_action(
         }
     );
     dependency::configure(&root, &opts, add_package)?;
-    if matches!(action, Actions::Watch) {
-        opts.release_project();
-        watch::run(&root, &mut opts);
-    }
     match action {
         Actions::Deps { action } => {
             let (references, args) = match action {
