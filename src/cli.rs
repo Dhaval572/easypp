@@ -447,7 +447,9 @@ pub struct ReportArgs {
 #[derive(Subcommand)]
 pub enum DependencyAction {
     /// Add packages to easypp.conf with a provider flag, or to conanfile.txt by default.
-    #[command(after_help = "Example: easypp deps add zlib/1.3.1 --release")]
+    #[command(
+        after_help = "Examples\n  easypp deps add zlib/1.3.1 --release\n  easypp deps add --vcpkg fmt\n  easypp deps add --mxe zlib --target x86_64-w64-mingw32.static"
+    )]
     Add {
         #[command(flatten)]
         provider: PackageProvider,
@@ -465,12 +467,16 @@ pub enum DependencyAction {
 #[derive(Args)]
 #[group(multiple = false)]
 pub struct PackageProvider {
+    /// Record Conan references such as fmt/11.0.2.
     #[arg(long)]
     conan: bool,
+    /// Record vcpkg port names such as fmt.
     #[arg(long)]
     vcpkg: bool,
+    /// Record Spack specs such as hdf5+mpi.
     #[arg(long)]
     spack: bool,
+    /// Record MXE recipe names for the selected --target.
     #[arg(long)]
     mxe: bool,
 }
