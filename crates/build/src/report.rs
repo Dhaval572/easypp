@@ -338,7 +338,8 @@ pub fn snapshot(
 
 fn test_files(root: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut files = BTreeMap::new();
-    for path in layout::walk(&root.join(layout::TESTS_DIR)) {
+    for path in layout::walk_checked(&root.join(layout::TESTS_DIR)) {
+        let path = path.map_err(|error| format!("cannot enumerate test files: {error}"))?;
         let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
         let name = relative
             .to_str()

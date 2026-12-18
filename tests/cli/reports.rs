@@ -321,6 +321,24 @@ fn frozen_tests_check_the_test_build_before_execution() {
 }
 
 #[test]
+fn test_reports_require_a_complete_listing_of_visible_fixtures() {
+    use std::os::unix::fs::symlink;
+    let p = Project::temporary("incomplete-fixtures");
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n");
+    symlink("missing", p.dir.join("src/tests/.hidden")).unwrap();
+    p.ok(&["test", "--release", "--report"]);
+    let report = "build/release/test-build-report.json";
+    let saved = fs::read(p.dir.join(report)).unwrap();
+    symlink("missing", p.dir.join("src/tests/fixture.txt")).unwrap();
+    for args in [&["--report"][..], &["--frozen", report]] {
+        let log = p.fails(&[&["test", "--release"][..], args].concat());
+        assert!(log.contains("src/tests/fixture.txt"), "{log}");
+        assert!(!log.contains("running 1 test"), "{log}");
+        assert_eq!(fs::read(p.dir.join(report)).unwrap(), saved);
+    }
+}
+
+#[test]
 fn reported_and_frozen_tests_reject_edits_during_compilation() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("test-input-changed");

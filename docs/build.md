@@ -554,8 +554,9 @@ easypp test --release --frozen expected-tests.json
 ```
 
 Easypp checks the test file hashes before and after compilation with
-`--report` and `--frozen`. If they change, it stops before writing a report
-or running the tests. A mismatch with a frozen report stops the build before
+`--report` and `--frozen`. If they change or easypp cannot read a visible
+fixture, it stops before writing a report or running the tests.
+A mismatch with a frozen report stops the build before
 compilation. The test command returns the suite's exit status.
 
 Tests can launch a project executable from `../bin/` relative to the test
