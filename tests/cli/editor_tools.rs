@@ -137,6 +137,51 @@ fn generated_project_files_replace_links_without_overwriting_their_targets() {
 }
 
 #[test]
+fn cmake_export_keeps_distinct_pkg_config_names() {
+    if !["pkg-config", "cmake", "ninja"].into_iter().all(have) {
+        return;
+    }
+    let p = Project::temporary("cmake-pkg-names");
+    for (name, header) in [
+        ("fixture-api", "first"),
+        ("fixture_api", "second"),
+        ("fixture++-1.0", "third"),
+    ] {
+        p.write(&format!("sdk/{header}/{header}.h"), "")
+            .write(&format!("pc/{name}.pc"), &format!(
+                "Name: {name}\nDescription: fixture\nVersion: 1\nCflags: -I${{pcfiledir}}/../sdk/{header}\n"
+            ));
+    }
+    p.write(
+        "src/bin/check.c",
+        "#include <first.h>\n#include <second.h>\n#include <third.h>\nint main(void) { return 0; }\n",
+    );
+    let run = |program: &str, args: &[&str]| {
+        let out = Command::new(program)
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", p.dir.join("pc"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{program} {args:?}: {}", text(&out));
+    };
+    run(easypp(), &["export-cmake"]);
+    run(
+        "cmake",
+        &[
+            "-S",
+            ".",
+            "-B",
+            "out",
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+        ],
+    );
+    run("cmake", &["--build", "out"]);
+}
+
+#[test]
 fn export_cmake_builds() {
     if !have("cmake") || !have("ninja") {
         return;

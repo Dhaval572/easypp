@@ -1,7 +1,7 @@
 //! `easypp export-cmake`: writes a CMake build for the discovered targets,
 //! with each target defined in its source directory.
 
-use crate::package::{self, check_literal, check_name, check_path, pkg_var, quoted, quoted_body};
+use crate::package::{self, check_literal, check_name, check_path, quoted, quoted_body};
 use easypp_build::{
     builder, cuda,
     project::{
@@ -730,7 +730,7 @@ fn component_sources(
     binding_sources(w, project, inputs, target, &mut sources);
     let files = &mut sources.files;
     if !inputs.kconfig.is_empty() {
-        let var = format!("EASYPP_KCONFIG_{}", pkg_var(target));
+        let var = format!("EASYPP_KCONFIG_{target}");
         let configs = list(inputs.kconfig.iter().map(|p| source_path(project, dir, p)));
         let _ = writeln!(
             w,
@@ -773,7 +773,10 @@ fn cmake_arguments(args: impl IntoIterator<Item = impl AsRef<str>>) -> String {
 }
 
 fn program_variable(tool: Tool) -> String {
-    format!("EASYPP_{}", pkg_var(tool.name()))
+    let name = tool
+        .name()
+        .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+    format!("EASYPP_{}", name.to_ascii_uppercase())
 }
 
 fn program_reference(tool: Tool) -> String {

@@ -189,16 +189,10 @@ pub(crate) fn quoted(value: &str) -> String {
     format!("\"{}\"", quoted_body(value))
 }
 
-pub(crate) fn pkg_var(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect()
+// check_name already restricts names to valid CMake target characters.
+// Punctuation and case distinguish packages in the same build.
+fn pkg_var(name: &str) -> String {
+    format!("EASYPP_PC_{name}")
 }
 
 fn qt_component(name: &str) -> Option<&str> {
