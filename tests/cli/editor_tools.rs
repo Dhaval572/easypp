@@ -110,6 +110,25 @@ fn fmt_check_reports_and_fmt_fixes() {
     p.ok(&["fmt", "--check"]);
     let code = fs::read_to_string(p.dir.join("src/bin/hello.cpp")).unwrap();
     assert!(code.contains("if (true) {"), "{code}");
+
+    p.write(".clang-format", "UnknownEasyppOption: true\n");
+    let error = p.fails(&["fmt", "--check"]);
+    assert!(error.contains("UnknownEasyppOption"), "{error}");
+}
+
+#[test]
+fn lint_reports_tool_failures_even_without_source_warnings() {
+    if !have("clang-tidy") {
+        return;
+    }
+    let p = Project::temporary("lint-config");
+    p.write("src/bin/hello.cpp", "int main() { return 0; }\n");
+    p.write(".clang-tidy", "Checks: '-*'\n");
+    let error = p.fails(&["lint"]);
+    assert!(
+        error.contains("no checks enabled") && !error.contains("no warnings"),
+        "{error}"
+    );
 }
 
 #[test]

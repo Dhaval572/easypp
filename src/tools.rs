@@ -14,7 +14,6 @@ use easypp_core::{
 use easypp_deps::qt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 
 /// WebKit-like: four-space indent, function braces on their own line, braces
@@ -119,15 +118,13 @@ pub fn format(root: &Path, opts: &Options, check: bool) -> Result<bool, String> 
         format!("{{{}}}", FORMAT_STYLE.trim().replace('\n', ", "))
     };
 
-    let before: Vec<Option<String>> = files
-        .iter()
-        .map(|f| fs::read_to_string(root.join(f)).ok())
-        .collect();
+    let mut before = Vec::new();
     let mut command = opts.build_command("clang-format");
     command.current_dir(root).arg(format!("--style={style}"));
     if check {
         command.args(["--dry-run", "--Werror"]);
     } else {
+        before.extend(files.iter().map(|f| fs::read_to_string(root.join(f)).ok()));
         command.arg("-i");
     }
     let output = command
@@ -136,6 +133,10 @@ pub fn format(root: &Path, opts: &Options, check: bool) -> Result<bool, String> 
         .map_err(|e| format!("cannot run clang-format: {e}"))?;
 
     if check {
+        if output.status.success() {
+            ui::status("Formatted", &format!("all {} files already", files.len()));
+            return Ok(true);
+        }
         // clang-format prints every offending line; a list of files is enough.
         let stderr = String::from_utf8_lossy(&output.stderr);
         let mut bad: Vec<&str> = stderr
@@ -147,12 +148,10 @@ pub fn format(root: &Path, opts: &Options, check: bool) -> Result<bool, String> 
         for file in &bad {
             eprintln!("  not formatted: {file}");
         }
-        if bad.is_empty() {
-            ui::status("Formatted", &format!("all {} files already", files.len()));
-        } else {
+        if !bad.is_empty() {
             ui::help("run `easypp fmt` to format them");
+            return Ok(false);
         }
-        return Ok(bad.is_empty());
     }
     if !output.status.success() {
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
@@ -194,7 +193,7 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
     let error: Mutex<Option<String>> = Mutex::new(None);
     parallel::for_each(files.iter(), opts.jobs, |file| {
         ui::status("Linting", &file.display().to_string());
-        let mut command = Command::new("clang-tidy");
+        let mut command = opts.build_command("clang-tidy");
         command
             .current_dir(&project.root)
             .args(["-p", ".", "--quiet"]);
@@ -202,6 +201,18 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
             command.arg(format!("--config={config}"));
         }
         match command.arg(file).output() {
+            Ok(out) if !out.status.success() => {
+                eprint!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                *error.lock().unwrap() = Some(format!(
+                    "clang-tidy failed for {} ({})",
+                    file.display(),
+                    out.status
+                ));
+            }
             Ok(out) => {
                 let (text, count) = own_warnings(&String::from_utf8_lossy(&out.stdout));
                 if count > 0 {
@@ -280,7 +291,7 @@ fn lint_qml_modules(project: &Project, opts: &Options) -> Result<bool, String> {
                 }
             }
             ui::status("Linting", &format!("QML in {}", target.name));
-            Command::new(lint)
+            opts.build_command(lint)
                 .current_dir(&project.root)
                 .args(["-E", "-W", "0", "-I"])
                 .arg(&staging)
