@@ -6,7 +6,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error as _},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -35,10 +35,20 @@ pub struct Configuration {
 pub struct SourceDependency {
     pub git: Option<String>,
     pub tag: Option<String>,
+    #[serde(default, deserialize_with = "commit_pin")]
     pub rev: Option<String>,
     pub path: Option<PathBuf>,
     #[serde(default)]
-    pub files: Vec<String>,
+    pub files: BTreeSet<String>,
+}
+
+// Use the same identity for declarations, cached records and transitive pins.
+fn commit_pin<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let mut pin = Option::<String>::deserialize(input)?;
+    if let Some(id) = &mut pin {
+        id.make_ascii_lowercase();
+    }
+    Ok(pin)
 }
 
 pub const MANAGED_SOURCES: &str = "src/thirdparty/.easypp";

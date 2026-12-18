@@ -259,6 +259,64 @@ fn git_in(repo: &std::path::Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn equivalent_source_selections_keep_the_cached_commit_when_a_tag_moves() {
+    let p = Project::temporary("source-selection");
+    p.write(
+        "src/bin/check.c",
+        "#include <value.h>\nint main(void){return VALUE!=11;}\n",
+    )
+    .write("../repo/include/value.h", "#define VALUE 11\n")
+    .write("../repo/LICENSE", "test fixture");
+    let git = |args: &[&str]| git_in(&p.dir.join("../repo"), args);
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "original"]);
+    git(&["tag", "stable"]);
+    let pin = git(&["rev-parse", "HEAD"]);
+    let manifest = |reference: &str, files: &str| {
+        p.write(
+            "easypp.conf",
+            &format!("[dependencies]\nlib={{git='../repo',{reference},files=[{files}]}}\n"),
+        );
+    };
+    manifest("tag='stable'", "'include','LICENSE'");
+    p.ok(&["build", "--release", "--report"]);
+    p.write("../repo/include/value.h", "#define VALUE 42\n");
+    git(&["commit", "-qam", "different"]);
+    git(&["tag", "-f", "stable"]);
+    manifest("tag='stable'", "'LICENSE','include','include'");
+    assert!(!p.ok(&["deps", "install"]).contains("Fetching"));
+    p.ok(&["run", "--release", "--no-provision"]);
+    let report = "build/release/build-report.json";
+    p.ok(&["build", "--release", "--frozen", report]);
+
+    // Changing the actual pin must still verify the tag against the repository.
+    manifest(&format!("tag='stable',rev='{pin}'"), "'LICENSE','include'");
+    assert!(p.fails(&["deps", "install"]).contains("expected commit"));
+    manifest(&format!("rev='{pin}'"), "'LICENSE','include'");
+    p.ok(&["deps", "install"]);
+    p.remove("../repo");
+    p.ok(&["build", "--release", "--report", "--no-provision"]);
+    let mut previous: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    let spec = &mut previous["source_dependencies"]["lib"]["source"];
+    spec["files"] = serde_json::json!(["include", "LICENSE"]);
+    spec["rev"] = pin.to_uppercase().into();
+    p.write(report, &previous.to_string());
+    manifest(
+        &format!("rev='{}'", pin.to_uppercase()),
+        "'include','LICENSE'",
+    );
+    p.ok(&["build", "--release", "--frozen", report]);
+    p.ok(&["run", "--release", "--no-provision"]);
+    manifest(&format!("rev='{pin}'"), "'include'");
+    assert!(
+        p.fails(&["build", "--no-provision"])
+            .contains("out of date")
+    );
+}
+
+#[test]
 fn git_sources_pin_tags_reuse_offline_and_preserve_good_copies_on_failure() {
     let p = Project::temporary("source-git");
     p.write(

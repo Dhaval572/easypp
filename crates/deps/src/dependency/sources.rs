@@ -7,7 +7,7 @@ use easypp_core::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Error};
 use std::path::{Path, PathBuf};
@@ -106,17 +106,21 @@ fn checkout(root: &Path, dest: &Path, source: &SourceDependency) -> io::Result<S
 
 // The default mirrors easypp_core::source::thirdparty_files. A published
 // copy is checked in full, including any unexpected files.
-fn selected(files: Option<&[String]>, name: &str, directory: bool) -> bool {
+fn selected(files: Option<&BTreeSet<String>>, name: &str, directory: bool) -> bool {
     match files {
         None => name != RECORD,
-        Some([]) => {
+        Some(names) if names.is_empty() => {
             !name.starts_with('.') && (!directory || matches!(name, "include" | "src" | "source"))
         }
-        Some(names) => name == project_config::FILE || names.iter().any(|entry| entry == name),
+        Some(names) => name == project_config::FILE || names.contains(name),
     }
 }
 
-fn tree(root: &Path, selection: Option<&[String]>, copy: Option<&Path>) -> io::Result<String> {
+fn tree(
+    root: &Path,
+    selection: Option<&BTreeSet<String>>,
+    copy: Option<&Path>,
+) -> io::Result<String> {
     let mut pending = vec![PathBuf::new()];
     let mut hashes = BTreeMap::new();
     while let Some(dir) = pending.pop() {
@@ -317,7 +321,7 @@ fn recover(cache: &Path, mode: Mode) -> io::Result<()> {
     }
     let pending: BTreeMap<String, Pending> = serde_json::from_str(&text)?;
     let mut moves = Vec::new();
-    let mut directories = std::collections::BTreeSet::new();
+    let mut directories = BTreeSet::new();
     for (name, entry) in pending {
         let scratch = cache.join(&entry.scratch);
         if !project_config::is_source_name(&name)
@@ -461,7 +465,7 @@ fn failed_publish_restores_all_previous_copies() {
         git: None,
         tag: None,
         rev: None,
-        files: Vec::new(),
+        files: BTreeSet::new(),
     };
     let cache = root.path().join(MANAGED_SOURCES);
     let stage = |name| {

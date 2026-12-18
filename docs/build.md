@@ -667,7 +667,9 @@ easypp build --release --no-provision --frozen build/release/build-report.json
 
 Easypp verifies and reuses copies under `src/thirdparty/.easypp/<name>/`
 without contacting Git again. An ordinary build refreshes changed declarations
-and local files. To resolve a tag again, move its cached directory aside and
+and local files. Reordering or repeating entries in `files` and changing the
+case of a hexadecimal commit ID keep the cached revision. Git tag names
+remain case-sensitive. To resolve a tag again, move its cached directory aside and
 run `easypp deps install`. Keep edits in the original working tree.
 `--no-provision` and `--frozen` fail if a copy is missing or stale.
 

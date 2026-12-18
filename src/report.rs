@@ -9,6 +9,7 @@ use easypp_deps::{
     dependency, kde,
     system::{self, SysDep},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -71,6 +72,20 @@ pub fn check(
         && let Some(fields) = expected.as_object_mut()
     {
         fields.remove("test_invocation");
+    }
+    // Older reports preserved file-list order and the spelling of hex pins.
+    if let Some(records) = expected
+        .get_mut("source_dependencies")
+        .and_then(Value::as_object_mut)
+    {
+        for record in records.values_mut() {
+            if let Some(source) = record.get_mut("source")
+                && let Ok(spec) =
+                    easypp_core::project_config::SourceDependency::deserialize(&*source)
+            {
+                *source = json!(spec);
+            }
+        }
     }
     let root = project.root.to_string_lossy();
     let expected = comparable(expected, &root);
