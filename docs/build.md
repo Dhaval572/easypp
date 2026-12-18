@@ -449,7 +449,10 @@ To select the settings from a separate file for one build, run
   The watcher rechecks `easypp.conf`, package manifests, lockfiles and
   installed package metadata. If dependencies are missing or out of date,
   run `easypp deps install` in another terminal with the same profile.
-  The watcher picks up the installation without restarting.
+  The watcher keeps the last compilation database and picks up the
+  installation without restarting. For local source dependencies, it
+  watches the installed copies under `src/thirdparty/.easypp/`. Run
+  `easypp deps install` after editing an external checkout to refresh them.
   Commands that update one project take turns, including builds, watch
   refreshes, and cleanup.
 - Local `run`, `debug` and `test` commands release the project lock before

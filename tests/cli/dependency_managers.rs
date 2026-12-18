@@ -436,6 +436,42 @@ fn git_sources_pin_tags_reuse_offline_and_preserve_good_copies_on_failure() {
 }
 
 #[test]
+fn watch_keeps_the_last_database_until_source_dependencies_match() {
+    let p = Project::temporary("watch-source");
+    p.write(
+        "src/bin/check.c",
+        "#include <value.h>\nint main(void) { return value(); }\n",
+    )
+    .write("easypp.conf", "[dependencies]\nlib = {path='../first'}\n");
+    for (name, value) in [("first", 11), ("second", 22)] {
+        p.write(&format!("../{name}/include/value.h"), "int value(void);\n")
+            .write(
+                &format!("../{name}/src/value.c"),
+                "int value(void) { return VALUE; }\n",
+            )
+            .write(
+                &format!("../{name}/easypp.conf"),
+                &format!("[[compile]]\npath='src'\nflags=['-DVALUE={value}']\n"),
+            );
+    }
+    p.ok(&["deps", "install"]);
+    let mut watch = Watch::start(&p, Command::new(easypp()));
+    let database = || fs::read_to_string(p.dir.join("compile_commands.json")).unwrap_or_default();
+    watch.until(|_| database().contains("-DVALUE=11"));
+    let original = database();
+    p.write(
+        "easypp.conf",
+        "[[compile]]\npath='src/bin'\nflags=['-DNEW']\n[dependencies]\nlib = {path='../second'}\n",
+    );
+    watch.until(|log| log.contains("source dependency missing or out of date"));
+    assert_eq!(database(), original);
+    p.ok(&["deps", "install"]);
+    watch.until(|_| database().contains("-DVALUE=22"));
+    assert!(database().contains("-DNEW"));
+    assert!(!database().contains("-DVALUE=11"));
+}
+
+#[test]
 fn local_sources_override_git_refresh_and_stop_participating_when_removed() {
     let p = Project::temporary("source-local");
     p.write("src/bin/check.c","#include <stdio.h>\n#include <value.h>\nint main(void){printf(\"value=%d\\n\",VALUE);}\n")

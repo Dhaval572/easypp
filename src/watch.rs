@@ -12,7 +12,7 @@
 
 use easypp_build::{builder, project};
 use easypp_core::{layout::walk_all, options::Options, process, project_config, ui};
-use easypp_deps::dependency;
+use easypp_deps::dependency::{self, sources};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -44,7 +44,9 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
         if last.as_ref() != Some(&now) {
             match opts.lock_project(root) {
                 Ok(()) => {
-                    regenerate(root, opts, last.is_none(), &mut inputs);
+                    if let Err(e) = regenerate(root, opts, last.is_none(), &mut inputs) {
+                        ui::error(&e);
+                    }
                     opts.release_project();
                 }
                 Err(e) => ui::error(&e),
@@ -55,21 +57,25 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
     }
 }
 
-fn regenerate(root: &Path, opts: &Options, first: bool, inputs: &mut BTreeSet<PathBuf>) {
-    // A broken state (say, a library cycle being edited) is reported, and the
-    // watch goes on; the next save will try again.
-    if let Err(e) = dependency::configure(root, opts, false) {
-        return ui::error(&e);
-    }
-    let project = match project::load_selected(
+fn regenerate(
+    root: &Path,
+    opts: &Options,
+    first: bool,
+    inputs: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    dependency::configure(root, opts, false)?;
+    // Do not mix new compile rules with an old copy of a source dependency.
+    sources::prepare(
+        root,
+        project_config::Sources::new(root)?,
+        sources::Mode::Check,
+    )?;
+    let project = project::load_selected(
         root,
         opts,
         &project::BuildSelection::USERSPACE,
         project::Generation::Watch(inputs),
-    ) {
-        Ok(project) => project,
-        Err(e) => return ui::error(&e),
-    };
+    )?;
     for binding in project.codegen_inputs().flat_map(|inputs| &inputs.soap) {
         let files =
             std::iter::once(binding.path()).chain(binding.imports().iter().map(PathBuf::as_path));
@@ -84,22 +90,22 @@ fn regenerate(root: &Path, opts: &Options, first: bool, inputs: &mut BTreeSet<Pa
     if let Err(e) = plan.generate() {
         ui::error(&e);
     }
-    match plan.write_compile_commands() {
-        Ok(Some(entries)) => ui::status(
+    match plan.write_compile_commands()? {
+        Some(entries) => ui::status(
             if first { "Wrote" } else { "Updated" },
             &format!("{} ({entries} files)", builder::COMPILE_DB),
         ),
-        Ok(None) if first => ui::status("Up to date", builder::COMPILE_DB),
-        Ok(None) => {}
-        Err(e) => ui::error(&e),
+        None if first => ui::status("Up to date", builder::COMPILE_DB),
+        None => {}
     }
+    Ok(())
 }
 
 /// Every file under `dir` with its modification time and size, sorted.
 fn listing(dir: &Path) -> Listing {
     let mut files = Vec::new();
     walk_all(dir, |path, meta| {
-        files.push((path, meta.modified().ok(), meta.len()));
+        files.push((path, process::input_time(&meta).ok(), meta.len()));
     });
     files
 }
