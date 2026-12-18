@@ -113,6 +113,14 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
             "src/thirdparty/vendor/include/vendor/vendor.hpp",
             "inline constexpr int vendor_offset = 1;\n",
         )
+        .write(
+            "src/thirdparty/vendor/vendor.cpp",
+            "int vendor() { return 1; }\n",
+        )
+        .write(
+            "src/thirdparty/unused/unused.cpp",
+            "int unused() { return 2; }\n",
+        )
         .write("src/libs/base/base.hpp", "int base();\n")
         .write("src/libs/base/base.cpp", "int base() { return 42; }\n")
         .write(
@@ -120,6 +128,12 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
             "#include \"answer.hpp\"\n#include <base/base.hpp>\nint answer() { return base(); }\n",
         );
     for (linkage, ext) in [("static", "a"), ("shared", "so")] {
+        let check_install = |prefix: &Path| {
+            assert!(prefix.join(format!("lib/libbase.{ext}")).is_file());
+            assert!(prefix.join(format!("lib/libvendor.{ext}")).is_file());
+            assert!(!prefix.join(format!("lib/libunused.{ext}")).exists());
+            check_library_consumers(prefix, "imagekit", &["answer", "base"], Some("0.1.7"));
+        };
         let native_prefix = project.dir.join("initial native prefix");
         let output = Command::new(easypp())
             .args(["install", "--release", "--linkage", linkage, "--prefix"])
@@ -133,8 +147,7 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
             .dir
             .join(format!("relocated native {linkage} prefix"));
         fs::rename(&native_prefix, &relocated).unwrap();
-        assert!(relocated.join(format!("lib/libbase.{ext}")).is_file());
-        check_library_consumers(&relocated, "imagekit", &["answer", "base"], Some("0.1.7"));
+        check_install(&relocated);
 
         if have("cmake") && have("ninja") {
             project.ok(&["export-cmake", "--force", "--linkage", linkage]);
@@ -167,8 +180,7 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
                 .dir
                 .join(format!("relocated cmake {linkage} prefix"));
             fs::rename(&cmake_prefix, &relocated).unwrap();
-            assert!(relocated.join(format!("lib/libbase.{ext}")).is_file());
-            check_library_consumers(&relocated, "imagekit", &["answer", "base"], Some("0.1.7"));
+            check_install(&relocated);
         }
     }
 }

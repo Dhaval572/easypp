@@ -830,6 +830,9 @@ headers, development metadata, and runtime data. The system prefix is
 `include/`, and XDG data in `share/`.
 Use `--release` for an optimized build or `--linkage shared` to install
 shared libraries.
+Both native and exported CMake installs include libraries from `src/libs/`.
+They include a library from `src/thirdparty/` only when an installed program
+or library depends on it, directly or transitively.
 
 Regular header files in `src/libs/<name>/` keep their layout under
 `include/<name>/`, including for header-only libraries. A consumer can

@@ -324,13 +324,19 @@ enum LinkKind {
 }
 
 impl BuildPlan<'_> {
+    /// Path produced by this plan, excluding header-only libraries.
+    pub fn library_artifact(&self, name: &str) -> Option<PathBuf> {
+        self.libs[name]
+            .produces_library(self.opts)
+            .then(|| library_path(self.opts, name))
+    }
+
     /// The project libraries actually passed to the linker, excluding header-only inputs.
     pub fn linked_libraries(&self, build: &BuildInputs) -> impl Iterator<Item = PathBuf> {
         build
             .libs
             .iter()
-            .filter(|name| self.libs[name.as_str()].produces_library(self.opts))
-            .map(|name| library_path(self.opts, name))
+            .filter_map(|name| self.library_artifact(name))
     }
 }
 
@@ -515,11 +521,11 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             expected.extend(jobs::auxiliary_outputs(&step.output).into_iter().flatten());
         }
     }
-    for (name, lib) in &plan.libs {
-        if lib.produces_library(opts) {
-            expected.insert(library_path(opts, name));
-        }
-    }
+    expected.extend(
+        plan.libs
+            .keys()
+            .filter_map(|name| plan.library_artifact(name)),
+    );
     for target in project.targets() {
         expected.insert(exe_path(opts, target));
         if project.target_has_cuda_sources(target) {

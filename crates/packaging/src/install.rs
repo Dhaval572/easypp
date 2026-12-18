@@ -99,13 +99,7 @@ pub fn run(
             builder::exe_path(opts, program),
         );
     }
-    for name in project.libs.keys() {
-        let path = builder::library_path(opts, name);
-        if path.is_file() {
-            files.insert(Path::new("lib").join(path.file_name().unwrap()), path);
-        }
-    }
-    let metadata = library_metadata(project, opts, &built.plan, &mut files)?;
+    let metadata = install_libraries(&built.plan, &mut files)?;
     let data = Path::new("data");
     match data.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -247,12 +241,12 @@ fn add_file(
     }
 }
 
-fn library_metadata(
-    project: &Project,
-    opts: &Options,
+fn install_libraries(
     plan: &builder::BuildPlan<'_>,
     files: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<BTreeMap<PathBuf, String>, String> {
+    let project = plan.project();
+    let opts = plan.options();
     let mut metadata = BTreeMap::new();
     let packages = package::libraries(project);
     let Some(first) = packages.first() else {
@@ -272,16 +266,15 @@ fn library_metadata(
         .filter(|name| packages.contains(name))
     {
         let lib = &project.libs[name];
-        let artifact = builder::library_path(opts, name);
-        let artifact = artifact.file_name().unwrap().to_str().unwrap();
-        let artifact = files
-            .contains_key(&Path::new("lib").join(artifact))
-            .then(|| {
-                let cpp = plan
-                    .archive_sources(name)
-                    .any(|src| Lang::of(src) == Some(Lang::Cpp));
-                (artifact, if cpp { "CXX" } else { "C" })
-            });
+        let path = plan.library_artifact(name);
+        let artifact = path.as_ref().map(|path| {
+            let artifact = path.file_name().unwrap().to_str().unwrap();
+            files.insert(Path::new("lib").join(artifact), path.clone());
+            let cpp = plan
+                .archive_sources(name)
+                .any(|src| Lang::of(src) == Some(Lang::Cpp));
+            (artifact, if cpp { "CXX" } else { "C" })
+        });
         let include = Path::new("include").join(package::header_dir(lib));
         let (has_headers, modules) = install_headers(project, opts, lib, &include, files)?;
         let sanitizer = if artifact.is_some() && opts.sanitizers() {
