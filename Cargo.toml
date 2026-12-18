@@ -49,6 +49,9 @@ tempfile = "3"
 [profile.release]
 strip = true
 
+[profile.dev.package.sha2]
+opt-level = 3
+
 [target.'cfg(target_os = "linux")'.dependencies]
 easypp-experiments.workspace = true
 easypp-hpc.workspace = true
