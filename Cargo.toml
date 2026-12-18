@@ -21,6 +21,7 @@ easypp-core = { version = "0.1.0", path = "crates/core" }
 easypp-deps = { version = "0.1.0", path = "crates/deps" }
 easypp-hpc = { version = "0.1.0", path = "crates/hpc" }
 easypp-platforms = { version = "0.1.0", path = "crates/platforms" }
+easypp-provision = { version = "0.1.0", path = "crates/provision" }
 rustix = { version = "1", features = ["fs"] }
 serde_json = "1"
 

@@ -12,12 +12,14 @@ flowchart TD
     cli["easypp · CLI"]
     build["easypp-build · discovery and compilation"]
     deps["easypp-deps · libraries and code generators"]
+    provision["easypp-provision · package managers and source dependencies"]
     core["easypp-core · project and toolchain conventions"]
     hpc["easypp-hpc · environment modules and Slurm"]
     platforms["easypp-platforms · firmware and kernel modules"]
     cli --> build & deps & core & hpc & platforms
     build --> deps & core
-    deps --> core
+    deps --> core & provision
+    provision --> core
     hpc --> core & deps
     platforms --> build & core
 ```
@@ -25,7 +27,8 @@ flowchart TD
 | Crate | Start here |
 | --- | --- |
 | `easypp-core` | `layout` finds and locks the project root. `source` classifies files and scans source text. `options` selects build directories, and `toolchain` chooses compilers and flags. [Crate modules](crates/core/src/lib.rs) |
-| `easypp-deps` | `system` maps headers to libraries and flags. `conan` prepares package metadata. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
+| `easypp-provision` | `dependency` prepares Git and local sources alongside Conan, vcpkg, and Spack metadata. [Crate modules](crates/provision/src/lib.rs) |
+| `easypp-deps` | `system` maps headers to libraries and flags. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
 | `easypp-build` | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
 | `easypp-platforms` | `firmware` builds board images. `kernel` delegates module builds to Kbuild and assembles the QEMU kernel-test guest. [Crate modules](crates/platforms/src/lib.rs) |
 | `easypp-hpc` | `hpc` replays `hpc.conf`. `discovery` checks headers and tools against the active stack, then probes candidate modules. `slurm` manages allocations, builds on one task, and generates or reuses the project launcher. [Crate modules](crates/hpc/src/lib.rs) |
@@ -65,7 +68,7 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
 | --- | --- |
 | CLI options, project creation, and diagnostics | [Clap arguments](src/cli.rs) · [Project templates](project-templates/default/) · [Template installation](src/project_templates.rs) · [Doctor](src/doctor.rs) |
 | Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Source classification](crates/core/src/source.rs) · [Project include discovery](crates/build/src/project/includes.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
-| Header-to-library resolution and Conan | [`System::resolve` and dependency flags](crates/deps/src/system.rs) · [Compiler and pkg-config discovery](crates/deps/src/system/discovery.rs) · [Conan install and metadata](crates/deps/src/conan.rs) |
+| Header-to-library resolution and Conan | [`System::resolve` and dependency flags](crates/deps/src/system.rs) · [Compiler and pkg-config discovery](crates/deps/src/system/discovery.rs) · [Conan install and metadata](crates/provision/src/conan.rs) |
 | Code generators (Qt, QML, KConfig, D-Bus, Wayland, translations, GResource, Flex/Bison, gettext) | [Steps, stages and output roles](crates/deps/src/codegen.rs) · [Per-component inputs, needs and plan](crates/deps/src/codegen/inputs.rs) · [Tool lookup and install hints](crates/deps/src/codegen/tools.rs) · [Running generators](crates/build/src/builder/plan.rs) · [Qt](crates/deps/src/qt.rs) · [KDE](crates/deps/src/kde.rs) |
 | Compiler flags, linkage, and compiler caches | [Toolchain selection](crates/core/src/toolchain.rs) · [Compiler commands](crates/build/src/builder/compile.rs) · [Linking](crates/build/src/builder.rs) · [ccache and sccache selection](crates/core/src/compiler_cache.rs) |
 | C++ modules, header units, and CUDA | [C++ module graph](crates/build/src/modules.rs) · [Module and header-unit compilation](crates/build/src/builder/compile.rs) · [CUDA toolkit and architecture selection](crates/build/src/cuda.rs) |

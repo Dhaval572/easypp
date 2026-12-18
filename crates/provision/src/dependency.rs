@@ -108,7 +108,7 @@ pub fn metadata_files() -> Vec<PathBuf> {
     files
 }
 
-pub(crate) fn pc_paths(dir: impl AsRef<Path>) -> impl Iterator<Item = PathBuf> {
+pub fn pc_paths(dir: impl AsRef<Path>) -> impl Iterator<Item = PathBuf> {
     fs::read_dir(dir)
         .into_iter()
         .flatten()

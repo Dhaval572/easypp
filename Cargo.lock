@@ -663,10 +663,10 @@ name = "easypp-deps"
 version = "0.1.0"
 dependencies = [
  "easypp-core",
+ "easypp-provision",
  "quick-xml",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
 ]
 
@@ -695,6 +695,17 @@ dependencies = [
  "serde",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "easypp-provision"
+version = "0.1.0"
+dependencies = [
+ "easypp-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
