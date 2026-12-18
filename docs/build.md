@@ -458,15 +458,17 @@ To select the settings from a separate file for one build, run
   and `-Wl,@link.rsp`, including nested references with shell-style quoting.
   Changing a linker response file alone triggers a relink. Build reports
   record the paths and SHA-256 digests so `--frozen` detects edits.
-- Adding a header beside the source that includes it or directly inside an
-  explicit include directory can change which header the compiler selects.
-  Easypp checks those directories even if the previous depfile omitted the
-  new header. The linker also tracks explicit object and library paths and
-  library candidates in directories supplied through `-L`.
-- Use `easypp clean` after changing implicit toolchain search paths, replacing
-  a sysroot, or adding headers deep inside an existing include tree if you
-  suspect a stale result. The checks use filesystem metadata. Keep the build
-  directory private and discard it if you cannot trust its contents.
+- Adding a header can change which file the compiler selects even if the
+  previous depfile omitted it. Easypp checks explicit include directories
+  and the source directory for quoted includes. For literal includes such
+  as `#include <pkg/value.h>` in scanned project files, it also checks the
+  corresponding subdirectories under each search root.
+- The linker tracks explicit object and library paths and library candidates
+  in directories supplied through `-L`.
+- If you suspect a stale result after changing implicit toolchain search paths,
+  replacing a sysroot, or adding nested headers referenced only through macros
+  or external headers, run `easypp clean`. The checks use filesystem metadata.
+  Keep the build directory private and discard it if you cannot trust its contents.
 - easypp uses a **compiler cache** automatically when `ccache` or `sccache`
   is on `PATH`. With both installed, easypp uses `ccache` for ordinary compilation
   and `sccache` for C++ modules and header units. Easypp disables `ccache`

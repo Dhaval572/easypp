@@ -84,17 +84,14 @@ fn compiler_job(
     cmd: Vec<String>,
     module_inputs: impl IntoIterator<Item = PathBuf>,
     bmi: Option<PathBuf>,
-    freshness: Option<&mut super::Freshness>,
+    freshness: &mut super::Freshness,
     describe: impl FnOnce() -> (&'static str, String),
 ) -> Option<Job> {
     let mut additional_outputs = vec![depfile_path(&output)];
     additional_outputs.extend(bmi);
     if let Ok(mut inputs) = depfile::read(&additional_outputs[0]) {
         inputs.extend(module_inputs);
-        if freshness
-            .unwrap_or(&mut super::Freshness::default())
-            .compiler_up_to_date(opts, &output, &additional_outputs, &cmd, &inputs)
-        {
+        if freshness.compiler_up_to_date(opts, &output, &additional_outputs, &cmd, &inputs) {
             return None;
         }
     } else {
@@ -118,7 +115,7 @@ fn source_job(
     src: &Path,
     cflags: &[String],
     compiler: Option<&Path>,
-    freshness: Option<&mut super::Freshness>,
+    freshness: &mut super::Freshness,
 ) -> Option<Job> {
     let obj = object_path(opts, src);
     let (cmd, mut imports) = compile_command(project, opts, src, &obj, cflags);
@@ -146,11 +143,9 @@ pub(super) fn compile_units<'a>(
         if matches!(mode, CompileMode::Editor) {
             return Ok(0);
         }
-        let mut freshness = super::Freshness::default();
+        let mut freshness = super::Freshness::for_project(project);
         let jobs = units
-            .filter_map(|(src, flags)| {
-                source_job(project, opts, src, flags, None, Some(&mut freshness))
-            })
+            .filter_map(|(src, flags)| source_job(project, opts, src, flags, None, &mut freshness))
             .collect();
         return run_jobs(jobs, opts, Some(project));
     }
@@ -187,12 +182,20 @@ pub(super) fn compile_units<'a>(
         for header in project.modules.headers(src) {
             let (output, cmd) = header_unit(project, opts, src, flags, header);
             let id = header_ids.entry(output.clone()).or_insert_with(|| {
-                let job = compiler_job(opts, output, cmd, [compiler.clone()], None, None, || {
-                    (
-                        "Precompiling",
-                        format!("header unit {} for {}", header.name, src.display()),
-                    )
-                })?;
+                let job = compiler_job(
+                    opts,
+                    output,
+                    cmd,
+                    [compiler.clone()],
+                    None,
+                    &mut super::Freshness::for_project(project),
+                    || {
+                        (
+                            "Precompiling",
+                            format!("header unit {} for {}", header.name, src.display()),
+                        )
+                    },
+                )?;
                 let id = tasks.len();
                 tasks.push((Task::Precompile(job), Vec::new()));
                 Some(id)
@@ -211,9 +214,14 @@ pub(super) fn compile_units<'a>(
         // Check timestamps after the producers have finished. Any BMI they
         // rebuilt is now visible to the importer's freshness check.
         let job = match task {
-            Task::Compile(src, flags) => {
-                source_job(project, opts, src, flags, Some(&compiler), None)
-            }
+            Task::Compile(src, flags) => source_job(
+                project,
+                opts,
+                src,
+                flags,
+                Some(&compiler),
+                &mut super::Freshness::for_project(project),
+            ),
             Task::Precompile(job) => Some(job),
         };
         job.is_none_or(|job| runner.run(job))

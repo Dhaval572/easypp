@@ -81,12 +81,24 @@ fn newly_visible_headers_change_optional_and_shadowed_includes() {
     for (include, added) in [
         ("#include \"value.h\"", "src/bin/value.h"),
         ("#include <value.h>", "first/value.h"),
+        ("#include <pkg/value.h>", "first/pkg/value.h"),
+        ("#include \"pkg/value.h\"", "src/bin/pkg/value.h"),
+        ("#include \"wrapper.h\"", "first/pkg/value.h"),
+        (
+            "#if __has_include(\"pkg/optional.h\")\n#include \"pkg/optional.h\"\n#else\n#define VALUE 11\n#endif",
+            "src/bin/pkg/optional.h",
+        ),
         (
             "#if __has_include(\"optional.h\")\n#include \"optional.h\"\n#else\n#define VALUE 11\n#endif",
             "src/bin/optional.h",
         ),
     ] {
         let p = Project::temporary("new-header");
+        // Adding a file here won't change the search root's timestamp.
+        p.write("first/pkg/placeholder.txt", "")
+            .write("src/bin/pkg/placeholder.txt", "")
+            .write("src/bin/wrapper.h", "#include <pkg/value.h>\n")
+            .write("fallback/pkg/value.h", "#define VALUE 11\n");
         p.write("fallback/value.h", "#define VALUE 11\n").write(
             "src/bin/app.c",
             &format!(

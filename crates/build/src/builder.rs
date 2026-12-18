@@ -1013,7 +1013,8 @@ pub fn up_to_date(
 /// Reuse input observations while planning ordinary compilation. Code
 /// generation has completed and compiler jobs have not started yet.
 #[derive(Default)]
-pub struct Freshness {
+pub struct Freshness<'a> {
+    project: Option<&'a Project>,
     programs: HashMap<OsString, String>,
     inputs: HashMap<PathBuf, Option<SystemTime>>,
 }
@@ -1108,7 +1109,7 @@ fn check_freshness(
 
 // A new local header can shadow a quoted include. Check the actual names
 // so e.g. exporting CMakeLists.txt beside a source doesn't invalidate it.
-fn local_header_may_have_changed(input: &Path, dir: &Path) -> bool {
+fn local_header_may_have_changed(input: &Path, dir: &Path, inputs: &[PathBuf]) -> bool {
     use easypp_core::source::{MACRO_INCLUDE, include_tokens};
     let Ok(text) = generated::open_regular(input).and_then(std::io::read_to_string) else {
         return true;
@@ -1116,13 +1117,22 @@ fn local_header_may_have_changed(input: &Path, dir: &Path) -> bool {
     text.contains("__has_include")
         || include_tokens(&text).iter().any(|token| {
             token == MACRO_INCLUDE
-                || token
-                    .strip_prefix('"')
-                    .is_some_and(|name| dir.join(name).is_file())
+                || token.strip_prefix('"').is_some_and(|name| {
+                    // Existing depfile inputs already passed the timestamp check.
+                    let candidate = dir.join(name);
+                    !inputs.contains(&candidate) && candidate.is_file()
+                })
         })
 }
 
-impl Freshness {
+impl<'a> Freshness<'a> {
+    fn for_project(project: &'a Project) -> Self {
+        Self {
+            project: Some(project),
+            ..Self::default()
+        }
+    }
+
     pub fn compiler_up_to_date(
         &mut self,
         opts: &Options,
@@ -1137,18 +1147,39 @@ impl Freshness {
         };
         // A depfile cannot name a header that did not exist last time.
         // Quoted includes also search the including file's own directory.
+        let project = self.project;
         let mut changed = |dir: &Path| self.modified(dir).is_some_and(|time| time > cutoff);
-        let explicit = crate::cache::include_dirs(cmd).find(|dir| changed(dir));
-        let local = || {
+        let roots: Vec<_> = crate::cache::include_dirs(cmd).collect();
+        let explicit = roots
+            .iter()
+            .find(|dir| changed(dir))
+            .map(|dir| dir.to_path_buf());
+        let from_inputs = || {
             inputs.iter().find_map(|input| {
                 let dir = input.parent()?;
-                (dir.starts_with("src")
+                if dir.starts_with("src")
                     && changed(dir)
-                    && local_header_may_have_changed(input, dir))
-                .then_some(dir)
+                    && local_header_may_have_changed(input, dir, inputs)
+                {
+                    return Some(dir.to_owned());
+                }
+                let project = project?;
+                if project.nested_include_dirs.is_empty() {
+                    return None;
+                }
+                let relative = input.strip_prefix(&project.root).unwrap_or(input);
+                let dirs = project.nested_include_dirs.get(relative)?;
+                dirs.iter().find_map(|(subdir, quoted)| {
+                    quoted
+                        .then_some(dir)
+                        .into_iter()
+                        .chain(roots.iter().copied())
+                        .map(|root| root.join(subdir))
+                        .find(|dir| changed(dir))
+                })
             })
         };
-        if let Some(dir) = explicit.or_else(local) {
+        if let Some(dir) = explicit.or_else(from_inputs) {
             opts.explain_rebuild(
                 output,
                 format_args!("header search directory changed: {}", dir.display()),

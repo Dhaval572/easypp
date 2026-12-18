@@ -21,7 +21,7 @@ use easypp_deps::system::{Answers, Snapshot, System};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
@@ -100,6 +100,37 @@ pub struct IncludeIndex {
 }
 
 impl IncludeIndex {
+    /// Adding `pkg/value.h` updates `pkg`, not the include root. Reuse the
+    /// discovery scan so warm builds need neither a tree walk nor source reads.
+    pub(crate) fn nested_include_dirs(
+        &self,
+        root: &Path,
+    ) -> HashMap<PathBuf, Vec<(PathBuf, bool)>> {
+        let mut dirs = HashMap::new();
+        for key in &self.seen {
+            let Some((_, _, tokens)) = self.entries.get(key) else {
+                continue;
+            };
+            let mut parents = Vec::new();
+            for token in tokens {
+                let (name, quoted) = easypp_core::source::include_target(token);
+                if let Some(parent) = Path::new(name).parent()
+                    && !parent.as_os_str().is_empty()
+                    && parent.is_relative()
+                {
+                    parents.push((parent.to_owned(), quoted));
+                }
+            }
+            if !parents.is_empty() {
+                parents.sort_unstable();
+                parents.dedup();
+                let path = Path::new(key);
+                dirs.insert(path.strip_prefix(root).unwrap_or(path).to_owned(), parents);
+            }
+        }
+        dirs
+    }
+
     /// The includes of `path`, from the index if the file is unchanged.
     pub fn includes(
         &mut self,
