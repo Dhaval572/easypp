@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
+mod sources;
+pub use sources::{Sources, read_with_libraries};
+
 pub const FILE: &str = "easypp.conf";
 
 #[derive(Default, Deserialize)]
@@ -27,7 +30,7 @@ pub struct Configuration {
     pub compile: Vec<CompileRule>,
 }
 
-#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SourceDependency {
     pub git: Option<String>,
@@ -217,28 +220,21 @@ fn read_file<T: Default + DeserializeOwned>(path: &Path) -> Result<T, String> {
     toml::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))
 }
 
-pub fn library_compile_rules(root: &Path, library: &Path) -> Result<Vec<CompileRule>, String> {
-    #[derive(Default, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct LibraryConfiguration {
-        #[serde(default)]
-        compile: Vec<CompileRule>,
+fn validate_sources(
+    path: &Path,
+    dependencies: &BTreeMap<String, SourceDependency>,
+) -> Result<(), String> {
+    for (name, source) in dependencies {
+        validate_source(name, source)
+            .map_err(|e| format!("{}: dependencies.{name}: {e}", path.display()))?;
     }
-
-    let mut configuration: LibraryConfiguration = read_file(&root.join(library).join(FILE))?;
-    for rule in &mut configuration.compile {
-        rule.scope = library.to_path_buf();
-    }
-    Ok(configuration.compile)
+    Ok(())
 }
 
 pub fn read(root: &Path) -> Result<Configuration, String> {
     let path = root.join(FILE);
     let configuration: Configuration = read_file(&path)?;
-    for (name, source) in &configuration.dependencies {
-        validate_source(name, source)
-            .map_err(|e| format!("{}: dependencies.{name}: {e}", path.display()))?;
-    }
+    validate_sources(&path, &configuration.dependencies)?;
     if let Some(version) = &configuration.version
         && (version.split('.').count() > 4
             || !version.split('.').all(|part| {

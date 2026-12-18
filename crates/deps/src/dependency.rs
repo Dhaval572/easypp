@@ -179,12 +179,12 @@ pub fn install(
         );
     }
     if packages.is_empty() {
-        let sources = project_config::read(root)?.dependencies;
+        let sources = project_config::Sources::new(root)?;
         if !sources.is_empty() {
             if kind() == Kind::None && !flags.is_empty() {
                 return Err("Conan options require a Conan project".into());
             }
-            sources::prepare(root, &sources, sources::Mode::Install)?;
+            sources::prepare(root, sources, sources::Mode::Install)?;
             if kind() == Kind::None {
                 return Ok(());
             }

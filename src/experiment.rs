@@ -167,13 +167,13 @@ pub fn submit(
     };
     Array::parse(array.as_deref()).map_err(|e| e.to_string())?;
     // Capture external checkouts now, including uncommitted local changes.
-    let sources = easypp_core::project_config::read(&root)?.dependencies;
+    let sources = easypp_core::project_config::Sources::new(&root)?;
     let _source_lock = if sources.is_empty() {
         None
     } else {
         use easypp_deps::dependency::sources::{self, Mode};
         let lock = layout::lock(&root)?;
-        sources::prepare(&root, &sources, Mode::for_build(provision))?;
+        sources::prepare(&root, sources, Mode::for_build(provision))?;
         Some(lock)
     };
     if !cluster {

@@ -353,7 +353,7 @@ fn discover(
     generated: Generated,
 ) -> Result<Project, String> {
     // Libraries.
-    let mut configuration = project_config::read(root)?;
+    let configuration = project_config::read_with_libraries(root, selection.userspace.is_some())?;
     let mut libs = BTreeMap::<String, Library>::new();
     let mut inventory = HashMap::new();
     let mut system_includes = Vec::new();
@@ -383,9 +383,6 @@ fn discover(
                 }
                 continue;
             }
-            configuration
-                .compile
-                .extend(project_config::library_compile_rules(root, &entry)?);
             if selection.userspace.is_none() {
                 continue;
             }

@@ -201,6 +201,24 @@ fn empty_manifests_do_not_require_package_metadata_outputs() {
     }
 }
 
+fn git_in(repo: &std::path::Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(repo)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
 #[test]
 fn git_sources_pin_tags_reuse_offline_and_preserve_good_copies_on_failure() {
     let p = Project::temporary("source-git");
@@ -212,23 +230,7 @@ fn git_sources_pin_tags_reuse_offline_and_preserve_good_copies_on_failure() {
     .write("../git repo/src/answer.c", "int answer(void){return 42;}\n")
     .write("../git repo/tests/fail.c", "#error skip tests\n");
     let repo = p.dir.join("../git repo");
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .current_dir(&repo)
-            .args([
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", text(&out));
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(&repo, args);
     git(&["init", "-q"]);
     git(&["add", "."]);
     git(&["commit", "-qm", "good"]);
@@ -327,4 +329,144 @@ fn source_inputs_reject_unsafe_names_refs_and_symlinks() {
     symlink(p.dir.join("../repo"), p.dir.join("src/thirdparty/.easypp")).unwrap();
     p.fails(&["deps", "install"]);
     assert!(!p.exists("../repo/lib"));
+}
+
+#[test]
+fn nested_git_sources_compile_with_scoped_flags_and_rebuild_offline() {
+    let p = Project::temporary("nested-git");
+    p.write("src/bin/check.c", "#include <outer.h>\nint main(void){return outer()!=42;}\n")
+        .write("easypp.conf", "[dependencies]\nouter={git='../outer',tag='v1',files=['include','src']}\n")
+        .write("../outer/easypp.conf", "[dependencies]\ninner={git='../inner',tag='v1'}\n")
+        .write("../outer/include/outer.h","int outer(void);\n")
+        .write("../outer/src/outer.c", "#include <inner.h>\n#ifdef VALUE\n#error flag leaked\n#endif\nint outer(void){return inner();}\n")
+        .write("../inner/easypp.conf", "version='1.0'\n[[compile]]\npath='src'\nflags=['-DVALUE=42']\n")
+        .write("../inner/include/inner.h", "int inner(void);\n")
+        .write("../inner/src/inner.c", "int inner(void){return VALUE;}\n");
+    for dir in ["../inner", "../outer"] {
+        let git = |args: &[&str]| git_in(&p.dir.join(dir), args);
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "initial"]);
+        git(&["tag", "v1"]);
+    }
+    let pin = git_in(&p.dir.join("../inner"), &["rev-parse", "HEAD"]);
+    p.ok(&["deps", "install"]);
+    p.remove("../outer");
+    p.remove("../inner");
+    p.ok(&["build", "--release", "--report", "--no-provision"]);
+    let report = "build/release/build-report.json";
+    let result: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    assert_eq!(result["source_dependencies"]["inner"]["commit"], pin);
+    p.ok(&["build", "--release", "--frozen", report]);
+    p.ok(&["run", "--release"]);
+    p.write(
+        "src/thirdparty/.easypp/inner/src/inner.c",
+        "#error changed\n",
+    );
+    let err = p.fails(&["build", "--release", "--frozen", report]);
+    assert!(
+        err.contains("outer -> inner") && err.contains("modified dependency"),
+        "{err}"
+    );
+}
+
+#[test]
+fn transitive_local_sources_share_refresh_override_and_leave_the_graph() {
+    let p = Project::temporary("nested-local");
+    p.write(
+        "src/bin/check.c",
+        "#include <stdio.h>\n#include <value.h>\nint main(void){printf(\"value=%d\\n\",VALUE);}\n",
+    )
+    .write(
+        "src/libs/port/easypp.conf",
+        "[dependencies]\nleft={path='../../../../left'}\n",
+    )
+    .write(
+        "src/thirdparty/vendor/easypp.conf",
+        "[dependencies]\nright={path='../../../../right'}\n",
+    )
+    .write(
+        "../left/easypp.conf",
+        "[dependencies]\nshared={path='../shared'}\n",
+    )
+    .write(
+        "../right/easypp.conf",
+        "[dependencies]\nshared={path='../shared'}\n",
+    )
+    .write("../shared/include/value.h", "#define VALUE 11\n");
+    p.ok(&["deps", "install"]);
+    assert!(
+        p.ok(&["run", "--release", "--no-provision"])
+            .contains("value=11")
+    );
+    p.write("../shared/include/value.h", "#define VALUE 22\n");
+    assert!(
+        p.fails(&["build", "--no-provision"])
+            .contains("out of date")
+    );
+    assert!(p.ok(&["run", "--release"]).contains("value=22"));
+
+    p.write(
+        "../right/easypp.conf",
+        "[dependencies]\nshared={path='../alternate'}\n",
+    );
+    let err = p.fails(&["build"]);
+    assert!(
+        err.contains("conflicting source")
+            && err.contains("left -> shared")
+            && err.contains("right -> shared"),
+        "{err}"
+    );
+    p.write(
+        "easypp.conf",
+        "[dependencies]\nshared={path='../override'}\n",
+    )
+    .write("../override/include/value.h", "#define VALUE 33\n");
+    assert!(p.ok(&["run", "--release"]).contains("value=33"));
+    p.write("easypp.conf", "")
+        .write(
+            "../left/easypp.conf",
+            "[dependencies]\nright={path='../right'}\n",
+        )
+        .write(
+            "../right/easypp.conf",
+            "[dependencies]\nleft={path='../left'}\n",
+        );
+    assert!(
+        p.fails(&["deps", "install"])
+            .contains("left -> right -> left")
+    );
+    p.remove("src/libs/port");
+    p.remove("src/thirdparty/vendor");
+    assert!(p.fails(&["build", "--release"]).contains("value.h"));
+}
+
+#[test]
+fn git_manifests_cannot_import_host_files_without_a_root_override() {
+    let p = Project::temporary("nested-unsafe");
+    p.write("src/bin/main.c", "int main(void){}\n")
+        .write(
+            "easypp.conf",
+            "[dependencies]\nlib={git='../lib',tag='v1'}\n",
+        )
+        .write(
+            "../lib/easypp.conf",
+            "[dependencies]\ninput={path='../private'}\n",
+        )
+        .write("../private/secret", "private");
+    let git = |args: &[&str]| git_in(&p.dir.join("../lib"), args);
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    git(&["tag", "v1"]);
+    assert!(p.fails(&["deps", "install"]).contains("lib -> input"));
+    assert!(!p.exists("src/thirdparty/.easypp/input"));
+    p.write(
+        "easypp.conf",
+        "[dependencies]\nlib={git='../lib',tag='v1'}\ninput={path='../public'}\n",
+    )
+    .write("../public/include/public.h", "/* public */");
+    p.ok(&["deps", "install"]);
+    assert!(p.exists("src/thirdparty/.easypp/input/include/public.h"));
 }

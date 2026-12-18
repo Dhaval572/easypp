@@ -2,7 +2,7 @@
 //! Only the project lock holder may publish a new copy.
 use easypp_core::{
     generated,
-    project_config::{MANAGED_SOURCES, SourceDependency},
+    project_config::{self, MANAGED_SOURCES, SourceDependency, Sources},
     ui,
 };
 use serde::{Deserialize, Serialize};
@@ -114,7 +114,7 @@ fn selected(files: Option<&[String]>, name: &str, directory: bool) -> bool {
         Some([]) => {
             !name.starts_with('.') && (!directory || matches!(name, "include" | "src" | "source"))
         }
-        Some(names) => names.iter().any(|entry| entry == name),
+        Some(names) => name == project_config::FILE || names.iter().any(|entry| entry == name),
     }
 }
 
@@ -255,12 +255,8 @@ fn prepare_one(root: &Path, name: &str, source: &SourceDependency, mode: Mode) -
     Ok(())
 }
 
-pub fn prepare(
-    root: &Path,
-    sources: &BTreeMap<String, SourceDependency>,
-    mode: Mode,
-) -> Result<(), String> {
-    for (name, source) in sources {
+pub fn prepare(root: &Path, sources: Sources<'_>, mode: Mode) -> Result<(), String> {
+    sources.resolve(|name, source| {
         prepare_one(root, name, source, mode).map_err(|e| {
             let location = source
                 .path
@@ -268,13 +264,13 @@ pub fn prepare(
                 .map(|p| format!(" ({})", p.display()))
                 .unwrap_or_default();
             format!("easypp.conf: dependencies.{name}{location}: {e}")
-        })?;
-    }
+        })
+    })?;
     Ok(())
 }
 
 pub fn records(root: &Path) -> Result<BTreeMap<String, Record>, String> {
-    easypp_core::project_config::read(root)?
+    project_config::read_with_libraries(root, true)?
         .dependencies
         .into_keys()
         .map(|name| {

@@ -452,7 +452,7 @@ fn run_action(
         ))
         && selection.userspace.is_some()
     {
-        let sources = project_config::read(&root)?.dependencies;
+        let sources = project_config::Sources::new(&root)?;
         if !sources.is_empty() {
             opts.lock_project(&root)?;
             let mode =
@@ -463,7 +463,7 @@ fn run_action(
             } else {
                 mode
             };
-            sources::prepare(&root, &sources, mode)?;
+            sources::prepare(&root, sources, mode)?;
         }
     }
     #[cfg(target_os = "linux")]

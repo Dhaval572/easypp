@@ -27,7 +27,7 @@ pub fn for_project(
     root: &Path,
     executables: &ExecutableSelection,
 ) -> Result<Vec<Requirement>, String> {
-    let config = project_config::read(root)?;
+    let config = project_config::read_with_libraries(root, true)?;
     let source::ProjectDependencies {
         mut headers,
         uses_cuda,

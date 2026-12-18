@@ -99,8 +99,8 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
         std::env::set_current_dir(&root)
             .map_err(|e| format!("cannot enter {}: {e}", root.display()))?;
         let manager = dependency::configure(&root, opts, false)?;
-        let sources = easypp_core::project_config::read(&root)?.dependencies;
-        dependency::sources::prepare(&root, &sources, dependency::sources::Mode::Check)?;
+        let sources = easypp_core::project_config::Sources::new(&root)?;
+        dependency::sources::prepare(&root, sources, dependency::sources::Mode::Check)?;
         if manager == dependency::Kind::Conan && opts.cross.is_none() {
             ok &= check_conan(&root, opts);
         } else if manager != dependency::Kind::None {

@@ -379,7 +379,8 @@ include the scoped flags and omit excluded sources.
 A library can put its own `[[compile]]` rules in an `easypp.conf` at the
 top of its directory. Patterns there are relative to the library. Use
 `path = "**"` to match all its sources. Library rules run after the root
-rules and apply only to that library's sources.
+rules and apply only to that library's sources. The same file can declare
+[source dependencies](#transitive-source-dependencies).
 
 For native builds, an include directory added with `CPPFLAGS=-Ipath` can
 also identify an internal library when the included header lives inside it.
@@ -635,12 +636,13 @@ solver = { path = "../solver", files = ["include", "src"] }
   Remove the field to restore the Git version.
 * By default easypp copies visible top-level files and the `include/`,
   `src/` and `source/` directories. Set `files` to select top-level files
-  and directories explicitly. Selected trees must contain regular files
-  and directories only.
+  and directories explicitly. Easypp also copies the library's top-level
+  `easypp.conf` when present. Selected trees must contain regular files and
+  directories only.
 
 Easypp builds these libraries using the usual `src/thirdparty` layout.
 It does not run upstream CMake or resolve nested `FetchContent` declarations.
-List the required transitive libraries too. Only use sources you trust.
+Only use sources you trust.
 
 ```sh
 easypp deps install                 # optional, build also prepares sources
@@ -657,6 +659,44 @@ run `easypp deps install`. Keep edits in the original working tree.
 Build reports record each declaration, the resolved Git commit when applicable,
 and a SHA-256 digest of the copied tree. Batch submissions snapshot these
 copies so workers can build without access to the original checkouts.
+
+### Transitive source dependencies
+
+Easypp follows `[dependencies]` in the `easypp.conf` at the top of each
+source dependency, including libraries in `src/libs/` and `src/thirdparty/`.
+For example, an application can depend on a local parser.
+
+```toml
+# Application's easypp.conf
+[dependencies]
+parser = { path = "../parser" }
+```
+
+The parser declares its own dependency and compiler flags.
+
+```toml
+# ../parser/easypp.conf
+[dependencies]
+cpp-peglib = { git = "https://github.com/ptal/cpp-peglib.git", rev = "245b59446d424b499b316ee77ec59de18443de23" }
+
+[[compile]]
+path = "src"
+flags = ["-DPARSER_TRACE=1"]
+```
+
+`easypp build` prepares both libraries. Only the parser's sources under
+`src/` receive the flag. If a library only declares dependencies in another
+build system, list those dependencies in the application manifest.
+
+* Relative paths in a local library start at that library's directory.
+  Git manifests cannot select a local working tree. A library fetched over
+  HTTPS can request only other HTTPS repositories.
+* To use a working tree throughout the graph, declare the same name with
+  `path` in the application's `[dependencies]`. For example, add
+  `cpp-peglib = { path = "../cpp-peglib" }` to override the parser's pin.
+* Matching declarations share one copy. Otherwise easypp reports the two
+  conflicting chains for the same name. Align their declarations or use a
+  project path override. Cycles are errors.
 
 ## Dependency managers
 
