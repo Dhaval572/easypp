@@ -530,14 +530,15 @@ fn run_action(
         return Ok(ExitCode::SUCCESS);
     }
     if let Actions::Deps { action } = action {
-        let (references, args) = match action {
+        let (provider, references, args) = match action {
             DependencyAction::Add {
+                provider,
                 references,
                 install,
-            } => (references, install.into_flags()),
-            DependencyAction::Install(install) => (Vec::new(), install.into_flags()),
+            } => (provider.selected(), references, install.into_flags()),
+            DependencyAction::Install(install) => (None, Vec::new(), install.into_flags()),
         };
-        dependency::install(&root, &opts, &references, &args)?;
+        dependency::install(&root, &opts, provider, &references, &args)?;
         return Ok(ExitCode::SUCCESS);
     }
     dependency::configure(&root, &opts, false)?;

@@ -762,6 +762,22 @@ stop the build. Git and local sources still belong in `[dependencies]`.
 Use `easypp deps install` to prepare packages explicitly or let the first
 build install them. `--no-provision` checks the existing installation.
 
+To edit the list from the command line, choose the command for your
+provider. Each of the first three commands is for a separate native project.
+The [MXE setup](platforms.md#cross-compiling-for-windows-with-mxe) can
+coexist with any native provider.
+
+```sh
+easypp deps add --conan fmt/11.0.2 --release
+easypp deps add --vcpkg fmt
+easypp deps add --spack 'hdf5+mpi'
+easypp deps add --mxe zlib --target x86_64-w64-mingw32.static
+```
+
+These commands update `easypp.conf` after a successful install.
+Adding a new version of an existing package replaces that entry.
+Without a provider flag, `deps add` still edits `conanfile.txt`.
+
 Easypp writes generated manifests under `build/deps/`. Cleaning the build
 also removes that generated environment, including any generated Spack lock.
 Use a project manifest for advanced provider settings, vcpkg baselines or
@@ -806,7 +822,7 @@ easypp deps add zlib/1.3.1 --release
 easypp build --release
 ```
 
-`deps add` writes the reference to the `[requires]` section of `conanfile.txt`
+This writes the reference to the `[requires]` section of `conanfile.txt`
 after a successful install. Adding another version of the same package replaces
 its reference. Check the manifest into version control. On a fresh checkout,
 `easypp build --release` installs the recorded dependencies before compiling.
@@ -848,8 +864,8 @@ you want to pin the resolved packages. Easypp uses the environment’s default
 view, `.spack-env/view`. Set `view: true` in the manifest to enable it.
 Spack supplies the same environment to Easypp’s Debug and Release builds.
 
-For vcpkg and Spack, edit the manifest to add or change a dependency.
-`easypp deps add name/version` uses Conan’s recipe syntax.
+For projects with a hand-written `vcpkg.json` or `spack.yaml`, edit that
+manifest directly to add or change a dependency.
 
 ## Installing a project
 

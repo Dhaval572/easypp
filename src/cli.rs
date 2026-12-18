@@ -446,11 +446,13 @@ pub struct ReportArgs {
 
 #[derive(Subcommand)]
 pub enum DependencyAction {
-    /// Add or update Conan package references and install them.
+    /// Add packages to easypp.conf with a provider flag, or to conanfile.txt by default.
     #[command(after_help = "Example: easypp deps add zlib/1.3.1 --release")]
     Add {
-        /// Conan package references, such as zlib/1.3.1.
-        #[arg(required = true, value_name = "NAME/VERSION")]
+        #[command(flatten)]
+        provider: PackageProvider,
+        /// Provider-specific package specifications, such as zlib/1.3.1 for Conan.
+        #[arg(required = true, value_name = "PACKAGE")]
         references: Vec<String>,
         #[command(flatten)]
         install: ConanArgs,
@@ -458,6 +460,33 @@ pub enum DependencyAction {
     /// Install source dependencies from easypp.conf and any selected package manifest.
     #[command(after_help = "Example: easypp deps install --release")]
     Install(ConanArgs),
+}
+
+#[derive(Args)]
+#[group(multiple = false)]
+pub struct PackageProvider {
+    #[arg(long)]
+    conan: bool,
+    #[arg(long)]
+    vcpkg: bool,
+    #[arg(long)]
+    spack: bool,
+    #[arg(long)]
+    mxe: bool,
+}
+
+impl PackageProvider {
+    pub fn selected(&self) -> Option<easypp_core::project_config::DependencyManagerKind> {
+        use easypp_core::project_config::DependencyManagerKind::*;
+        [
+            (self.conan, Conan),
+            (self.vcpkg, Vcpkg),
+            (self.spack, Spack),
+            (self.mxe, Mxe),
+        ]
+        .into_iter()
+        .find_map(|(on, provider)| on.then_some(provider))
+    }
 }
 
 #[derive(Args)]

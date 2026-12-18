@@ -33,7 +33,7 @@ pub struct Sources<'a> {
 }
 
 pub fn read_with_libraries(root: &Path, userspace: bool) -> Result<Configuration, String> {
-    let sources = Sources::load(root, userspace)?;
+    let sources = Sources::load(root, read(root)?, userspace)?;
     if userspace {
         sources.resolve(|_, _| Ok(None))
     } else {
@@ -43,13 +43,13 @@ pub fn read_with_libraries(root: &Path, userspace: bool) -> Result<Configuration
 
 impl<'a> Sources<'a> {
     pub fn new(root: &'a Path) -> Result<Self, String> {
-        Self::load(root, true)
+        Self::load(root, read(root)?, true)
     }
 
-    fn load(root: &'a Path, userspace: bool) -> Result<Self, String> {
+    pub fn load(root: &'a Path, config: Configuration, userspace: bool) -> Result<Self, String> {
         let mut sources = Self {
             root,
-            config: read(root)?,
+            config,
             libraries: Vec::new(),
         };
         for base in [layout::LIBS_DIR, layout::THIRDPARTY_DIR] {

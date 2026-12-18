@@ -293,6 +293,7 @@ pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
 pub fn install(
     root: &Path,
     opts: &Options,
+    provider: Option<Kind>,
     packages: &[String],
     flags: &[String],
 ) -> Result<(), String> {
@@ -301,7 +302,12 @@ pub fn install(
             "The deps command installs packages and cannot be used with --no-provision.".into(),
         );
     }
-    let sources = project_config::Sources::new(root)?;
+    let mut config = project_config::read(root)?;
+    let edit = provider
+        .map(|kind| packages::Edit::prepare(root, opts, &mut config, kind, packages))
+        .transpose()?;
+    let packages = if edit.is_some() { &[][..] } else { packages };
+    let sources = project_config::Sources::load(root, config, true)?;
     let has_sources = !sources.is_empty();
     let config = sources::prepare(root, sources, sources::Mode::Install)?;
     let manager = configure_packages(root, opts, !packages.is_empty(), &config)?;
@@ -311,7 +317,11 @@ pub fn install(
         }
         return Ok(());
     }
-    install_manager(root, opts, packages, flags)
+    install_manager(root, opts, packages, flags)?;
+    if let Some(edit) = edit {
+        edit.publish()?;
+    }
+    Ok(())
 }
 
 fn install_manager(

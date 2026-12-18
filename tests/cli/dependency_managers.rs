@@ -830,7 +830,15 @@ mkdir -p "$2"
             );
         fixture(&p, provider, script);
         p.remove("src/bin/check.c");
-        assert_ok(&p, &["deps", "install", "--release"]);
+        assert_ok(
+            &p,
+            &["deps", "add", &format!("--{provider}"), first, "--release"],
+        );
+        assert!(
+            fs::read_to_string(p.dir.join("easypp.conf"))
+                .unwrap()
+                .starts_with(&config)
+        );
         let generated = format!("build/deps/{manifest}");
         let bytes = fs::read_to_string(p.dir.join(&generated)).unwrap();
         assert_eq!(bytes.matches(first).count(), 1);
@@ -851,6 +859,37 @@ mkdir -p "$2"
         );
         assert_eq!(fs::read_to_string(p.dir.join(generated)).unwrap(), bytes);
     }
+}
+
+#[test]
+fn deps_add_preserves_project_settings_and_only_publishes_successful_edits() {
+    let p = Project::temporary("edit-packages");
+    fixture(&p, "spack", "#!/bin/sh\nmkdir -p .spack-env/view\n");
+    let settings = "# keep this\nversion = '1.0'\n";
+    p.write(
+        "easypp.conf",
+        &format!("{settings}[packages]\nspack = ['zlib@1.2'] # compression\n"),
+    );
+    assert_ok(&p, &["deps", "add", "--spack", "zlib@1.3", "hdf5+mpi"]);
+    let read = || fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    let edited = read();
+    assert!(
+        edited.starts_with(settings) && edited.contains("# compression"),
+        "{edited}"
+    );
+    assert_eq!(edited.matches("zlib").count(), 1);
+    assert!(edited.contains("zlib@1.3") && edited.contains("hdf5+mpi"));
+    p.write("tools/spack", "#!/bin/sh\nexit 1\n");
+    assert!(
+        !invoke(&p, &["deps", "add", "--spack", "fmt"])
+            .status
+            .success()
+    );
+    assert_eq!(read(), edited);
+    assert!(
+        text(&invoke(&p, &["deps", "add", "--spack", "--conan", "fmt"]))
+            .contains("cannot be used with")
+    );
 }
 
 #[test]
@@ -917,6 +956,14 @@ esac"#,
         p.write(&path, &format!("#!/bin/sh\n{body}\n"));
         fs::set_permissions(p.dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
     }
+    p.write("easypp.conf", "[packages]\nconan=['native/1']\n");
+    let add = run(&["deps", "add", "--mxe", "sample"]);
+    assert!(add.status.success(), "{}", text(&add));
+    let edited = fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    assert!(
+        edited.contains("native/1") && edited.contains(&format!("[target.\"{triple}\".packages]")),
+        "{edited}"
+    );
     let out = run(&["build", "-v"]);
     assert!(out.status.success(), "{}", text(&out));
     let target =
