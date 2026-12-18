@@ -88,7 +88,7 @@ pub struct Verified {
 
 impl Verified {
     pub fn load(dir: &Path) -> Self {
-        let large = generated::open_regular(&dir.join("verified.json"))
+        let large = generated::open_generated(&dir.join("verified.json"))
             .ok()
             .and_then(|f| serde_json::from_reader(io::BufReader::new(f)).ok())
             .unwrap_or_default();
@@ -110,16 +110,10 @@ impl Verified {
     }
 
     pub fn digest(&mut self, file: &Path, path: &Path) -> io::Result<(String, bool)> {
-        let meta = file.symlink_metadata()?;
-        if !meta.is_file() {
-            return Err(io::Error::other(format!(
-                "expected a regular file at {}",
-                file.display()
-            )));
-        }
+        let (file, meta) = generated::open_generated_with_metadata(file)?;
         let executable = meta.mode() & 0o111 != 0;
         if meta.size() < 1024 * 1024 {
-            return Ok((generated::digest(file)?, executable));
+            return Ok((generated::digest_file(file)?, executable));
         }
         let stamp = [
             meta.dev(),
@@ -134,7 +128,7 @@ impl Verified {
         {
             return Ok((hash.clone(), executable));
         }
-        let hash = generated::digest(file)?;
+        let hash = generated::digest_file(file)?;
         self.large.insert(path.to_owned(), (stamp, hash.clone()));
         self.changed = true;
         Ok((hash, executable))

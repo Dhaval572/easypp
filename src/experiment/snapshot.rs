@@ -230,6 +230,7 @@ fn inputs(source: &Path, work: &Path, cwd: &Path) -> io::Result<()> {
 }
 
 fn checked_inputs(job: &Job, source: &Path, verified: &mut Verified) -> io::Result<Manifest> {
+    generated::open_directory(source, false)?;
     let mut files = Manifest::new();
     copy_tree(source, None, Path::new(""), &mut files, verified)?;
     if identity(&files)? != job.sha256 {
@@ -242,7 +243,6 @@ fn checked_inputs(job: &Job, source: &Path, verified: &mut Verified) -> io::Resu
 
 pub(super) fn verify_archive(job: &Job, dir: &Path) -> io::Result<()> {
     let source = dir.join("source");
-    generated::open_directory(&source, false)?;
     let files = checked_inputs(job, &source, &mut Verified::default())?;
     if files != read::<Manifest>(&dir.join("files.json"))?
         || generated::digest_file(generated::open_generated(&dir.join("easypp"))?)?

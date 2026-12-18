@@ -89,8 +89,9 @@ pub struct Prepared {
 
 impl Prepared {
     fn read(path: &Path) -> Result<Self, String> {
-        let data = fs::read(path).map_err(|e| format!("cannot read the Slurm launch plan: {e}"))?;
-        serde_json::from_slice(&data).map_err(|e| format!("invalid Slurm launch plan: {e}"))
+        let data = generated::read_text(path)
+            .map_err(|e| format!("cannot read the Slurm launch plan: {e}"))?;
+        serde_json::from_str(&data).map_err(|e| format!("invalid Slurm launch plan: {e}"))
     }
 
     fn verify(&self, staging: &Path) -> Result<(), String> {
@@ -136,8 +137,7 @@ impl Prepared {
 /// Archived plans retain the absolute path from the compute node. Only
 /// read files under the supplied directory, ignoring the old digest cache.
 pub fn verify_archived_launch(staging: &Path, expected: &str) -> io::Result<()> {
-    let file = generated::open_generated(&staging.join(PLAN_FILE))?;
-    let plan: Prepared = serde_json::from_reader(io::BufReader::new(file))?;
+    let plan = Prepared::read(&staging.join(PLAN_FILE)).map_err(io::Error::other)?;
     let name = plan
         .executable
         .file_name()
@@ -197,6 +197,24 @@ fn snapshot(
 }
 
 #[test]
+fn launch_plan_rejects_a_symlink_to_another_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("record.json");
+    let path = dir.path().join(PLAN_FILE);
+    let plan = Prepared {
+        executable: dir.path().join("bin/run"),
+        sha256: BTreeMap::new(),
+        qml: false,
+        mpi: false,
+        modules: vec![],
+        module_path: None,
+    };
+    fs::write(&record, serde_json::to_vec(&plan).unwrap()).unwrap();
+    std::os::unix::fs::symlink(&record, &path).unwrap();
+    assert!(Prepared::read(&path).is_err());
+}
+
+#[test]
 fn shared_runtime_data_is_verified_again_after_replacement() {
     use std::os::unix::fs::MetadataExt;
     let dir = tempfile::tempdir().unwrap();
@@ -240,6 +258,11 @@ fn shared_runtime_data_is_verified_again_after_replacement() {
             .contains("gen/share/large.dat")
     );
     second.verify(&b).unwrap();
+    // Even an identical file with a cached digest must stay inside the bundle.
+    let moved = dir.path().join("moved");
+    fs::rename(b.join("gen"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, b.join("gen")).unwrap();
+    assert!(second.verify(&b).is_err());
 }
 
 pub fn save(
