@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const SCHEMA_VERSION: u64 = 1;
@@ -27,11 +27,21 @@ pub enum TargetKind<'a> {
     Tests {
         args: &'a [String],
         timeout: u64,
-        reframe: bool,
+        reframe: Option<&'a [PathBuf]>,
     },
 }
 
-impl TargetKind<'_> {
+impl<'a> TargetKind<'a> {
+    fn checks(self) -> &'a [PathBuf] {
+        match self {
+            Self::Tests {
+                reframe: Some(files),
+                ..
+            } => files,
+            _ => &[],
+        }
+    }
+
     fn filename(self) -> &'static str {
         match self {
             Self::Programs | Self::TestBuild { .. } => "build-report.json",
@@ -42,7 +52,7 @@ impl TargetKind<'_> {
     pub fn test_inputs(self, root: &Path) -> Result<TestInputs, String> {
         Ok(TestInputs(match self {
             Self::Programs => Value::Null,
-            _ => json!(test_files(root)?),
+            _ => json!(test_files(root, self.checks())?),
         }))
     }
 }
@@ -56,11 +66,8 @@ impl TestInputs {
             .map_err(|detail| format!("test inputs changed during compilation: {detail}"))
     }
 
-    pub fn recheck(self, root: &Path) -> Result<(), String> {
-        if self.0.is_null() {
-            return Ok(());
-        }
-        self.verify(&json!(test_files(root)?))
+    pub fn recheck(self, kind: TargetKind<'_>, root: &Path) -> Result<(), String> {
+        self.verify(&kind.test_inputs(root)?.0)
     }
 }
 
@@ -308,12 +315,13 @@ pub fn snapshot(
     if matches!(
         kind,
         TargetKind::Programs | TargetKind::TestBuild { binaries: true }
-    ) {
+    ) || !kind.checks().is_empty()
+    {
         report["programs"] = executables(Kind::Bin);
     }
     if !matches!(kind, TargetKind::Programs) {
         report["tests"] = executables(Kind::Test);
-        report["test_files"] = json!(test_files(&project.root)?);
+        report["test_files"] = json!(test_files(&project.root, kind.checks())?);
     }
     if let TargetKind::Tests {
         args,
@@ -325,16 +333,22 @@ pub fn snapshot(
             "arguments": args,
             "timeout_seconds": timeout,
         });
-        if reframe {
+        if reframe.is_some() {
             report["test_invocation"]["backend"] = json!("reframe");
         }
     }
     Ok(report)
 }
 
-fn test_files(root: &Path) -> Result<BTreeMap<String, String>, String> {
+fn test_files(root: &Path, checks: &[PathBuf]) -> Result<BTreeMap<String, String>, String> {
     let mut files = BTreeMap::new();
-    for path in layout::walk_checked(&root.join(layout::TESTS_DIR)) {
+    let dir = root.join(layout::TESTS_DIR);
+    let portable = (checks.is_empty() || dir.exists()).then(|| layout::walk_checked(&dir));
+    for path in portable
+        .into_iter()
+        .flatten()
+        .chain(checks.iter().cloned().map(Ok))
+    {
         let path = path.map_err(|error| format!("cannot enumerate test files: {error}"))?;
         let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
         let name = relative

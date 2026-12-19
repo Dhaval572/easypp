@@ -3,12 +3,18 @@ use super::{OUTPUT_LIMIT, Outcome, Suite, TestResult, Tests, summarize};
 use easypp_core::generated;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 impl Tests {
-    pub fn reframe(self, args: &[String], root: &Path, timeout: Duration) -> Result<Suite, String> {
+    pub fn reframe(
+        self,
+        args: &[String],
+        root: &Path,
+        timeout: Duration,
+        project_checks: &[PathBuf],
+    ) -> Result<Suite, String> {
         // ReFrame's local launcher splits script paths at shell delimiters.
         // Keep the binaries on the shared project filesystem in either case.
         let stage = self.stage.dir.path();
@@ -36,15 +42,23 @@ impl Tests {
             let exe = test.exe.to_str().ok_or("ReFrame needs UTF-8 test paths")?;
             tests.insert(test.name.as_str(), json!({"exe":exe, "env":env}));
         }
-        let manifest =
-            json!({"tests":tests, "args":args, "root":root, "timeout":timeout.as_secs()});
-        std::fs::write(&checks, include_str!("reframe.py"))
-            .and_then(|_| std::fs::write(dir.join("tests.json"), manifest.to_string()))
-            .map_err(|e| format!("cannot stage ReFrame checks: {e}"))?;
+        let mut command = Command::new("reframe");
+        if !tests.is_empty() {
+            let manifest =
+                json!({"tests":tests, "args":args, "root":root, "timeout":timeout.as_secs()});
+            std::fs::write(&checks, include_str!("reframe.py"))
+                .and_then(|_| std::fs::write(dir.join("tests.json"), manifest.to_string()))
+                .map_err(|e| format!("cannot stage ReFrame checks: {e}"))?;
+            command.arg("-c").arg(checks);
+        }
+        for file in project_checks {
+            command.arg("-c").arg(file);
+        }
         let start = Instant::now();
-        let status = Command::new("reframe")
-            .arg("-c")
-            .arg(checks)
+        let status = command
+            .env("EASYPP_PROJECT_ROOT", root)
+            .env("EASYPP_BIN_DIR", stage.join(&self.stage.build).join("bin"))
+            .env("PYTHONDONTWRITEBYTECODE", "1")
             .arg("--prefix")
             .arg(dir)
             .arg("--report-file")
@@ -62,12 +76,21 @@ impl Tests {
             .and_then(|run| run["testcases"].as_array())
             .ok_or("missing test cases in ReFrame report")?;
         let mut results = Vec::new();
+        let mut ran_project_check = false;
         for case in cases {
-            let name = case["easypp_test"]
-                .as_str()
-                .ok_or("missing Easypp test name in ReFrame report")?;
-            tests.remove(name);
+            let name = if let Some(name) = case["easypp_test"].as_str() {
+                tests.remove(name);
+                name
+            } else {
+                ran_project_check = true;
+                case["name"]
+                    .as_str()
+                    .ok_or("missing check name in ReFrame report")?
+            };
             results.push(result(case, name)?);
+        }
+        if !project_checks.is_empty() && !ran_project_check {
+            return Err("ReFrame did not run any checks from easypp/reframe. Check the system, environment and check definitions.".into());
         }
         if let Some(name) = tests.keys().next() {
             return Err(format!(

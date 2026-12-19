@@ -429,6 +429,46 @@ pub struct TestArgs {
 }
 
 impl TestArgs {
+    /// None selects the native runner. A filtered invocation runs only portable tests.
+    pub fn reframe(
+        &self,
+        root: &std::path::Path,
+        opts: &Options,
+    ) -> Result<Option<Vec<PathBuf>>, String> {
+        use easypp_core::{layout, project_config};
+        let enabled = match (&self.backend, opts.named_environment()) {
+            (Some(backend), _) => backend == "reframe",
+            (None, Some(name)) => {
+                project_config::read(root)?
+                    .environment
+                    .get(name)
+                    .and_then(|profile| profile.test_runner)
+                    == Some(project_config::TestRunner::Reframe)
+            }
+            _ => false,
+        };
+        if !enabled {
+            return Ok(None);
+        }
+        if opts.cross.is_some() || opts.board.is_some() {
+            return Err(
+                "ReFrame requires a native host build. Use --backend native for cross targets."
+                    .into(),
+            );
+        }
+        let mut checks = Vec::new();
+        let dir = root.join("easypp/reframe");
+        if self.filter.is_none() && dir.is_dir() {
+            for path in layout::walk_checked(&dir) {
+                let path = path.map_err(|e| format!("cannot list ReFrame checks: {e}"))?;
+                if path.extension().is_some_and(|ext| ext == "py") {
+                    checks.push(path);
+                }
+            }
+        }
+        Ok(Some(checks))
+    }
+
     pub fn matches(&self, name: &str) -> bool {
         self.filter
             .as_deref()

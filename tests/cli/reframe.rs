@@ -115,3 +115,74 @@ int main(int argc, char **argv) {
         text(&frozen)
     );
 }
+
+#[test]
+fn reframe_project_checks_use_the_built_program_and_are_frozen() {
+    let p = Project::temporary("reframe-project");
+    let file = "easypp/reframe/accuracy.py";
+    p.write(
+        "src/bin/solver.c",
+        "#include <stdio.h>\nint main(void) { puts(\"answer=42\"); return 0; }\n",
+    )
+    .write(
+        file,
+        r#"import os, shlex
+import reframe as rfm
+import reframe.utility.sanity as sn
+from pathlib import Path
+
+Path(os.environ["EASYPP_PROJECT_ROOT"], "imported").touch()
+
+@rfm.simple_test
+class CheckSolver(rfm.RunOnlyRegressionTest):
+    sourcesdir = None
+    valid_systems = ["*"]
+    valid_prog_environs = ["*"]
+    executable = shlex.quote(os.path.join(os.environ["EASYPP_BIN_DIR"], "solver"))
+
+    @sanity_function
+    def answer(self):
+        return sn.assert_found("answer=42", self.stdout)
+"#,
+    );
+    let list = p.ok(&["test", "--backend", "reframe", "--list"]);
+    assert!(list.contains(file), "{list}");
+    p.ok(&["test", "--backend", "native"]);
+    assert!(!p.exists("imported"));
+    assert!(!p.exists("build/debug/bin/solver"));
+    if !have("reframe") {
+        return;
+    }
+    let run = |args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("HOME", &p.dir)
+            .env("RFM_SYSTEM", "generic")
+            .env_remove("SLURM_JOB_ID")
+            .env_remove("LMOD_CMD")
+            .args(["test", "--backend", "reframe", "--release"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["--report", "--results", "custom.json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(p.exists("imported"));
+    assert!(
+        fs::read_to_string(p.dir.join("custom.json"))
+            .unwrap()
+            .contains("CheckSolver")
+    );
+    let frozen = ["--frozen", "build/release/test-build-report.json"];
+    let ok = run(&frozen);
+    assert!(ok.status.success(), "{}", text(&ok));
+    p.remove("imported");
+    p.write(file, "raise RuntimeError('should not execute')\n");
+    let changed = run(&frozen);
+    assert!(
+        !changed.status.success() && text(&changed).contains(file),
+        "{}",
+        text(&changed)
+    );
+    assert!(!p.exists("imported"));
+}

@@ -237,8 +237,19 @@ fn run_action(
     {
         let current = std::env::current_dir().map_err(|error| error.to_string())?;
         let root = layout::find_root(&current)?;
-        let mut names = project::test_names(&root, &Options::try_from(build)?)?;
+        let environment =
+            project_config::select_environment(&root, build.environment.as_deref(), false)?;
+        let mut opts = Options::try_from(build)?;
+        opts.environment = environment;
+        let mut names = project::test_names(&root, &opts)?;
         names.retain(|name| args.matches(name));
+        if let Some(checks) = args.reframe(&root, &opts)? {
+            names.extend(
+                checks
+                    .iter()
+                    .map(|file| file.strip_prefix(&root).unwrap().display().to_string()),
+            );
+        }
         if names.is_empty() {
             eprintln!("{}", args.no_matches());
         }
@@ -414,26 +425,10 @@ fn run_action(
         }
     }
 
-    let reframe = if let Actions::Test(args) = &action {
-        match (&args.backend, opts.named_environment()) {
-            (Some(backend), _) => backend == "reframe",
-            (None, Some(name)) => {
-                project_config::read(&root)?
-                    .environment
-                    .get(name)
-                    .and_then(|profile| profile.test_runner)
-                    == Some(project_config::TestRunner::Reframe)
-            }
-            _ => false,
-        }
-    } else {
-        false
+    let reframe = match &action {
+        Actions::Test(args) => args.reframe(&root, &opts)?,
+        _ => None,
     };
-    if reframe && (opts.cross.is_some() || opts.board.is_some()) {
-        return Err(
-            "ReFrame requires a native host build. Use --backend native for cross targets.".into(),
-        );
-    }
     let debug = matches!(action, Actions::Debug(_));
     let executables = match action {
         Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
@@ -442,7 +437,7 @@ fn run_action(
             name: None,
         },
         Actions::Test(_) => ExecutableSelection {
-            binaries: false,
+            binaries: reframe.as_ref().is_some_and(|files| !files.is_empty()),
             tests: true,
             name: None,
         },
@@ -625,7 +620,7 @@ fn run_action(
         dependency::install(&root, &opts, provider, &references, &args)?;
         return Ok(ExitCode::SUCCESS);
     }
-    if reframe && process::executable_in_path("reframe").is_none() {
+    if reframe.is_some() && process::executable_in_path("reframe").is_none() {
         return Err("ReFrame was requested but reframe is missing from PATH. Load the ReFrame module, install reframe-hpc, or select --backend native.".into());
     }
     dependency::configure(&root, &opts, false)?;
@@ -753,7 +748,14 @@ fn run_action(
             Ok(ExitCode::SUCCESS)
         }
         Actions::Lint => Ok(command_status(tools::lint(&project, &opts)?)),
-        Actions::Test(args) => run_tests(&project, &mut opts, &args, reframe, expected, results),
+        Actions::Test(args) => run_tests(
+            &project,
+            &mut opts,
+            &args,
+            reframe.as_deref(),
+            expected,
+            results,
+        ),
         Actions::CudaArch { architecture } => {
             let cuda = project
                 .cuda
@@ -809,7 +811,7 @@ fn build_with_report(
     if let Some(expected) = expected {
         let inputs = report::check(expected, project, opts, targets, kind)?;
         builder::build(project, opts, targets, libraries)?;
-        return inputs.recheck(&project.root);
+        return inputs.recheck(kind, &project.root);
     }
     let before = write_report
         .then(|| kind.test_inputs(&project.root))
@@ -958,7 +960,7 @@ fn run_tests(
     project: &Project,
     opts: &mut Options,
     args: &TestArgs,
-    reframe: bool,
+    reframe: Option<&[std::path::PathBuf]>,
     expected: Option<serde_json::Value>,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
@@ -967,7 +969,14 @@ fn run_tests(
         .iter()
         .filter(|test| args.matches(&test.name))
         .collect();
-    if tests.is_empty() {
+    let project_checks = reframe.is_some_and(|files| !files.is_empty());
+    if tests.is_empty() && !project_checks {
+        if reframe.is_some() {
+            return Err(format!(
+                "{}. Add a test under src/tests or a ReFrame check under easypp/reframe.",
+                args.no_matches()
+            ));
+        }
         let message = args.no_matches();
         if args.filter.is_some()
             || expected.is_some()
@@ -984,10 +993,14 @@ fn run_tests(
         file.phase = testrun::Phase::Build;
     }
     runner::Stage::prepare(project)?;
+    let mut targets = tests.clone();
+    if project_checks {
+        targets.extend(&project.bins);
+    }
     build_with_report(
         project,
         opts,
-        &tests,
+        &targets,
         TargetKind::Tests {
             args: &args.args,
             timeout: args.timeout,
@@ -1003,8 +1016,8 @@ fn run_tests(
         file.phase = testrun::Phase::Run;
     }
     let timeout = Duration::from_secs(args.timeout);
-    let suite = if reframe {
-        tests.reframe(&args.args, &project.root, timeout)?
+    let suite = if let Some(files) = reframe {
+        tests.reframe(&args.args, &project.root, timeout, files)?
     } else {
         tests.run(
             &args.args,
