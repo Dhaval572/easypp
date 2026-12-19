@@ -181,7 +181,8 @@ fn run() -> Result<ExitCode, String> {
         Actions::Cancel { job } => return experiment::cancel(&job),
         _ => {}
     }
-    if !reapplied {
+    // A probe inherits the candidate module stack, including any changes to .env settings.
+    if !reapplied && !matches!(action, Actions::HpcProbe { .. }) {
         if matches!(action, Actions::Watch) {
             return watch::supervise(env.as_deref());
         }
@@ -287,11 +288,18 @@ fn run_action(
     toolchain::validate_flags(&opts)?;
     #[cfg(target_os = "linux")]
     if let Actions::HpcProbe {
+        managed,
         link,
         headers,
         diagnose,
     } = &action
     {
+        if *managed {
+            let root = std::env::current_dir().map_err(|e| e.to_string())?;
+            opts.environment =
+                project_config::select_environment(&root, requested.as_deref(), false)?;
+            dependency::configure(&root, &opts, false)?;
+        }
         let available = hpc::probe_headers(headers, *link, diagnose.as_deref(), opts.cache)?;
         println!(
             "{}",
@@ -544,17 +552,18 @@ fn run_action(
         }
     }
     #[cfg(target_os = "linux")]
-    if prepare_host
-        && (!matches!(action, Actions::Install { .. }) || opts.named_environment().is_some())
-        && opts.environment.as_deref() != Some("local")
-        && let Some(executables) = &selection.userspace
+    let hpc_build = selection.userspace.as_ref().filter(|_| {
+        prepare_host
+            && (!matches!(action, Actions::Install { .. }) || opts.named_environment().is_some())
+            && opts.environment.as_deref() != Some("local")
+    });
+    #[cfg(target_os = "linux")]
+    if hpc_build.is_some()
+        || (opts.named_environment().is_some()
+            && opts.cross.is_none()
+            && matches!(action, Actions::Deps { .. }))
     {
-        hpc::resolve(&root, Some(executables), &opts)?;
-    } else if opts.named_environment().is_some()
-        && opts.cross.is_none()
-        && matches!(action, Actions::Deps { .. })
-    {
-        hpc::resolve(&root, None, &opts)?;
+        hpc::replay(&root, &opts)?;
     }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 
@@ -610,6 +619,10 @@ fn run_action(
             .is_some_and(|target| target.mxe.is_some());
     if (prepare_host || prepare_mxe) && selection.userspace.is_some() {
         dependency::ensure_installed(&root, &opts)?;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(executables) = hpc_build {
+        hpc::discover(&root, &invoked_from, executables, &opts)?;
     }
     let generation = match action {
         _ if expected.is_some() => Generation::Skip,

@@ -251,6 +251,12 @@ Use `easypp cancel 123_2` for just task 2.
 
 ### Module discovery and provisioning
 
+Easypp first loads pinned modules, including those saved in `easypp.lock`.
+It then prepares the selected package manager's dependencies. Header probes
+use the same environment and debug or release packages as the build.
+With `--no-provision`, missing package metadata stops the build before
+automatic module discovery.
+
 For unresolved headers and required build tools in an Lmod environment, easypp
 looks for visible module families that can supply them. It checks headers with
 the compiler and linker, and checks tools by running their version command.

@@ -52,11 +52,11 @@ flowchart TD
    discovery. [CLI dispatch](src/main.rs)
 2. **Discovery.** The CLI prepares Git and local source dependencies before
    HPC discovery so Lmod can see the project's vendored headers. Native HPC
-   builds apply pinned modules before searching for missing dependencies.
-   The [header probe](crates/hpc/src/discovery.rs)
+   builds apply pinned modules first. The CLI then checks the selected native
+   package manager and installs missing or stale dependencies when allowed.
+   Lmod searches for remaining requirements using the same managed packages
+   as the build. Without package overlays, the [header probe](crates/hpc/src/discovery.rs)
    and native build can share the [host snapshot](crates/deps/src/system/discovery.rs).
-   For ordinary native builds, the CLI checks the selected package manager
-   and installs missing or stale dependencies when provisioning is enabled.
    `project::load_selected` opens the project cache when enabled
    and calls `discover`. The latter turns `src/libs`, `src/bin`, `src/tests`, and
    `src/thirdparty` into a `Project`, classifies includes as project or

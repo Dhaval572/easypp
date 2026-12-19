@@ -524,6 +524,8 @@ fn discovers_multiple_lmod_dependencies_without_a_config() {
         return;
     }
     let p = Project::temporary("lmod-discovery");
+    // A speculative header probe must keep the candidate's new search paths.
+    p.write(".env", "PKG_CONFIG_PATH=\n");
     p.write("prefix/modules/all/.fixture", "");
     p.write(
         "src/bin/example.cpp",

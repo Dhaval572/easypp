@@ -205,6 +205,8 @@ pub enum Actions {
     #[command(hide = true)]
     HpcProbe {
         #[arg(long)]
+        managed: bool,
+        #[arg(long)]
         link: bool,
         #[arg(long)]
         diagnose: Option<String>,

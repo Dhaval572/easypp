@@ -148,9 +148,13 @@ impl Environment {
         Ok(next)
     }
 
-    pub fn reexec(&self) -> Result<(), String> {
+    pub fn reexec(&self, from: impl AsRef<Path>) -> Result<(), String> {
         let program = env::current_exe().map_err(|e| format!("cannot locate easypp: {e}"))?;
-        let error = self.command(program).args(env::args_os().skip(1)).exec();
+        let error = self
+            .command(program)
+            .current_dir(from)
+            .args(env::args_os().skip(1))
+            .exec();
         Err(format!("cannot prepare the HPC environment: {error}"))
     }
 }

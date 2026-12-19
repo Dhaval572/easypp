@@ -12,4 +12,4 @@ mod progress;
 pub mod slurm;
 
 pub use discovery::probe_headers;
-pub use hpc::{record, resolve};
+pub use hpc::{discover, record, replay};

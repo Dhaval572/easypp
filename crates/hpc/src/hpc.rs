@@ -117,7 +117,7 @@ pub(super) fn replay_stack(modules: Vec<String>, path: Option<&str>) -> Result<(
         ..Config::default()
     }
     .replay(&mut environment, None)?;
-    environment.reexec()
+    environment.reexec(".")
 }
 
 pub fn record(root: &Path, environment: Option<&str>) -> Result<(), String> {
@@ -151,11 +151,7 @@ pub fn record(root: &Path, environment: Option<&str>) -> Result<(), String> {
     config.record(root, environment)
 }
 
-pub fn resolve(
-    root: &Path,
-    executables: Option<&ExecutableSelection>,
-    opts: &Options,
-) -> Result<(), String> {
+pub fn replay(root: &Path, opts: &Options) -> Result<(), String> {
     let initial = Environment::current();
     let mut environment = initial.clone();
     if let Some(prefix) = crate::slurm::easybuild_prefix(root)? {
@@ -167,48 +163,58 @@ pub fn resolve(
         config = config.with_discovery(root, name.unwrap_or("hpc"))?;
     }
     config.replay(&mut environment, opts.provision.then_some(root))?;
-    // Probe once, after the pinned stack has become the process environment.
-    // Discovery still runs for dependencies not covered by the pinned stack.
     if environment != initial {
-        return environment.reexec();
-    }
-    if let (Some(lmod), Some(executables)) = (environment.lmod(), executables) {
-        let before = initial;
-        let recipes;
-        (environment, recipes) =
-            crate::discovery::resolve(root, &lmod, environment, executables, opts)?;
-        if environment != before {
-            let mut modules = Vec::new();
-            let mut recorded_recipes = Vec::new();
-            if before.get("EASYPP_HPC_PROJECT") == Some(root.as_os_str()) {
-                recorded_recipes.extend(
-                    before
-                        .text("EASYPP_HPC_RECIPES")
-                        .split(':')
-                        .filter(|name| !name.is_empty()),
-                );
-                modules.extend(
-                    before
-                        .text("EASYPP_HPC_MODULES")
-                        .split(':')
-                        .filter(|name| !name.is_empty()),
-                );
-            }
-            modules.extend(
-                environment
-                    .loaded()
-                    .filter(|name| !before.loaded().any(|old| old == *name)),
-            );
-            recorded_recipes.extend(recipes.iter().map(String::as_str));
-            let modules = modules.join(":");
-            environment.set("EASYPP_HPC_RECIPES", recorded_recipes.join(":"));
-            environment.set("EASYPP_HPC_PROJECT", root);
-            environment.set("EASYPP_HPC_ENVIRONMENT", name.unwrap_or("hpc"));
-            environment.set("EASYPP_HPC_MODULES", modules);
-            return environment.reexec();
-        }
+        return environment.reexec(".");
     }
     Ok(())
+}
+
+/// Search only after the selected package manager has prepared its headers.
+pub fn discover(
+    root: &Path,
+    invoked_from: &Path,
+    executables: &ExecutableSelection,
+    opts: &Options,
+) -> Result<(), String> {
+    let before = Environment::current();
+    let Some(lmod) = before.lmod() else {
+        return Ok(());
+    };
+    let (mut environment, recipes) =
+        crate::discovery::resolve(root, &lmod, before.clone(), executables, opts)?;
+    if environment == before {
+        return Ok(());
+    }
+    let name = opts.named_environment();
+    let mut modules = Vec::new();
+    let mut recorded_recipes = Vec::new();
+    if before.get("EASYPP_HPC_PROJECT") == Some(root.as_os_str()) {
+        recorded_recipes.extend(
+            before
+                .text("EASYPP_HPC_RECIPES")
+                .split(':')
+                .filter(|name| !name.is_empty()),
+        );
+        modules.extend(
+            before
+                .text("EASYPP_HPC_MODULES")
+                .split(':')
+                .filter(|name| !name.is_empty()),
+        );
+    }
+    modules.extend(
+        environment
+            .loaded()
+            .filter(|name| !before.loaded().any(|old| old == *name)),
+    );
+    recorded_recipes.extend(recipes.iter().map(String::as_str));
+    let modules = modules.join(":");
+    environment.set("EASYPP_HPC_RECIPES", recorded_recipes.join(":"));
+    environment.set("EASYPP_HPC_PROJECT", root);
+    environment.set("EASYPP_HPC_ENVIRONMENT", name.unwrap_or("hpc"));
+    environment.set("EASYPP_HPC_MODULES", modules);
+    // Relative command-line paths and run arguments belong to the caller.
+    environment.reexec(invoked_from)
 }
 
 #[cfg(test)]

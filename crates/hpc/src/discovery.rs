@@ -91,6 +91,15 @@ pub(super) fn resolve(
             } else {
                 let mut command = environment.command(&program);
                 command.current_dir(root).arg("hpc-probe");
+                if easypp_deps::dependency::kind() != easypp_deps::dependency::Kind::None {
+                    command.arg("--managed");
+                    if let Some(name) = &opts.environment {
+                        command.arg("--environment").arg(name);
+                    }
+                    if opts.release {
+                        command.arg("--release");
+                    }
+                }
                 if candidate.is_some() {
                     command.arg("--link");
                 } else if !opts.cache {

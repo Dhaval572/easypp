@@ -152,6 +152,56 @@ fn watch_recovers_from_ambiguous_manifests_at_startup() {
 }
 
 #[test]
+fn pinned_modules_prepare_packages_before_lmod_searches_for_headers() {
+    let p = Project::temporary("managed-hpc-headers");
+    fixture(
+        &p,
+        "vcpkg",
+        r#"#!/bin/sh
+set -eu
+test "$LOADEDMODULES" = compiler/1
+prefix=${3#--x-install-root=}/fixture-linux
+cd "$PROJECT"
+tools/make-package "$prefix" "$prefix/lib"
+"#,
+    );
+    fixture(
+        &p,
+        "lmod",
+        r#"#!/bin/sh
+if [ "$2 $3" = "load compiler/1" ]; then
+    echo 'export LOADEDMODULES=compiler/1'
+else
+    echo "unexpected Lmod search: $*" >&2
+    exit 1
+fi
+"#,
+    );
+    p.write("easypp.conf", "[environment.lab.lmod]\nmodules = ['compiler/1']\n[environment.lab.packages]\nvcpkg = ['probe']\n");
+    let run = |extra: &[&str]| {
+        command(&p, &["run", "--release", "--environment", "lab"])
+            .args(extra)
+            .env("PROJECT", &p.dir)
+            .env("LMOD_CMD", p.dir.join("tools/lmod"))
+            .env_remove("LOADEDMODULES")
+            .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
+            .output()
+            .unwrap()
+    };
+    let missing = run(&["--no-provision"]);
+    assert!(
+        text(&missing).contains("deps install --environment lab"),
+        "{}",
+        text(&missing)
+    );
+    for args in [&[][..], &["--no-provision"]] {
+        let out = run(args);
+        assert!(out.status.success(), "{}", text(&out));
+    }
+    assert!(!p.exists("easypp.lock"));
+}
+
+#[test]
 fn vcpkg_manifest_drives_both_profiles_and_refreshes_when_inputs_change() {
     let project = Project::temporary("vcpkg-manager");
     project.write(
