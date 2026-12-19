@@ -72,6 +72,12 @@ struct TestResult {
 }
 
 impl TestResult {
+    fn expected_failure(&self) -> bool {
+        self.reframe
+            .as_ref()
+            .is_some_and(|r| r["result"] == "xfail")
+    }
+
     fn location(&self) -> Option<(&str, &str, &str)> {
         let site = self.reframe.as_ref()?;
         Some((
@@ -117,12 +123,7 @@ impl Suite {
         let mut details = String::new();
         for result in &self.results {
             let (count, label) = match &result.outcome {
-                Outcome::Passed(_)
-                    if result
-                        .reframe
-                        .as_ref()
-                        .is_some_and(|r| r["result"] == "xfail") =>
-                {
+                Outcome::Passed(_) if result.expected_failure() => {
                     (&mut passed, "Passed (expected failure)")
                 }
                 Outcome::Passed(_) => (&mut passed, "Passed"),

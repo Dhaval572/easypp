@@ -159,32 +159,26 @@ fn result(case: &Value, name: &str, dir: &Path) -> Result<TestResult, String> {
     let code = case["job_exitcode"]
         .as_i64()
         .and_then(|v| v.try_into().ok());
+    let reason = case["fail_reason"].as_str();
+    let run_failed = case["fail_phase"] == "run";
+    // ReFrame 4.7 reports timeouts in the reason, without job_state.
+    let timed_out = match case["job_state"].as_str() {
+        Some(state) => state == "TIMEOUT",
+        None => run_failed && reason.is_some_and(|s| s.contains("job timed out")),
+    };
     let outcome = match case["result"].as_str() {
         Some("pass" | "xfail") => Outcome::Passed(code),
-        // ReFrame 4.7 reports timeouts in the reason, without job_state.
-        Some("fail")
-            if case["job_state"] == "TIMEOUT"
-                || (case["job_state"].is_null()
-                    && case["fail_phase"] == "run"
-                    && case["fail_reason"]
-                        .as_str()
-                        .is_some_and(|s| s.contains("job timed out"))) =>
-        {
-            Outcome::TimedOut
+        Some("fail") if timed_out => Outcome::TimedOut,
+        Some("fail") if run_failed && code.is_none() => {
+            Outcome::Error(reason.unwrap_or("ReFrame job failed to run").into())
         }
-        Some("fail") if code.is_none() && case["fail_phase"] == "run" => Outcome::Error(
-            case["fail_reason"]
-                .as_str()
-                .unwrap_or("ReFrame job failed to run")
-                .into(),
-        ),
         Some("fail" | "xpass") => Outcome::Failed { code, signal: None },
         Some(other) => Outcome::Error(format!("ReFrame reported {other}")),
         None => return Err(format!("missing ReFrame result for {name}")),
     };
     let mut output = Vec::new();
     if !matches!(outcome, Outcome::Passed(_)) {
-        if let Some(reason) = case["fail_reason"].as_str() {
+        if let Some(reason) = reason {
             output.extend(reason.bytes().take(OUTPUT_LIMIT));
             output.push(b'\n');
         }
