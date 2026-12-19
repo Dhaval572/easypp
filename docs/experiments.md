@@ -297,9 +297,11 @@ easypp status 123 --json
 easypp logs 123_2
 ```
 
-Neither command overwrites an existing destination. Restore repeats the
-hash checks on the extracted files before publishing the directory. It leaves the
-archive intact and marks the record with `submission.restored = true`.
+Neither command overwrites an existing destination. Restore expects one
+complete archive per file. It rejects a truncated tar trailer or a second
+archive appended to the first. Restore repeats the hash checks on the
+extracted files before publishing the directory. It leaves the archive
+intact and marks the record with `submission.restored = true`.
 Restored records use saved accounting and cannot be cancelled. Querying
 a restored preparation job by its own ID shows only its build status.
 Use the array ID for the full record or to archive it again. Restore

@@ -3,7 +3,7 @@
 use super::*;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
-use std::io::{Seek, Write};
+use std::io::{Read, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Component;
 use std::time::Duration;
@@ -385,8 +385,24 @@ fn unpack(file: &fs::File, destination: Option<(&Path, &Path)>) -> io::Result<Pa
             return Err(io::Error::other("unsupported experiment archive entry"));
         }
     }
-    // tar stops at the end marker, before zstd has checked the frame trailer.
-    io::copy(&mut tar.into_inner(), &mut io::sink())?;
+    // tar stops after the first zero block. Easypp writes two. Check the
+    // remaining padding through the zstd checksum, including any later frames.
+    let mut decoder = tar.into_inner();
+    let mut buffer = [0; 8192];
+    let mut padding = 0;
+    loop {
+        let n = decoder.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        if buffer[..n].iter().any(|&b| b != 0) {
+            return Err(io::Error::other("unexpected data after experiment archive"));
+        }
+        padding += n;
+    }
+    if padding < 512 || padding % 512 != 0 {
+        return Err(io::Error::other("incomplete experiment archive trailer"));
+    }
     if root.as_os_str().is_empty() {
         return Err(io::Error::other("empty experiment archive"));
     }
@@ -446,6 +462,26 @@ fn removal_detects_changed_results_and_directory_entries() {
     assert_ne!(updated, linked);
     fs::remove_file(result).unwrap();
     assert_ne!(linked, tree_stamp(temp.path()).unwrap());
+}
+
+#[test]
+fn archive_requires_a_complete_trailer_and_no_second_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tar = tar::Builder::new(Vec::new());
+    tar.append_dir("local-test", dir.path()).unwrap();
+    let data = tar.into_inner().unwrap();
+    let encode = |bytes: &[u8]| zstd::encode_all(bytes, 1).unwrap();
+    let archive = encode(&data);
+    let read_back = |bytes: &[u8]| {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        file.rewind().unwrap();
+        unpack(&file, None)
+    };
+    assert_eq!(read_back(&archive).unwrap(), Path::new("local-test"));
+    assert!(read_back(&archive.repeat(2)).is_err());
+    // A valid zstd frame can still contain an incomplete tar stream.
+    assert!(read_back(&encode(&data[..data.len() - 512])).is_err());
 }
 
 #[test]
