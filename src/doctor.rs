@@ -127,7 +127,7 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
             flags.push(native_sanitizer_flags(false)[0].into());
         }
         ok &= probe(
-            cxx,
+            cxx.command(),
             "C++23 standard library and linker",
             &flags,
             "#include <iostream>\nint main() { std::cout << 0; }\n",
@@ -248,7 +248,7 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
                 flags.extend(toolchain::link_flags().iter().cloned());
             }
             ok &= probe(
-                cxx,
+                cxx.command(),
                 "OpenMP headers and runtime",
                 &flags,
                 "#include <omp.h>\nint main() { return omp_get_max_threads() < 1; }\n",
@@ -340,17 +340,10 @@ fn check_tool(mut command: Command, name: &str, hint: &str) -> bool {
     }
 }
 
-fn probe(
-    compiler: &toolchain::Compiler,
-    label: &str,
-    flags: &[String],
-    source: &str,
-    hint: &str,
-) -> bool {
+fn probe(mut compiler: Command, label: &str, flags: &[String], source: &str, hint: &str) -> bool {
     let result = (|| -> std::io::Result<_> {
         let dir = tempfile::tempdir()?;
         let mut child = compiler
-            .command()
             .args(flags)
             .args(["-x", "c++", "-", "-o"])
             .arg(
@@ -520,7 +513,20 @@ fn check_board(root: &Path, name: &str, check_runner: bool) -> Result<bool, Stri
         Toolchain::Clang => "Install Clang, LLD and LLVM tools on PATH.".into(),
     };
     ok &= tool(&board.compiler(false), &hint);
-    ok &= tool(&board.compiler(true), &hint);
+    let cxx = board.compiler(true);
+    let cxx_ready = tool(&cxx, &hint);
+    ok &= cxx_ready;
+    if cxx_ready && board.toolchain == Toolchain::Clang {
+        // A system Clang may have the same driver names as a board SDK.
+        // Test the backend without linking or applying project-supplied flags.
+        ok &= probe(
+            Command::new(cxx),
+            &format!("Clang target {}", board.triple),
+            &[format!("--target={}", board.triple), "-c".into()],
+            "int board_probe() { return 0; }\n",
+            &format!("Put a Clang toolchain supporting {} on PATH.", board.triple),
+        );
+    }
     if board.startup != Startup::Driver && board.toolchain == Toolchain::Clang {
         ok &= tool("ld.lld", &hint);
     }

@@ -73,6 +73,18 @@ fn info_checks_board_tools_without_requiring_a_host_linker_or_runner() {
             .contains("missing-test-flasher")
     );
 
+    p.write(
+        board,
+        "toolchain = 'clang'\ntriple = 'unavailable-arch-none'\nstartup = 'driver'\n",
+    );
+    for args in [&["info", "--check"][..], &["info", "--board", "demo"]] {
+        let missing = p.fails(args);
+        assert!(
+            missing.contains("Clang target unavailable-arch-none check failed"),
+            "{missing}"
+        );
+    }
+
     p.write(board, "toolchain = 'clang'\ntriple = 'arm-none-eabi'\nstartup = 'external'\nlinker_script = 'missing.ld'\n");
     let missing = p.fails(&["info", "--check"]);
     assert!(
