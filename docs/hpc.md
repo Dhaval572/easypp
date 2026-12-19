@@ -313,8 +313,14 @@ For modules you want EasyBuild to provision, list the exact `.eb` recipe
 filenames in `environment.hpc.easybuild.recipes` and their resulting module names in
 `environment.hpc.lmod.modules`. Easypp runs EasyBuild from the directory containing
 `easypp.conf`, even when you start the build from a subdirectory.
-During replay, easypp preserves active modules and stops if a load would
-displace one. If a load fails, easypp checks `module is-avail`. Only a
+During replay, easypp asks Lmod to load the missing modules together in
+the recorded order. Each MPI rank checks its own environment. If the
+group fails, omits a requested module or displaces an active module,
+easypp discards the changes and retries one module at a time. Individual
+loads must also preserve active modules.
+
+If an individual load fails and recipes are configured, easypp checks
+`module is-avail` before provisioning. Only a
 confirmed missing module triggers a dry run of the listed recipes. The
 plan must include that exact module among the pending installations.
 If another job has already installed it, easypp retries the load and

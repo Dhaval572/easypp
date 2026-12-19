@@ -76,6 +76,37 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Lmod replay on Aion on December 19, 2026
+
+Job `16899762` compared static builds `810aec7` (one module per load)
+and `f4b3538` (grouped loads) in one allocation on `aion-0008` and
+`aion-0018`. Each used its own checkout of the
+[spectral example](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/hpc/mpi/hpc-spectral)
+with the documented profile, the same EasyBuild prefix, GCC, four MPI
+ranks and two CPUs per rank. A monotonic timer covered
+`easypp run --release --no-provision -- 103 257 test.h5` from invocation
+through exit, excluding queue time and allocation startup.
+
+After one build per version, we ran four pairs, alternating which version
+ran first. No warm run compiled or linked. Times below are seconds.
+
+| Version | First run | Warm runs in order | Warm median | Lmod load requests per run |
+| --- | ---: | --- | ---: | ---: |
+| Individual | 17.516 | 15.810, 15.499, 15.346, 15.318 | 15.42 | 19 |
+| Grouped | 8.396 | 6.609, 6.500, 6.475, 6.468 | 6.49 | 5 |
+
+The grouped version issued one load request during preparation and one
+on each rank. Median warm elapsed time fell by 58% in this allocation.
+Both builds produced identical executable bytes. All ten runs reported
+the dataset checksum `e065887e2736a630`. The first run of each version
+is a single observation and may reflect filesystem cache effects.
+
+Job `16899771` started with only `toolchain/gompi/2023b` declared.
+Easypp recorded FFTW, Szip, HDF5 and xxHash in `easypp.lock` and replayed
+them in one load. Both build reports agreed on the loaded modules and
+HPC metadata, including 105 modulefiles and 103 installed recipes.
+Replay left both `easypp.conf` and `easypp.lock` unchanged.
+
 #### Project environments on Aion and Iris on December 19, 2026
 
 The static Linux build from `810aec7` ran the
