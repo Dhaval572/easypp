@@ -111,6 +111,33 @@ completed. Each array used two nodes and one preparation build. Each
 cluster restored the other cluster's archive and verified all three
 task indices, hostnames, arguments containing a space, logs and final states.
 
+We also tested installation with `cff808a` using header-only libraries.
+All four jobs completed successfully.
+
+| Cluster | Shared prefix and recovery | Nodes | Upgrade, uninstall and staging |
+| --- | --- | --- | --- |
+| Iris | `6552625` | `iris-154`, `iris-159` | `6552626` |
+| Aion | `16920400` | `aion-0327`, `aion-0328` | `16920401` |
+
+The [shared installation test](../tests/benchmarks/shared-install.py)
+delayed the first installer for five seconds. The second project waited for
+the prefix and both sets of headers survived. The test then killed an
+installer after it published one header in a managed prefix and repeated
+the interruption in a `DESTDIR` staging tree. In both cases the peer
+recovered the prefix and installed without
+`--override`. On Aion this crossed device numbers 51 and 55.
+The single-node jobs also checked collision refusal, removal of obsolete
+headers, preservation of user edits and installation into the project root.
+
+Run the two-node test with Python 3 and `strace` with syscall injection
+enabled on the compute nodes. Use a fresh shared directory.
+
+```sh
+work=$(mktemp -d "$HOME/easypp-install.XXXXXXXX")
+srun -N2 -n2 --ntasks-per-node=1 --kill-on-bad-exit=1 \
+  python3 tests/benchmarks/shared-install.py /path/to/easypp "$work"
+```
+
 The [history benchmark](../tests/benchmarks/slurm-history.py) ran with
 `40a65a7` and Python 3.12 on one compute node per cluster. It generated
 synthetic records for 100 and 1,000 tasks and verified every restored log

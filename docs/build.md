@@ -1008,8 +1008,17 @@ interrupted transaction before proceeding.
 
 Install and uninstall commands that share a prefix take turns. You can
 press Ctrl+C while waiting without interrupting the current installer.
-If you use `--prefix "$PWD"` at the project root, Easypp reuses the project
-lock for the installation.
+On local Linux filesystems, `--prefix "$PWD"` at the project root reuses
+the project lock.
+
+On GPFS, Easypp coordinates installers across nodes using a separate
+`.easypp-install.lock` in the prefix. Leave it in place while an installer
+is running or waiting. Easypp removes its lock when finished and can reclaim
+it after an interrupted install. The recovery journal records the filesystem
+ID so another node can roll back a partial install even if its Linux device
+number differs. Before upgrading a shared prefix, finish any pending recovery
+on the original node and upgrade all writers together. Older releases use
+a different lock. See the [Iris and Aion tests](compatibility.md#shared-gpfs-storage-on-december-19-2026).
 
 If a destination changes while Easypp stages an upgrade, the install stops.
 If rollback detects an edit to a file Easypp just replaced, it preserves the
