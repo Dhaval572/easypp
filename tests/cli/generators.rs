@@ -612,6 +612,15 @@ else:
             .ok(&["test", "gen", "--release"])
             .contains("1 passed")
     );
+
+    project.write("src/tests/normal.c", "int main(void) {}\n");
+    project.ok(&["test", "normal", "--release"]);
+    let database = fs::read_to_string(project.dir.join("compile_commands.json")).unwrap();
+    assert!(
+        database.contains("gen/project/src/tests/generated/main.cpp"),
+        "{database}"
+    );
+    assert!(project.exists("build/release/tests/generated"));
 }
 
 #[test]

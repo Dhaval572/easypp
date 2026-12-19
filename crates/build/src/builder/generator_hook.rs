@@ -8,7 +8,7 @@ use super::{
 use crate::project::BuildSelection;
 use easypp_core::{
     generated,
-    layout::{BIN_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR, sorted_entries},
+    layout::{BIN_DIR, BUILD_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR, sorted_entries},
     options::Options,
     parallel::TaskGraph,
     process,
@@ -25,6 +25,22 @@ use std::time::SystemTime;
 pub const SCRIPT: &str = "easypp/generate.py";
 pub const GENERATOR_RUNNER: &str = include_str!("generator.py");
 const JOBS_DIR: &str = ".easypp-jobs";
+
+const OUTPUT_DIR: &str = "gen/project";
+
+/// Custom generator outputs mirror the source layout below gen/project.
+/// The old database can contain a different build profile or target.
+pub(super) fn component_source(file: &Path) -> &Path {
+    if let Ok(path) = file.strip_prefix(BUILD_DIR) {
+        let mut parts = path.components();
+        while parts.next().is_some() {
+            if let Ok(source) = parts.as_path().strip_prefix(OUTPUT_DIR) {
+                return source;
+            }
+        }
+    }
+    file
+}
 
 pub fn exists(root: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(root.join(SCRIPT)) {
@@ -329,7 +345,7 @@ pub(crate) fn generate(
         }
     } else if matches!(mode, Generation::Export) {
         generated.export = Some(GeneratorExport {
-            root: opts.dir().join("gen/project"),
+            root: opts.dir().join(OUTPUT_DIR),
             plan: GeneratorPlan {
                 jobs: plans.values().map(|plan| plan.task.clone()).collect(),
                 plan_inputs: inputs,
@@ -430,7 +446,7 @@ fn generation_job(
 }
 
 fn prune_generated(root: &Path, opts: &Options, selection: &BuildSelection, generated: &Generated) {
-    let output = opts.dir().join("gen/project");
+    let output = opts.dir().join(OUTPUT_DIR);
     let expected = generated.written_files().cloned().collect();
     for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR, FIRMWARE_DIR, KERNEL_DIR] {
         for folder in sorted_entries(&output.join(dir)) {
@@ -485,7 +501,7 @@ fn plan_tasks(
         if task.outputs.is_empty() {
             return Err(bad("declare at least one output"));
         }
-        let directory = opts.dir().join("gen/project").join(&task.component);
+        let directory = opts.dir().join(OUTPUT_DIR).join(&task.component);
         for file in &mut task.outputs {
             *file = relative(file)?;
             if file.components().any(|part| {

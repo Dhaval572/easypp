@@ -324,7 +324,9 @@ impl<'a> BuildPlan<'a> {
         let (changed, preserved) = write_database(&project.root, opts, entries, |file, output| {
             output.starts_with("firmware")
                 || (project.executables != ExecutableSelection::ALL
-                    && !project.executables.includes(&project.root, file))
+                    && !project
+                        .executables
+                        .includes(&project.root, super::generator_hook::component_source(file)))
         })?;
         if opts.cache {
             DatabaseStamp::record(&stamp, key, preserved);
