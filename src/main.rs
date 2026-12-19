@@ -284,7 +284,7 @@ fn run_action(
         Ok(())
     };
     if let Actions::Info { check, explain } = action
-        && (check || explain || opts.board.is_some())
+        && (check || explain || opts.board.is_some() || opts.kernel_build.is_some())
     {
         if let Ok(root) = layout::find_root(&invoked_from) {
             select_environment(&mut opts, &root, false)?;
@@ -442,47 +442,41 @@ fn run_action(
     } else {
         None
     };
-    let all_targets = full_build || matches!(action, Actions::Info { .. });
-    let firmware = cfg!(target_os = "linux")
-        && opts.cross.is_none()
-        && (opts.board.is_some() || root.join(firmware::SOURCE_DIR).is_dir())
-        && (all_targets
-            || (matches!(action, Actions::Run { .. })
-                && (opts.board.is_some() || !root.join(BIN_DIR).is_dir())));
-    if firmware
-        && let Actions::Run { program: args, .. } = &action
-        && (args.name.is_some() || !args.args.is_empty())
-    {
-        return Err("firmware has no command-line arguments; select it with --board".into());
-    }
-    let kernel = matches!(action, Actions::KernelTest { .. })
-        || (cfg!(target_os = "linux")
-            && all_targets
-            && opts.board.is_none()
-            && root.join(kernel::SOURCE_DIR).is_dir());
-    let userspace = match &action {
-        Actions::KernelTest { program, .. } => program.as_ref().map(|name| ExecutableSelection {
-            binaries: true,
-            tests: false,
-            name: Some(name.clone()),
-        }),
-        _ if firmware && (opts.board.is_some() || !all_targets) => None,
-        // A firmware-only project can share src/libs without a host toolchain.
-        _ if firmware
-            && !write_report
-            && !kernel
-            && !root.join(BIN_DIR).is_dir()
-            && !root.join(TESTS_DIR).is_dir() =>
-        {
-            None
+    let selection = match &action {
+        Actions::Info { .. } | Actions::Build { .. } if !selected_build => {
+            default_targets(&root, &opts, write_report)
         }
-        _ if kernel && !has_userspace(&root) => None,
-        _ => Some(executables),
-    };
-    let selection = project::BuildSelection {
-        userspace,
-        firmware,
-        kernel,
+        Actions::KernelTest { program, .. } => project::BuildSelection {
+            userspace: program.as_ref().map(|name| ExecutableSelection {
+                binaries: true,
+                tests: false,
+                name: Some(name.clone()),
+            }),
+            firmware: false,
+            kernel: true,
+        },
+        Actions::Run { program, .. }
+            if cfg!(target_os = "linux")
+                && opts.cross.is_none()
+                && (opts.board.is_some()
+                    || (!root.join(BIN_DIR).is_dir()
+                        && root.join(firmware::SOURCE_DIR).is_dir())) =>
+        {
+            if program.name.is_some() || !program.args.is_empty() {
+                return Err(
+                    "firmware has no command-line arguments; select it with --board".into(),
+                );
+            }
+            project::BuildSelection {
+                userspace: None,
+                firmware: true,
+                kernel: false,
+            }
+        }
+        _ => project::BuildSelection {
+            userspace: Some(executables),
+            ..project::BuildSelection::USERSPACE
+        },
     };
 
     let builds_project = matches!(
@@ -713,6 +707,28 @@ fn run_action(
             Ok(ExitCode::SUCCESS)
         }
         _ => unreachable!(),
+    }
+}
+
+/// An unfiltered build, project summary and toolchain check select the same targets.
+fn default_targets(root: &Path, opts: &Options, write_report: bool) -> project::BuildSelection {
+    let firmware = cfg!(target_os = "linux")
+        && opts.cross.is_none()
+        && (opts.board.is_some() || root.join(firmware::SOURCE_DIR).is_dir());
+    let kernel =
+        cfg!(target_os = "linux") && opts.board.is_none() && root.join(kernel::SOURCE_DIR).is_dir();
+    // Firmware can share src/libs without a host toolchain.
+    let userspace = if opts.board.is_some() {
+        false
+    } else if kernel {
+        has_userspace(root)
+    } else {
+        !firmware || write_report || root.join(BIN_DIR).is_dir() || root.join(TESTS_DIR).is_dir()
+    };
+    project::BuildSelection {
+        userspace: userspace.then_some(ExecutableSelection::ALL),
+        firmware,
+        kernel,
     }
 }
 
@@ -1040,7 +1056,7 @@ fn print_info(
     #[cfg(target_os = "linux")]
     if selection.kernel {
         println!("kernel modules:");
-        let modules = kernel::module_names(project)?;
+        let modules = kernel::module_names(&project.root)?;
         if modules.is_empty() {
             println!("  (none)");
         }

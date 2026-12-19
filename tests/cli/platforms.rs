@@ -47,6 +47,70 @@ fn info_discovers_platform_targets_before_building() {
     assert!(!info.contains("helper.ko") && !p.exists("build"), "{info}");
 }
 
+#[test]
+fn info_checks_board_tools_without_requiring_a_host_linker_or_runner() {
+    let p = Project::temporary("check-board-tools");
+    p.write("src/firmware/demo/main.c", "int main(void) {}");
+    let board = "src/firmware/demo/board.toml";
+    let config = "toolchain = 'clang'\ntriple = 'arm-none-eabi'\nstartup = 'driver'\nrun = {command = ['missing-test-flasher']}\n";
+    p.write(board, config);
+    let checked = p.ok(&["info", "--check"]);
+    assert!(
+        checked.contains("arm-none-eabi") && !checked.contains("C++23"),
+        "{checked}"
+    );
+    assert!(
+        p.fails(&["info", "--board", "demo"])
+            .contains("missing-test-flasher")
+    );
+
+    p.write(board, "toolchain = 'clang'\ntriple = 'arm-none-eabi'\nstartup = 'external'\nlinker_script = 'missing.ld'\n");
+    let missing = p.fails(&["info", "--check"]);
+    assert!(
+        missing.contains("missing.ld") && !missing.contains("Ready"),
+        "{missing}"
+    );
+    p.write("src/bin/client.c", "int main(void) {}");
+    let mixed = p.fails(&["info", "--check"]);
+    assert!(
+        mixed.contains("missing.ld") && mixed.contains("C++23"),
+        "{mixed}"
+    );
+    assert!(!p.exists("build"));
+}
+
+#[test]
+fn info_checks_the_selected_kernel_tree_without_building() {
+    let p = Project::temporary("check-kernel-tree");
+    p.write(
+        "src/kernel-module/demo.c",
+        r#"module_init(a); module_exit(b); MODULE_LICENSE("GPL");"#,
+    )
+    .write("kernel/Makefile", "$(error should not run make)\n")
+    .write("kernel/include/config/kernel.release", "6.12.0\n");
+    let config = "kernel/include/config/auto.conf";
+    let args = [
+        "info",
+        "--check",
+        "--target",
+        "aarch64-linux-gnu",
+        "--kernel-build",
+        "kernel",
+    ];
+    p.write(config, "CONFIG_X86_64=y\n");
+    assert!(
+        p.fails(&args)
+            .contains("not configured for aarch64-linux-gnu")
+    );
+    p.write(config, "CONFIG_ARM64=y\nCONFIG_CC_IS_CLANG=y\n");
+    let checked = p.ok(&args);
+    assert!(
+        checked.contains("Kernel") && checked.contains("make") && !checked.contains("C++23"),
+        "{checked}"
+    );
+    assert!(!p.exists("build"));
+}
+
 fn have_arm64_qemu() -> bool {
     have("aarch64-linux-gnu-g++")
         && Path::new("/usr/aarch64-linux-gnu").is_dir()

@@ -38,5 +38,5 @@ pub mod kernel {
     pub use easypp_core::layout::KERNEL_DIR as SOURCE_DIR;
 
     #[cfg(target_os = "linux")]
-    pub use super::linux_kernel::{build, module_names, test};
+    pub use super::linux_kernel::{build, build_tree, module_names, test};
 }

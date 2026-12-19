@@ -24,6 +24,48 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
         None => ui::status("Checking", "local toolchain"),
     }
 
+    let selection = root
+        .as_deref()
+        .map(|root| crate::default_targets(root, opts, false))
+        .unwrap_or(project::BuildSelection::USERSPACE);
+    let mut ok = true;
+    if opts.kernel_build.is_some() && !selection.kernel {
+        return Err(format!(
+            "--kernel-build requires kernel modules in {}",
+            easypp_platforms::kernel::SOURCE_DIR
+        ));
+    }
+    if let Some(root) = &root {
+        if selection.firmware {
+            for name in easypp_platforms::firmware::boards(root, opts)? {
+                ok &= check_board(root, &name, false)?;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if selection.kernel {
+            use easypp_platforms::kernel;
+            if !kernel::module_names(root)?.is_empty() || project::has_generator(root)? {
+                let tree = kernel::build_tree(opts)?;
+                ui::status("Kernel", &tree.display().to_string());
+                ok &= tool("make", "Install GNU Make to build kernel modules.");
+            } else if opts.kernel_build.is_some() {
+                return Err(format!(
+                    "no kernel modules found in {} for --kernel-build",
+                    kernel::SOURCE_DIR
+                ));
+            }
+        }
+    }
+    if selection.userspace.is_some() {
+        ok &= check_userspace(root, opts, explain)?;
+    }
+    if ok {
+        ui::status("Ready", "No required build tools are missing");
+    }
+    Ok(ok)
+}
+
+fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Result<bool, String> {
     let cc = toolchain::driver(opts, Lang::C);
     let cxx = toolchain::driver(opts, Lang::Cpp);
     let cxx_ready = check_tool(
@@ -215,9 +257,6 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
         }
     }
 
-    if ok {
-        ui::status("Ready", "No required build tools are missing");
-    }
     Ok(ok)
 }
 
@@ -408,10 +447,14 @@ fn expected_package(header: &str) -> Option<String> {
 
 /// Show how a firmware board resolves and check the tools it needs.
 pub fn board(start: &Path, name: &str) -> Result<bool, String> {
-    use easypp_platforms::firmware::{self, Origin, Run, Startup, Toolchain};
     let root = layout::find_root(start).unwrap_or_else(|_| start.to_path_buf());
-    let board = firmware::board(&root, name)?;
-    let dir = firmware::board_dir(&root, &board);
+    check_board(&root, name, true)
+}
+
+fn check_board(root: &Path, name: &str, check_runner: bool) -> Result<bool, String> {
+    use easypp_platforms::firmware::{self, Origin, Run, Startup, Toolchain};
+    let board = firmware::board(root, name)?;
+    let dir = firmware::board_dir(root, &board);
     ui::status("Board", &board.name);
     if let Some(description) = &board.description {
         println!("  {description}");
@@ -483,6 +526,9 @@ pub fn board(start: &Path, name: &str) -> Result<bool, String> {
     }
     if board.outputs.iter().any(|output| output.needs_objcopy()) {
         ok &= tool(&board.objcopy(), &hint);
+    }
+    if !check_runner {
+        return Ok(ok);
     }
     match &board.run {
         Some(Run::Qemu(args)) => ok &= tool(&args[0], "Install the QEMU system emulators."),

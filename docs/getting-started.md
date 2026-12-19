@@ -131,9 +131,9 @@ also be a test executable.
 
 `easypp info --check` works before you create a project. Inside a project it also
 checks the tools and libraries it can infer from the sources, including Qt,
-OpenMP, CUDA, and Conan setup. It reports required fixes without creating
-project build files or installing packages. Use `--release` to check the
-Release profile.
+OpenMP, CUDA, Conan, firmware boards and Linux kernel build trees. It reports
+required fixes without creating project build files or installing packages.
+Use `--release` to check the Release profile.
 
 Use `easypp info --explain` to see which project files include each
 external header and how easypp chooses an installed provider. It shows the

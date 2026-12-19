@@ -59,7 +59,7 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
                 let visible = match flag {
                     "no_cache" | "no_sanitize" | "no_provision" | "linkage" => name != "deps",
                     "board" => matches!(name, "build" | "run" | "info"),
-                    "kernel_build" => matches!(name, "build" | "test"),
+                    "kernel_build" => matches!(name, "build" | "test" | "info"),
                     "target" | "sysroot" => !matches!(name, "debug" | "export-cmake" | "submit"),
                     _ => true,
                 };

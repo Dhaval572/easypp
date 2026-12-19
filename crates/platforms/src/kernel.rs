@@ -63,12 +63,13 @@ struct Plan {
     files: Vec<(PathBuf, PathBuf)>,
 }
 
-pub fn module_names(project: &Project) -> Result<Vec<String>, String> {
-    Ok(plan(project, true)?.modules)
+pub fn module_names(root: &Path) -> Result<Vec<String>, String> {
+    Ok(plan(root, None)?.modules)
 }
 
-fn plan(project: &Project, source_only: bool) -> Result<Plan, String> {
-    let source = project.root.join(SOURCE_DIR);
+// Only a build has a materialized generator graph.
+fn plan(root: &Path, project: Option<&Project>) -> Result<Plan, String> {
+    let source = root.join(SOURCE_DIR);
     let mut kbuild = String::new();
     let mut modules = Vec::new();
     let mut files = Vec::new();
@@ -93,11 +94,14 @@ fn plan(project: &Project, source_only: bool) -> Result<Plan, String> {
         } else {
             continue;
         };
-        let has_generated = !project.generated.files(&component).is_empty();
         let output_dir = Path::new("generated").join(file);
-        for (relative, input) in project.generated_files(&component) {
-            check_make_path(relative)?;
-            inputs.push((output_dir.join(relative), input.to_owned()));
+        let mut has_generated = false;
+        if let Some(project) = project {
+            for (relative, input) in project.generated_files(&component) {
+                check_make_path(relative)?;
+                inputs.push((output_dir.join(relative), input.to_owned()));
+                has_generated = true;
+            }
         }
         let mut objects = Vec::new();
         let mut marked_count = 0;
@@ -119,7 +123,7 @@ fn plan(project: &Project, source_only: bool) -> Result<Plan, String> {
             }
         }
         // Inspection skips generation, so even a directory may lack its entry point.
-        if marked_count == 0 && (source_only || (path.is_file() && !has_generated)) {
+        if marked_count == 0 && (project.is_none() || (path.is_file() && !has_generated)) {
             continue;
         }
         if marked_count != 1 {
@@ -149,7 +153,7 @@ pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> 
         kbuild,
         modules,
         files,
-    } = plan(project, false)?;
+    } = plan(root, Some(project))?;
     if modules.is_empty() {
         if opts.kernel_build.is_some() {
             return Err(format!(
@@ -320,6 +324,16 @@ fn target_kernel(
         )
     })?;
     Ok((kernel, target, arch))
+}
+
+/// Inspect the same configured tree as a module build without invoking Make.
+pub fn build_tree(opts: &Options) -> Result<PathBuf, String> {
+    let (path, _, _) = toolchain(opts)?;
+    if !path.join("Makefile").is_file() {
+        return Err(format!("kernel build files missing at {}", path.display()));
+    }
+    check_make_path(&path)?;
+    Ok(path)
 }
 
 fn toolchain(opts: &Options) -> Result<(PathBuf, String, Vec<String>), String> {

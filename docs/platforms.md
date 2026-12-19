@@ -106,7 +106,9 @@ when the linker already produces the desired bytes. Easypp only requires
 `objcopy` if at least one output needs conversion.
 
 `easypp info` lists the project's boards, target triples and image filenames
-without requiring a board SDK. `easypp info --board NAME` prints the resolved definition, including
+without requiring a board SDK. `easypp info --check` checks the boards' build
+tools, startup configuration and linker scripts. It skips host compiler checks
+for firmware-only projects. `easypp info --board NAME` prints the resolved definition, including
 inherited keys and which linker script and startup code apply, and checks
 for the board's toolchain and runner.
 
@@ -207,7 +209,10 @@ helper source files, put its C files and headers together in
 `module_init`, `module_exit`, and `MODULE_LICENSE` calls. At the top level,
 C files without all three calls are ignored. The folder or file stem
 determines the module name. `easypp info` lists the discovered `.ko` files
-without requiring kernel headers or running Make.
+without requiring kernel headers or running Make. Use `easypp info --check`
+to check for GNU Make and the running kernel's build tree. For a cross build,
+use `easypp info --target TRIPLE --kernel-build DIR` to check the selected
+tree and its target architecture. Specifying `--kernel-build` implies `--check`.
 
 A [generator job](build.md#project-specific-generators) can target either
 the standalone C file or the module directory. Both `build` and
