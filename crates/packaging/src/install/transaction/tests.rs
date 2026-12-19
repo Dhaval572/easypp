@@ -34,6 +34,14 @@ fn distributed_prefix_waiter_relocks_the_current_file_after_unlink() {
     drop(second);
     assert!(!name.exists());
 
+    // Close the descriptors without running the guard's unlink, as on SIGKILL.
+    let mut interrupted = lock_distributed(root(), &|| false).unwrap();
+    drop(interrupted.sidecar.take());
+    drop(interrupted);
+    assert!(name.is_file());
+    drop(lock_distributed(root(), &|| false).unwrap());
+    assert!(!name.exists());
+
     fs::write(&name, "preexisting").unwrap();
     drop(lock_distributed(root(), &|| false).unwrap());
     assert_eq!(fs::read_to_string(&name).unwrap(), "preexisting");

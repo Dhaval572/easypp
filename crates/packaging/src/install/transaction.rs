@@ -14,7 +14,7 @@ use std::fs::{self, File, FileTimes, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 mod manifest;
@@ -91,15 +91,21 @@ fn lock_directory(
 // Keep the directory descriptor for all relative operations and the lock
 // descriptor until we have removed our temporary lock name.
 const PREFIX_LOCK: &str = ".easypp-install.lock";
+const LOCK_MARKER: &[u8] = b"easypp installation lock v1\n";
 
 struct LockedPrefix {
     root: File,
-    sidecar: Option<(File, bool)>,
+    sidecar: Option<File>,
 }
 
 impl Drop for LockedPrefix {
     fn drop(&mut self) {
-        if let Some((file, true)) = &self.sidecar
+        // A killed installer can leave its lock inside DESTDIR. Recognize it
+        // on the next run without claiming unrelated files at the same path.
+        let mut bytes = [0; LOCK_MARKER.len() + 1];
+        if let Some(file) = &self.sidecar
+            && let Ok(n) = file.read_at(&mut bytes, 0)
+            && &bytes[..n] == LOCK_MARKER
             && matches!(still_named(&self.root, file), Ok(true))
         {
             let _ = unlinkat(&self.root, PREFIX_LOCK, AtFlags::empty());
@@ -114,30 +120,34 @@ fn still_named(root: &File, file: &File) -> io::Result<bool> {
 }
 
 fn lock_distributed(root: File, cancelled: &impl Fn() -> bool) -> io::Result<LockedPrefix> {
+    let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     loop {
         check_cancelled(cancelled)?;
-        let (file, created) = match create_new_at(&root, PREFIX_LOCK, PRIVATE_FILE) {
-            Ok(file) => (file, true),
+        let create = flags | OFlags::CREATE | OFlags::EXCL;
+        let (fd, created) = match openat(&root, PREFIX_LOCK, create, PRIVATE_FILE) {
+            Ok(fd) => (fd, true),
             Err(Errno::EXIST) => {
-                let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
                 let Some(fd) = optional(openat(&root, PREFIX_LOCK, flags, Mode::empty()))? else {
                     continue;
                 };
                 if FileType::from_raw_mode(fstat(&fd)?.st_mode) != FileType::RegularFile {
                     return Err(io::Error::other("expected a regular installation lock"));
                 }
-                (File::from(fd), false)
+                (fd, false)
             }
             Err(error) => return Err(error.into()),
         };
-        let lock = FileLock::Distributed(file);
+        let lock = FileLock::Distributed(fd.into());
         wait_for_lock(&lock, cancelled)?;
-        let file = lock.into_file();
+        let mut file = lock.into_file();
         // The previous writer may have unlinked its file while we waited.
         if still_named(&root, &file)? {
+            if created {
+                file.write_all(LOCK_MARKER)?;
+            }
             return Ok(LockedPrefix {
                 root,
-                sidecar: Some((file, created)),
+                sidecar: Some(file),
             });
         }
     }
