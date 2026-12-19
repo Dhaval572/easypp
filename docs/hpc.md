@@ -289,9 +289,11 @@ do not apply. Inside an existing allocation, a ReFrame partition with the
 `local` scheduler and `srun` launcher can use the allocated nodes directly.
 
 Each portable test runs from the project root as a single task for every
-selected partition and programming environment. It receives arguments after
-`--` and uses `--timeout` as its job time limit. A name filter selects only
-portable tests.
+selected partition and programming environment. With the `local` scheduler
+and `srun` launcher, Easypp sets `--nodes=1 --ntasks=1` on the portable test
+step so it runs once even in a multi-node allocation. It receives arguments
+after `--` and uses `--timeout` as its job time limit. A name filter selects
+only portable tests.
 
 For MPI layouts, output checks or performance measurements, add Python
 checks under `easypp/reframe/`. See the [two-node hybrid check](../tests/fixtures/mpi-openmp/easypp/reframe/hybrid.py).
@@ -299,7 +301,10 @@ An unfiltered ReFrame run discovers these files recursively, builds the
 programs in `src/bin/` alongside the portable tests, and exposes the staged
 program directory as `EASYPP_BIN_DIR` and the project root as
 `EASYPP_PROJECT_ROOT` to the checks. Set task counts, arguments and time
-limits in the checks themselves. Use `easypp test --backend reframe --list`
+limits in the checks themselves. When using the `local` scheduler with plain
+`srun`, match the allocation to the check's rank layout or set the step
+options in the check. Plain `srun` inherits the allocation's task count.
+Use `easypp test --backend reframe --list`
 to list test names and check file paths without importing Python or building.
 
 ReFrame can filter checks by system and programming environment. If its

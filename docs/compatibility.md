@@ -88,6 +88,14 @@ verified two MPI ranks and four OpenMP threads in total. The job exited
 successfully. With this scheduler the ReFrame job ID identifies the local
 process, so retain the Slurm allocation ID separately.
 
+We added a serial test to the same project. Job `16902733` on `5637d6f`
+exposed duplicate output because `srun` inherited both allocated tasks.
+Job `16902783` on `f9b4e84` repeated the mixed suite on the same two nodes.
+Both checks passed. We then passed a deliberate failure argument to the
+serial test alone. Its JSON result showed exit code 9 and exactly one copy
+of each stdout and stderr marker. The verification job completed in nine
+seconds.
+
 #### Module selection by target on December 19, 2026
 
 Aion job `16901877` ran the static binary from `58928ee` on `aion-0108`.
