@@ -76,6 +76,20 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Module selection by target on December 19, 2026
+
+Aion job `16901877` ran the static binary from `58928ee` on `aion-0108`.
+The project had a C program using `<fftw3.h>` and an independent serial
+test. We ran `build --binaries`, `test`, then `build --binaries` again,
+each with `--release --no-provision --report`.
+
+The two program reports listed the same 102 modules. The passing test
+used 101, omitting only `numlib/FFTW/3.3.10-GCC-13.2.0`. The site had
+already loaded the pinned `toolchain/gompi/2023b`, so we checked
+`loaded_modules` in each report. The final build reused the executable
+without compiling or linking, and `easypp.lock` stayed byte-identical
+after the first build.
+
 #### Slurm replay and changing package providers on December 19, 2026
 
 Aion job `16901254` tested the static executable from `e4afd8d` on
