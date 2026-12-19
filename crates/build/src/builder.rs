@@ -724,6 +724,22 @@ fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, keep: Keep<'_>) -> usize {
     removed
 }
 
+#[test]
+fn pruning_preserves_a_protected_directory_but_removes_it_for_a_planned_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("config");
+    let nested = path.join("version.txt");
+    fs::create_dir(&path).unwrap();
+    fs::write(&nested, "generated").unwrap();
+
+    prune_outputs(&root, Keep::Directory(&path));
+    assert!(nested.is_file());
+
+    prune_outputs(&root, Keep::Files(&HashSet::from([path.clone()])));
+    assert!(!path.exists());
+}
+
 pub enum Step<'a> {
     Compile,
     Archive,
