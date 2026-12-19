@@ -7,17 +7,23 @@ use easypp_core::{
 };
 use std::fs;
 use std::io::{self, Error};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+fn tool(names: &[&str]) -> io::Result<PathBuf> {
+    names
+        .iter()
+        .find_map(|name| process::executable_in_path(name))
+        .ok_or_else(|| Error::other(format!("cannot find {} on PATH", names.join(" or "))))
+}
 
 fn run(root: &Path, cmd: &mut Command) -> io::Result<()> {
     let name = cmd.get_program().to_string_lossy().into_owned();
     ui::status("Documenting", &name);
-    let status = cmd.current_dir(root).status().map_err(|e| {
-        Error::other(format!(
-            "cannot run {name} ({e}). Check that {name} is on PATH"
-        ))
-    })?;
+    let status = cmd
+        .current_dir(root)
+        .status()
+        .map_err(|e| Error::other(format!("cannot run {name} ({e})")))?;
     if !status.success() {
         return Err(Error::other(format!("{name} exited with {status}")));
     }
@@ -74,13 +80,12 @@ fn default_inputs(root: &Path) -> io::Result<String> {
 }
 
 fn doxygen(
-    opts: &Options,
+    mut cmd: Command,
     root: &Path,
     stage: &Path,
     config: Option<&Path>,
     html: bool,
 ) -> io::Result<()> {
-    let mut cmd = opts.build_command("doxygen");
     let mut settings = if let Some(path) = config {
         cmd.env("EASYPP_DOXYFILE", path);
         "@INCLUDE = \"$(EASYPP_DOXYFILE)\"\n".to_owned()
@@ -121,16 +126,42 @@ fn doxygen(
     Ok(())
 }
 
-pub fn generate(opts: &Options, root: &Path, config: Option<&Path>) -> io::Result<()> {
-    let config = config.map(std::path::absolute).transpose()?;
-    if let Some(file) = &config
-        && !file.is_file()
-    {
-        return Err(Error::other(format!(
+enum Generator<'a> {
+    Doxygen(PathBuf, Option<&'a Path>),
+    Qdoc(PathBuf, &'a Path),
+    Sphinx {
+        builder: PathBuf,
+        extractor: PathBuf,
+        source: &'a Path,
+    },
+}
+
+fn select(config: Option<&Path>) -> io::Result<Generator<'_>> {
+    match config {
+        Some(file) if !file.is_file() => Err(Error::other(format!(
             "cannot find documentation configuration {}",
             file.display()
-        )));
+        ))),
+        Some(file) if file.extension().is_some_and(|ext| ext == "qdocconf") => {
+            Ok(Generator::Qdoc(tool(&["qdoc6", "qdoc"])?, file))
+        }
+        Some(file) if file.file_name().is_some_and(|name| name == "conf.py") => {
+            Ok(Generator::Sphinx {
+                builder: tool(&["sphinx-build"])?,
+                extractor: tool(&["doxygen"])?,
+                source: file.parent().unwrap(),
+            })
+        }
+        Some(file) if !file.file_name().is_some_and(|name| name == "Doxyfile") => {
+            Err(Error::other("expected Doxyfile, *.qdocconf or conf.py"))
+        }
+        config => Ok(Generator::Doxygen(tool(&["doxygen"])?, config)),
     }
+}
+
+pub fn generate(opts: &Options, root: &Path, config: Option<&Path>) -> io::Result<()> {
+    let config = config.map(std::path::absolute).transpose()?;
+    let generator = select(config.as_deref())?;
     let build = root.join(BUILD_DIR);
     generated::ensure_ignored_directory(&build)?;
     let dest = build.join("doc");
@@ -139,37 +170,33 @@ pub fn generate(opts: &Options, root: &Path, config: Option<&Path>) -> io::Resul
     let stage = scratch.path().join("doc");
     let html = stage.join("html");
     fs::create_dir_all(&html)?;
-    match config.as_deref() {
-        Some(file) if file.extension().is_some_and(|ext| ext == "qdocconf") => {
-            let tool = if process::in_path("qdoc6") {
-                "qdoc6"
-            } else {
-                "qdoc"
-            };
+    match generator {
+        Generator::Qdoc(tool, config) => run(
+            root,
+            opts.build_command(tool)
+                .arg("--outputdir")
+                .arg(&html)
+                .arg(config),
+        )?,
+        Generator::Sphinx {
+            builder,
+            extractor,
+            source,
+        } => {
+            doxygen(opts.build_command(extractor), root, &stage, None, false)?;
             run(
                 root,
-                opts.build_command(tool)
-                    .arg("--outputdir")
-                    .arg(&html)
-                    .arg(file),
-            )?;
-        }
-        Some(file) if file.file_name().is_some_and(|name| name == "conf.py") => {
-            doxygen(opts, root, &stage, None, false)?;
-            run(
-                root,
-                opts.build_command("sphinx-build")
+                opts.build_command(builder)
                     .env("EASYPP_DOXYGEN_XML", stage.join("xml"))
                     .args(["-b", "html", "-d"])
                     .arg(scratch.path().join("doctrees"))
-                    .arg(file.parent().unwrap())
+                    .arg(source)
                     .arg(&html),
             )?;
         }
-        Some(file) if !file.file_name().is_some_and(|name| name == "Doxyfile") => {
-            return Err(Error::other("expected Doxyfile, *.qdocconf or conf.py"));
+        Generator::Doxygen(tool, config) => {
+            doxygen(opts.build_command(tool), root, &stage, config, true)?
         }
-        file => doxygen(opts, root, &stage, file, true)?,
     }
     if !fs::read_dir(&html)?
         .any(|entry| entry.is_ok_and(|e| e.path().extension().is_some_and(|ext| ext == "html")))

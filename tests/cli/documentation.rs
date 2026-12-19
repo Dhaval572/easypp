@@ -16,13 +16,45 @@ fn documentation_validates_configuration_and_output_before_launch() {
             .contains("cannot find")
     );
     assert!(p.fails(&["doc", "--release"]).contains("does not apply"));
+    assert!(!p.exists("build"));
     p.write("outside/index.html", "keep");
+    fs::create_dir(p.dir.join("build")).unwrap();
     std::os::unix::fs::symlink("../outside", p.dir.join("build/doc")).unwrap();
     p.fails(&["doc"]);
     assert_eq!(
         fs::read_to_string(p.dir.join("outside/index.html")).unwrap(),
         "keep"
     );
+}
+
+#[test]
+fn missing_documentation_tools_fail_before_creating_outputs() {
+    let p = Project::temporary("doc-tools");
+    p.write("src/bin/main.c", "int main() {}\n")
+        .write("docs/conf.py", "")
+        .write("docs/project.qdocconf", "");
+    for (args, tool) in [
+        (&["doc"][..], "doxygen"),
+        (
+            &["doc", "--config", "docs/project.qdocconf"],
+            "qdoc6 or qdoc",
+        ),
+        (&["doc", "--config", "docs/conf.py"], "sphinx-build"),
+    ] {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("PATH", p.dir.join("empty"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            text(&out).contains(&format!("{tool} on PATH")),
+            "{}",
+            text(&out)
+        );
+        assert!(!p.exists("build"));
+    }
 }
 
 #[test]
