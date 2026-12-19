@@ -36,6 +36,9 @@ fn help_exposes_nested_commands_and_command_specific_options() {
         assert_eq!(out.status.code(), Some(2), "{}", text(&out));
         assert!(text(&out).contains("subcommand"), "{}", text(&out));
     }
+    for args in [["--release"], ["hpc"]] {
+        assert!(!p.fails(&args).contains("hpc-probe"));
+    }
     let dependencies = p.ok(&["deps", "--help"]);
     assert!(dependencies.contains("add") && dependencies.contains("install"));
     let add = p.ok(&["help", "deps", "add"]);

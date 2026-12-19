@@ -11,5 +11,8 @@ pub mod objects;
 mod progress;
 pub mod slurm;
 
+/// Private subprocess entry point for testing candidate module environments.
+pub const PROBE: &str = "--easypp-hpc-probe";
+
 pub use discovery::probe_headers;
 pub use hpc::{discover, record, replay};

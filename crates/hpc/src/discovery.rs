@@ -86,7 +86,7 @@ pub(super) fn resolve(
                 BTreeSet::new()
             } else {
                 let mut command = environment.command(&program);
-                command.current_dir(root).arg("hpc-probe");
+                command.current_dir(root).arg(crate::PROBE);
                 if easypp_deps::dependency::kind() != easypp_deps::dependency::Kind::None {
                     command.arg("--managed");
                     if let Some(name) = &opts.environment {

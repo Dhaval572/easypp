@@ -344,18 +344,28 @@ impl TryFrom<BuildArgs> for Options {
     }
 }
 
+/// Internal arguments for the short-lived module discovery process.
+#[cfg(target_os = "linux")]
+#[derive(Parser)]
+#[command(no_binary_name = true, disable_help_flag = true)]
+pub struct HpcProbe {
+    #[arg(long)]
+    pub managed: bool,
+    #[arg(long)]
+    pub environment: Option<String>,
+    #[arg(long)]
+    pub release: bool,
+    #[arg(long)]
+    pub no_cache: bool,
+    #[arg(long)]
+    pub link: bool,
+    #[arg(long)]
+    pub diagnose: Option<String>,
+    pub headers: Vec<String>,
+}
+
 #[derive(Subcommand)]
 pub enum Actions {
-    #[command(hide = true)]
-    HpcProbe {
-        #[arg(long)]
-        managed: bool,
-        #[arg(long)]
-        link: bool,
-        #[arg(long)]
-        diagnose: Option<String>,
-        headers: Vec<String>,
-    },
     /// Create a project in a new directory or use . for the current directory.
     #[command(
         after_help = "Examples\n  easypp new hello\n  easypp new .\n  easypp new --list\n  easypp new --example desktop/qt/qt-tasks my-app"

@@ -47,7 +47,7 @@ PATH="$ORIGINAL_PATH" exec pkg-config "$@"
                 "EASYPP_HEADER_PROVIDERS",
                 r#"{"one.h":"sdk","two.h":"sdk"}"#,
             )
-            .args(["hpc-probe", "--link", "--", "one.h", "two.h"])
+            .args([easypp_hpc::PROBE, "--link", "--", "one.h", "two.h"])
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", text(&out));
@@ -90,7 +90,7 @@ fn module_search_paths_follow_new_and_redirected_sdk_directories() {
         assert!(out.status.success(), "{}", text(&out));
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
-    let probe = ["hpc-probe", "--", "sdk_fixture.h", "sdk_extra.h"];
+    let probe = [easypp_hpc::PROBE, "--", "sdk_fixture.h", "sdk_extra.h"];
     let run = ["run", "--release", "--no-provision"];
     assert_eq!(stdout(&probe), "[]");
     symlink("v1", p.dir.join("current")).unwrap();

@@ -76,6 +76,33 @@ fn run() -> Result<ExitCode, String> {
     if args.next_if_eq(experiment::WORKER).is_some() {
         return experiment::worker(args.collect()).map_err(|e| e.to_string());
     }
+    // A probe inherits the candidate module stack, including changes to .env settings.
+    #[cfg(target_os = "linux")]
+    if args.next_if_eq(hpc::PROBE).is_some() {
+        use clap::Parser;
+        let probe = cli::HpcProbe::parse_from(args);
+        let mut opts = Options::default();
+        opts.release = probe.release;
+        opts.cache &= !probe.no_cache;
+        toolchain::validate_flags(&opts)?;
+        if probe.managed {
+            let root = std::env::current_dir().map_err(|e| e.to_string())?;
+            opts.environment =
+                project_config::select_environment(&root, probe.environment.as_deref(), false)?;
+            dependency::configure(&root, &opts, false)?;
+        }
+        let available = hpc::probe_headers(
+            &probe.headers,
+            probe.link,
+            probe.diagnose.as_deref(),
+            opts.cache,
+        )?;
+        println!(
+            "{}",
+            serde_json::to_string(&available).map_err(|error| error.to_string())?
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     let reapplied = args.next_if_eq(invocation_env::REEXEC_ARGUMENT).is_some();
     if args.peek().is_none() {
         Cli::command().print_help().map_err(|e| e.to_string())?;
@@ -119,8 +146,7 @@ fn run() -> Result<ExitCode, String> {
     if let Actions::Jobs(jobs) = action {
         return jobs.run(build, env);
     }
-    // A probe inherits the candidate module stack, including any changes to .env settings.
-    if !reapplied && !matches!(action, Actions::HpcProbe { .. }) {
+    if !reapplied {
         if matches!(action, Actions::Watch) {
             return watch::supervise(env.as_deref());
         }
@@ -176,10 +202,7 @@ fn run_action(
         || opts.board.is_some()
         || matches!(
             action,
-            Actions::HpcProbe { .. }
-                | Actions::KernelTest { .. }
-                | Actions::Install { .. }
-                | Actions::CudaArch { .. }
+            Actions::KernelTest { .. } | Actions::Install { .. } | Actions::CudaArch { .. }
         )
     {
         return Err("this command or target currently requires Linux".into());
@@ -244,27 +267,6 @@ fn run_action(
         return Ok(ExitCode::SUCCESS);
     }
     toolchain::validate_flags(&opts)?;
-    #[cfg(target_os = "linux")]
-    if let Actions::HpcProbe {
-        managed,
-        link,
-        headers,
-        diagnose,
-    } = &action
-    {
-        if *managed {
-            let root = std::env::current_dir().map_err(|e| e.to_string())?;
-            opts.environment =
-                project_config::select_environment(&root, requested.as_deref(), false)?;
-            dependency::configure(&root, &opts, false)?;
-        }
-        let available = hpc::probe_headers(headers, *link, diagnose.as_deref(), opts.cache)?;
-        println!(
-            "{}",
-            serde_json::to_string(&available).map_err(|error| error.to_string())?
-        );
-        return Ok(ExitCode::SUCCESS);
-    }
     #[cfg(target_os = "linux")]
     let destination = if let Actions::Install { prefix, .. } = &action {
         let destination = install::Destination::resolve(prefix.as_deref())?;
