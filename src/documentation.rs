@@ -50,7 +50,8 @@ fn default_inputs(root: &Path, tests: bool) -> io::Result<String> {
     }
     let mut settings = format!("INPUT = {}\n", inputs.join(" "));
     if tests {
-        settings.push_str("EXTRACT_PRIVATE = YES\n");
+        settings
+            .push_str("EXTRACT_PRIVATE = YES\nEXTRACT_STATIC = YES\nEXTRACT_ANON_NSPACES = YES\n");
     }
     let rules = project_config::read(root).map_err(Error::other)?.exclude;
     if rules.is_empty() {

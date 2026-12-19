@@ -228,6 +228,29 @@ QTEST_MAIN(CheckoutTest)
 }
 
 #[test]
+fn test_reference_includes_file_local_cases() {
+    if !have("doxygen") {
+        return;
+    }
+    let p = Project::temporary("doc-local-tests");
+    p.write(
+        "src/tests/checkout.cpp",
+        r#"namespace {
+    /// An empty cart costs nothing.
+    void empty_cart() {}
+}
+int main() { empty_cart(); }
+"#,
+    )
+    .write("src/tests/coupon.c", "static void valid_coupon(void) {}\n");
+    p.ok(&["doc", "--tests"]);
+    let xml = fs::read_to_string(p.dir.join("build/doc-tests/xml/index.xml")).unwrap();
+    for case in ["empty_cart", "valid_coupon"] {
+        assert!(xml.contains(&format!(">{case}<")), "{xml}");
+    }
+}
+
+#[test]
 fn qdoc_extracts_page_from_cpp_comment() {
     if !have("qdoc6") && !have("qdoc") {
         return;

@@ -352,8 +352,9 @@ installation is required.
 #### Test documentation
 
 Use `easypp doc --tests` to document `src/tests` with Doxygen. This includes
-private members such as Qt Test slots. Put a documentation comment above the
-slot to describe the behavior it checks.
+private members such as Qt Test slots, file-local `static` functions and
+functions in anonymous C++ namespaces. Put a documentation comment above
+each case to describe the behavior it checks.
 
 ```cpp
 private slots:

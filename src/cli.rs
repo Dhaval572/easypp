@@ -455,7 +455,7 @@ pub enum Actions {
         after_help = "Examples\n  easypp doc\n  easypp doc --tests\n  easypp doc --config docs/project.qdocconf\n  easypp doc --config docs/conf.py"
     )]
     Doc {
-        /// Document src/tests, including private Qt Test slots, in build/doc-tests.
+        /// Document src/tests, including private Qt Test slots and file-local cases, in build/doc-tests.
         #[arg(long, conflicts_with = "config")]
         tests: bool,
         /// Use a trusted Doxyfile, *.qdocconf or Sphinx conf.py. Defaults to built-in Doxygen settings.
