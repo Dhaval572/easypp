@@ -340,6 +340,12 @@ that case ran. The result, job ID, duration and measurements describe the
 last attempt. A case that passed on the first attempt remains in the report
 when ReFrame retries other cases.
 
+On Unix, pressing Ctrl+C or sending `SIGTERM` to Easypp during a test run
+asks ReFrame to cancel its jobs. Easypp waits for ReFrame to exit before
+removing the stage. With `--results`, the report sets `interrupted` to
+`true` and keeps the cases ReFrame reported. If you interrupt discovery
+before ReFrame writes a report, the selected Easypp tests count as `not_run`.
+
 Use `outcome` to assess the check and `exit_code` to inspect the program.
 A check that expects the program to reject invalid input can pass with a
 nonzero exit code. A failure marked as expected by ReFrame has

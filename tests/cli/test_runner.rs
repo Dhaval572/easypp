@@ -129,11 +129,42 @@ fn tests_run_in_parallel_with_a_timeout() {
 
 #[test]
 fn interruption_stops_helpers_and_reports_unstarted_tests() {
+    let p = Project::temporary("interrupt-tests");
+    p.write("src/tests/b.c", "int main(void) { return 0; }\n");
+    let mut cmd = Command::new(easypp());
+    cmd.args(["test", "--release", "-j1"]);
+    interrupt_test(&p, cmd, 1);
+}
+
+pub(super) fn interrupt_after_ready(p: &Project, mut cmd: Command) -> (serde_json::Value, Output) {
     use rustix::process::{Pid, Signal, kill_process};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    let p = Project::temporary("interrupt-tests");
+    let mut runner = cmd
+        .args(["--timeout", "5", "--results", "results.json"])
+        .current_dir(&p.dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !p.exists("ready") && Instant::now() < deadline && runner.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if p.exists("ready") {
+        kill_process(Pid::from_child(&runner), Signal::TERM).unwrap();
+    }
+    let out = runner.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let results = read_json(p.dir.join("results.json"));
+    assert_eq!(results["interrupted"], true, "{results}");
+    (results, out)
+}
+
+pub(super) fn interrupt_test(p: &Project, cmd: Command, not_run: usize) {
+    use std::time::{Duration, Instant};
+
     p.write(
         "src/tests/a.c",
         r#"#include <fcntl.h>
@@ -149,35 +180,20 @@ int main(void) {
     return 3;
 }
 "#,
-    )
-    .write("src/tests/b.c", "int main(void) { return 0; }\n");
-    let mut runner = Command::new(easypp())
-        .args([
-            "test",
-            "--release",
-            "-j1",
-            "--timeout",
-            "5",
-            "--results",
-            "results.json",
-        ])
-        .current_dir(&p.dir)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while !p.exists("ready") && Instant::now() < deadline && runner.try_wait().unwrap().is_none() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    if p.exists("ready") {
-        kill_process(Pid::from_child(&runner), Signal::TERM).unwrap();
-    }
-    let out = runner.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    let results = read_json(p.dir.join("results.json"));
-    assert_eq!(results["interrupted"], true, "{results}");
-    assert_eq!(results["tests"][0]["outcome"], "interrupted");
-    assert_eq!(results["not_run"], 1);
+    );
+    let (results, out) = interrupt_after_ready(p, cmd);
+    assert_eq!(
+        results["tests"][0]["outcome"],
+        "interrupted",
+        "{results}\n{}",
+        text(&out)
+    );
+    assert_eq!(results["not_run"], not_run);
+    assert!(
+        fs::read_dir(p.dir.join(".easypp-runtime"))
+            .unwrap()
+            .all(|entry| !entry.unwrap().path().is_dir())
+    );
     // Both processes inherited the lock. A surviving helper would keep it.
     let active = fs::File::open(p.dir.join("active")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -186,7 +202,7 @@ int main(void) {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(
-        text(&out).contains("0 failed; 1 interrupted; 1 not run"),
+        text(&out).contains(&format!("0 failed; 1 interrupted; {not_run} not run")),
         "{}",
         text(&out)
     );

@@ -15,6 +15,37 @@ fn command(p: &Project) -> Command {
 }
 
 #[test]
+fn reframe_cancels_the_active_job_when_only_easypp_receives_term() {
+    if have("reframe") {
+        let p = Project::temporary("interrupt-reframe");
+        let mut cmd = command(&p);
+        cmd.args(["--backend", "reframe"]);
+        super::test_runner::interrupt_test(&p, cmd, 0);
+    }
+}
+
+#[test]
+fn reframe_interrupted_before_discovery_reports_unstarted_tests() {
+    let p = Project::temporary("interrupt-reframe-discovery");
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n")
+        .write(
+            "reframe",
+            "#!/bin/sh\ntrap ': > cancelled; exit 1' INT\n: > ready\nsleep 5\n",
+        );
+    let mut cmd = with_wrapper(&p, "reframe");
+    cmd.args(["--backend", "reframe"]);
+    let (results, out) = super::test_runner::interrupt_after_ready(&p, cmd);
+    assert!(p.exists("cancelled"), "{}", text(&out));
+    assert_eq!(results["not_run"], 1);
+    assert!(results["tests"].as_array().unwrap().is_empty());
+    assert!(
+        text(&out).contains("0 failed; 0 interrupted; 1 not run"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
 fn reframe_is_opt_in_and_never_silently_falls_back() {
     let p = Project::temporary("reframe-config");
     p.write("src/tests/check.c", "int main(void) { return 0; }\n")

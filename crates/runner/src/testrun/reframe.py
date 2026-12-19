@@ -1,6 +1,8 @@
 """Run the executables staged by Easypp using the site's ReFrame launcher."""
 
+import atexit
 import json
+import os
 import shlex
 from pathlib import Path
 
@@ -9,6 +11,20 @@ import reframe.utility.sanity as sn
 
 
 suite = json.loads(Path(__file__).with_name("tests.json").read_text(encoding="utf-8"))
+
+
+def finish_local_job(job):
+    # ReFrame can mark a task failed during submission and skip cancellation.
+    # Only act on a local job whose session leader is still our child.
+    if job.jobid is None or job.state != "RUNNING":
+        return
+    try:
+        os.waitid(os.P_PID, int(job.jobid), os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return
+    if job.cancel_time is None:
+        job.cancel()
+    job.wait()
 
 
 @rfm.simple_test
@@ -30,10 +46,14 @@ class EasyppTest(rfm.RunOnlyRegressionTest):
         ]
 
     @run_before("run")
-    def limit_slurm_step(self):
+    def prepare_local_job(self):
+        if self.job.scheduler.registered_name != "local":
+            return
+        if hasattr(os, "waitid") and hasattr(os, "WNOWAIT"):
+            atexit.register(finish_local_job, self.job)
         # With a local scheduler there is no sbatch request for this test.
         # Plain srun would inherit every task in the enclosing allocation.
-        if self.is_local() and self.job.launcher.registered_name == "srun":
+        if self.job.launcher.registered_name == "srun":
             self.job.launcher.options.extend(["--nodes=1", "--ntasks=1"])
 
     @sanity_function

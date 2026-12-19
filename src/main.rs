@@ -1016,16 +1016,11 @@ fn run_tests(
         file.phase = testrun::Phase::Run;
     }
     let timeout = Duration::from_secs(args.timeout);
+    let interrupted = interrupt_handler("test")?;
     let suite = if let Some(files) = reframe {
-        tests.reframe(&args.args, &project.root, timeout, files)?
+        tests.reframe(&args.args, &project.root, timeout, files, interrupted)?
     } else {
-        tests.run(
-            &args.args,
-            &project.root,
-            opts,
-            timeout,
-            interrupt_handler("test")?,
-        )
+        tests.run(&args.args, &project.root, opts, timeout, interrupted)
     };
     if let Some(file) = results.take() {
         file.write_suite(&suite)?;

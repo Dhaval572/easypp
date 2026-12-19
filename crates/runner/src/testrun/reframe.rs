@@ -3,9 +3,11 @@ use super::{OUTPUT_LIMIT, Outcome, Suite, TestResult, Tests, summarize};
 use easypp_core::generated;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 impl Tests {
@@ -15,6 +17,7 @@ impl Tests {
         root: &Path,
         timeout: Duration,
         project_checks: &[PathBuf],
+        interrupted: impl Fn() -> bool,
     ) -> Result<Suite, String> {
         // ReFrame's local launcher splits script paths at shell delimiters.
         // Keep the binaries on the shared project filesystem in either case.
@@ -65,15 +68,21 @@ impl Tests {
             .arg("--report-file")
             .arg(&report)
             .arg("-r");
-        let (status, mut errors) = run(command)?;
-        let text = generated::read_text(&report).map_err(|e| {
-            errors.push(format!(
-                "ReFrame ({status}) did not produce a readable report: {e}"
-            ));
-            errors.join("\n")
-        })?;
-        let report: Value =
-            serde_json::from_str(&text).map_err(|e| format!("invalid ReFrame report: {e}"))?;
+        let (status, mut errors) = run(command, &interrupted)?;
+        let interrupted = interrupted();
+        let report = match generated::read_text(&report) {
+            Ok(text) => {
+                serde_json::from_str(&text).map_err(|e| format!("invalid ReFrame report: {e}"))?
+            }
+            // A signal during discovery can arrive before ReFrame opens its report.
+            Err(e) if interrupted && e.kind() == io::ErrorKind::NotFound => json!({"runs":[]}),
+            Err(e) => {
+                errors.push(format!(
+                    "ReFrame ({status}) did not produce a readable report: {e}"
+                ));
+                return Err(errors.join("\n"));
+            }
+        };
         let cases = final_cases(&report)?;
         let mut results = Vec::with_capacity(cases.len());
         let mut ran_project_check = false;
@@ -88,6 +97,10 @@ impl Tests {
                     .ok_or("missing check name in ReFrame report")?
             };
             results.push(result(case, name, attempts, dir)?);
+        }
+        let selected = results.len() + tests.len();
+        if interrupted {
+            return Ok(summarize(results, selected, start, timeout, true, errors));
         }
         if !project_checks.is_empty() && !ran_project_check && errors.is_empty() {
             errors.push("ReFrame did not run any checks from easypp/reframe. Check the system, environment and check definitions.".into());
@@ -105,7 +118,6 @@ impl Tests {
         {
             errors.push(format!("ReFrame failed with {status}"));
         }
-        let selected = results.len() + tests.len();
         Ok(summarize(results, selected, start, timeout, false, errors))
     }
 }
@@ -141,32 +153,85 @@ fn final_cases(report: &Value) -> Result<impl ExactSizeIterator<Item = (&Value, 
 // ReFrame 4.7 and 4.11 can exit successfully after an import error. Only
 // the loader warning identifies the missing check. A file absent from the
 // JSON report alone is fine, since it may target a different partition.
-fn run(mut command: Command) -> Result<(ExitStatus, Vec<String>), String> {
+fn run(
+    mut command: Command,
+    interrupted: impl Fn() -> bool,
+) -> Result<(ExitStatus, Vec<String>), String> {
+    // Isolate terminal signals so ReFrame receives one cancellation request.
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command
         .arg("--nocolor")
         .env("PYTHONUNBUFFERED", "1")
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start ReFrame: {e}"))?;
-    let output = forward_output(child.stdout.take().unwrap());
+    let output = forward_output(&mut child, interrupted);
     let status = child
         .wait()
         .map_err(|e| format!("cannot wait for ReFrame: {e}"))?;
-    Ok((status, output?))
+    Ok((
+        status,
+        output.map_err(|e| format!("cannot supervise ReFrame: {e}"))?,
+    ))
 }
 
-fn forward_output(stream: impl Read) -> Result<Vec<String>, String> {
+fn forward_output(child: &mut Child, interrupted: impl Fn() -> bool) -> io::Result<Vec<String>> {
+    let mut pipe = child.stdout.take().unwrap();
+    #[cfg(unix)]
+    super::nonblocking(&pipe)?;
+    let mut buffer = [0; 8192];
+    let mut line = Vec::new();
     let mut errors = Vec::new();
-    for line in io::BufReader::new(stream).split(b'\n') {
-        let mut line = line.map_err(|e| format!("cannot read ReFrame output: {e}"))?;
+    let mut check_warning = |line: &[u8]| {
         if let Some(reason) = line.strip_prefix(b"WARNING: skipping test ") {
             errors.push(format!(
                 "ReFrame skipped test {}",
-                String::from_utf8_lossy(reason)
+                String::from_utf8_lossy(reason).trim_end()
             ));
         }
-        line.push(b'\n');
-        let _ = io::stdout().write_all(&line);
+    };
+    let mut cancelled = false;
+    loop {
+        let done = child.try_wait()?.is_some();
+        if !done && !cancelled && interrupted() {
+            // Let ReFrame cancel scheduler jobs and write the partial report.
+            #[cfg(unix)]
+            {
+                use super::{Pid, Signal, kill_process_group};
+                // On ReFrame 4.7 SIGTERM raises an ordinary Exception, which
+                // can be swallowed by a handler during job submission.
+                kill_process_group(Pid::from_child(child), Signal::INT)?;
+            }
+            #[cfg(windows)]
+            child.kill()?;
+            cancelled = true;
+        }
+        #[cfg(unix)]
+        let read = pipe.read(&mut buffer);
+        #[cfg(windows)]
+        let read = super::read_pipe(&mut pipe, &mut buffer);
+        let n = match read {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
+        if n == 0 {
+            if done {
+                check_warning(&line);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        let _ = io::stdout().write_all(&buffer[..n]);
+        for part in buffer[..n].split_inclusive(|&b| b == b'\n') {
+            line.extend_from_slice(&part[..part.len().min(OUTPUT_LIMIT - line.len())]);
+            if part.ends_with(b"\n") {
+                check_warning(&line);
+                line.clear();
+            }
+        }
     }
     Ok(errors)
 }
@@ -198,6 +263,7 @@ fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestR
     };
     let outcome = match case["result"].as_str() {
         Some("pass" | "xfail") => Outcome::Passed(code),
+        Some("abort" | "fail") if cancelled(case) => Outcome::Interrupted,
         Some("fail") if timed_out => Outcome::TimedOut,
         Some("fail") if phase == Some("setup") || (phase == Some("run") && code.is_none()) => {
             Outcome::Error(reason.unwrap_or("ReFrame job failed to start").into())
@@ -257,6 +323,17 @@ fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestR
         output,
         took: elapsed,
     })
+}
+
+fn cancelled(case: &Value) -> bool {
+    match case["fail_info"]["exc_type"].as_str() {
+        Some("ForceExitError" | "KeyboardInterrupt") => true,
+        Some("AbortTaskError") => matches!(
+            case["fail_reason"].as_str(),
+            Some("aborted due to ForceExitError" | "aborted due to KeyboardInterrupt")
+        ),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
