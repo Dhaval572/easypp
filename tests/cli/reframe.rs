@@ -140,6 +140,10 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     valid_prog_environs = ["*"]
     executable = shlex.quote(os.path.join(os.environ["EASYPP_BIN_DIR"], "solver"))
 
+    @performance_function("units")
+    def value(self):
+        return sn.extractsingle(r"answer=(\d+)", self.stdout, 1, float)
+
     @sanity_function
     def answer(self):
         return sn.assert_found("answer=42", self.stdout)
@@ -172,6 +176,14 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
         fs::read_to_string(p.dir.join("custom.json"))
             .unwrap()
             .contains("CheckSolver")
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join("custom.json")).unwrap()).unwrap();
+    let details = &report["tests"][0]["reframe"];
+    assert_eq!(details["system"], "generic");
+    assert!(
+        details["perfvalues"].to_string().contains("42"),
+        "{details}"
     );
     let frozen = ["--frozen", "build/release/test-build-report.json"];
     let ok = run(&frozen);

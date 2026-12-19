@@ -64,6 +64,7 @@ enum Outcome {
 
 struct TestResult {
     name: String,
+    reframe: Option<serde_json::Value>,
     outcome: Outcome,
     output: Vec<u8>,
     took: Duration,
@@ -230,6 +231,9 @@ impl ResultFile {
                 "duration_ms": result.took.as_millis(),
                 "output": String::from_utf8_lossy(&result.output),
             });
+            if let Some(details) = &result.reframe {
+                test["reframe"] = details.clone();
+            }
             if let Outcome::Error(message) = &result.outcome {
                 errors.push(format!("{}: {message}", result.name));
                 test["error"] = serde_json::json!(message);
@@ -457,6 +461,7 @@ fn run_one(
     };
     TestResult {
         name: test.name,
+        reframe: None,
         outcome,
         output,
         took: start.elapsed(),
@@ -680,8 +685,8 @@ fn describe(code: Option<i32>, signal: Option<i32>) -> String {
         return format!("killed by signal {signal}");
     }
     match code {
+        Some(0) | None => "check failed".into(),
         Some(code) => format!("exit code {code}"),
-        None => "check failed".into(),
     }
 }
 

@@ -152,6 +152,13 @@ fn result(case: &Value, name: &str) -> Result<TestResult, String> {
     };
     Ok(TestResult {
         name: name.into(),
+        reframe: Some(json!({
+            "system": case["system"],
+            "partition": case["partition"],
+            "environment": case["environ"],
+            "job_id": case.get("job_id").unwrap_or(&case["jobid"]),
+            "perfvalues": case["perfvalues"],
+        })),
         outcome,
         output,
         took: elapsed,
