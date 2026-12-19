@@ -76,6 +76,22 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Slurm replay and changing package providers on December 19, 2026
+
+Aion job `16901254` tested the static executable from `e4afd8d` on
+`aion-0243` and `aion-0244`. Four MPI ranks ran the
+[spectral example](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/hpc/mpi/hpc-spectral)
+with `run --release --no-provision -- 103 257 test.h5`. We pinned only
+`toolchain/gompi/2023b`. Easypp discovered FFTW, Szip, HDF5 and xxHash,
+compiled three files and linked once.
+
+After we changed only the Slurm time limit, the second run reused the
+executable and kept `easypp.lock` byte for byte. Both runs reported
+checksum `e065887e2736a630`. We then declared `vcpkg = ["fftw3"]` under
+`[environment.hpc.packages]`. As expected, the offline build requested
+`deps install --environment hpc --release` without replaying the old
+modules or overwriting the lockfile. We did not install vcpkg on Aion.
+
 #### Managed headers and Lmod discovery on December 19, 2026
 
 On Aion, job `16900917` tested the static executable from `27d7012`
