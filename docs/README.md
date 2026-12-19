@@ -11,6 +11,7 @@
 - [CUDA and HPC](hpc.md) covers CUDA builds, Lmod, EasyBuild, MPI, and Slurm.
 - [Firmware, kernel modules, and QEMU](platforms.md) covers bare-metal and cross-target builds.
 - [Releasing easypp](releasing.md) covers the 0.1 support scope, binary installation, and release workflow.
+- [CLI migration guide](compatibility.md#upgrading-pre-10-scripts) maps earlier invocations to the current commands.
 - [1.0 compatibility contract](compatibility.md) describes the project layout, command behavior, and versioned reports.
 - [Building and contributing to easypp](development.md) covers installation from source and testing the workspace.
 

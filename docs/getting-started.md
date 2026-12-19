@@ -48,7 +48,7 @@ Use `easypp test --list` to see the test executables without compiling.
 `easypp test score --list` previews the same name filter used by
 `easypp test score`.
 
-Use `easypp build --test` to compile test executables for a later run.
+Use `easypp build --tests` to compile test executables for a later run.
 This also works with cross-compilation.
 
 ## Grading an assignment

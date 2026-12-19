@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
         ])
         .contains("ARM64 42")
     );
-    let built = p.ok(&["build", "--target", "aarch64-linux-gnu", "--test"]);
+    let built = p.ok(&["build", "--target", "aarch64-linux-gnu", "--tests"]);
     assert!(built.contains("Compiling"), "{built}");
     assert!(!built.contains("running 1 test"), "{built}");
     assert!(
@@ -236,7 +236,7 @@ fn clean_rejects_board_selection_before_removing_outputs() {
     p.write("build/debug/bin/host-program", "existing build");
     let out = p.fails(&["clean", "--board", "mps2-an385"]);
     assert!(
-        out.contains("--board selects firmware for easypp build, run, or info"),
+        out.contains("--board does not apply to easypp clean"),
         "{out}"
     );
     assert!(p.exists("build/debug/bin/host-program"));

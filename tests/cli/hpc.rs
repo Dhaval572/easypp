@@ -717,7 +717,7 @@ esac
     assert!(output.status.success(), "{}", text(&output));
     assert!(p.exists("build/release/lib/libhelper.a"));
 
-    let output = invoke(&["build", "--release", "--test"]);
+    let output = invoke(&["build", "--release", "--tests"]);
     assert!(!output.status.success(), "{}", text(&output));
     assert!(text(&output).contains("Several Lmod modules supply <transform3.h>"));
 }

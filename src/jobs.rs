@@ -90,7 +90,7 @@ impl Jobs {
                 array,
                 program,
             } => {
-                let mut request = build.submission(backend, array, program, env)?;
+                let mut request = build.submission(backend, array, program, env);
                 if request.environment.is_none() {
                     let current = std::env::current_dir().map_err(|e| e.to_string())?;
                     request.environment = invocation_env::assignments(
@@ -124,15 +124,7 @@ impl Jobs {
                 experiment::logs(job.as_deref(), submission.as_deref())
             }
             Action::Cancel { job } => experiment::cancel(&job),
-            Action::Clean { dry_run } => {
-                if build.target.is_some() || build.environment.is_some() {
-                    return Err(
-                        "jobs clean applies to the whole project. Omit --target and --environment."
-                            .into(),
-                    );
-                }
-                experiment::clean(dry_run)
-            }
+            Action::Clean { dry_run } => experiment::clean(dry_run),
         }
     }
 }

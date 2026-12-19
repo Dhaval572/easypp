@@ -453,7 +453,11 @@ fn project_root_can_also_be_the_installation_prefix() {
             .args(["-k", "2", "10"])
             .arg(easypp())
             .current_dir(p.dir.join("src/bin"))
-            .args([action, "--release", "--prefix"]);
+            .arg(action);
+        if action == "install" {
+            command.arg("--release");
+        }
+        command.arg("--prefix");
         if staged {
             command.env("DESTDIR", &p.dir).arg("/");
         } else {
@@ -495,6 +499,10 @@ fn an_explicit_prefix_supports_managed_uninstall() {
             .arg(&prefix);
         command
     };
+    let rejected = uninstall().arg("--release").output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(text(&rejected).contains("--release does not apply"));
+    assert!(prefix.join("bin/demo").exists());
     let rejected = uninstall()
         .env("DESTDIR", project.dir.join("staging"))
         .output()

@@ -8,7 +8,7 @@ mod template_catalog;
 mod tools;
 mod watch;
 
-use clap::{CommandFactory, Parser};
+use clap::CommandFactory;
 use cli::{Actions, BuildArgs, Cli, DependencyAction, ProgramArgs, TestArgs};
 use easypp_build::report::{self, TargetKind};
 use easypp_build::{
@@ -80,10 +80,7 @@ fn run() -> Result<ExitCode, String> {
         command,
         build,
         env,
-    } = Cli::parse_from(std::iter::once(executable).chain(args));
-    if let Err(error) = build.validate_targets(command.as_ref()) {
-        error.exit();
-    }
+    } = Cli::read(std::iter::once(executable).chain(args));
     let Some(action) = command else {
         Cli::command().print_help().map_err(|e| e.to_string())?;
         return Ok(ExitCode::SUCCESS);
@@ -163,9 +160,6 @@ fn run_action(
     }
     #[cfg(target_os = "linux")]
     if let Actions::Uninstall { prefix } = &action {
-        if build.target.is_some() {
-            return Err("use your packaging tool to remove staged cross-target files".into());
-        }
         let destination = install::Destination::resolve(prefix.as_deref())?;
         let current = std::env::current_dir().map_err(|e| e.to_string())?;
         let root = layout::find_root(&current).unwrap_or(current);
@@ -304,7 +298,7 @@ fn run_action(
     );
     let full_build = matches!(action, Actions::Build { .. }) && !selected_build;
     if selected_build && opts.board.is_some() {
-        return Err("--board cannot be combined with --libs, --binaries, or --test".into());
+        return Err("--board cannot be combined with --libs, --binaries, or --tests".into());
     }
     // Ranks with a prepared executable can launch without waiting for a writer.
     #[cfg(target_os = "linux")]
@@ -526,12 +520,8 @@ fn run_action(
         if target.mxe.is_some() && opts.shared {
             return Err("MXE does not support --linkage shared for project libraries. Use the .shared target for MXE dependencies.".into());
         }
-        match action {
-            Actions::Debug(_) => return Err("Cross-target debugging needs QEMU's remote debugger. Use easypp run or test with this target.".into()),
-            Actions::ExportCmake { .. } => return Err("CMake export for cross targets requires a target toolchain file. Build this target with easypp.".into()),
-            Actions::Deps { .. } if target.mxe.is_some() => {},
-            Actions::CudaArch { .. } | Actions::Deps { .. } => return Err("This command is unavailable for cross targets.".into()),
-            _ => {}
+        if matches!(action, Actions::Deps { .. }) && target.mxe.is_none() {
+            return Err("This command is unavailable for cross targets.".into());
         }
     }
 
@@ -625,7 +615,7 @@ fn run_action(
             if test && project.tests.is_empty() {
                 return Err("no tests found".into());
             }
-            // A full project also discovers tests, but only --test builds them.
+            // A full project also discovers tests, but only --tests builds them.
             let targets: Vec<_> = project
                 .targets()
                 .filter(|target| test || target.kind == project::Kind::Bin)

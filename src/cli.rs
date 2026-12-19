@@ -1,4 +1,6 @@
-use clap::{Args, CommandFactory, Parser, Subcommand, error::ErrorKind, value_parser};
+use clap::{
+    Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind, value_parser,
+};
 use easypp_core::{cross, options::Options};
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
@@ -7,8 +9,9 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     version,
+    defer(scope_options),
     about = "Build, run, and test C and C++ projects from their folder layout",
-    after_help = "Start here:\n  easypp new hello\n  cd hello\n  easypp run\n\nFind more help with `easypp help <command>` or `easypp help deps add`."
+    after_help = "Start here:\n  easypp new hello\n  cd hello\n  easypp run\n\nSee `easypp build --help` for build and target options. Find more help with `easypp help <command>` or `easypp help deps add`."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -18,6 +21,81 @@ pub struct Cli {
     /// Load additional environment assignments from a file.
     #[arg(long, global = true, value_name = "FILE")]
     pub env: Option<PathBuf>,
+}
+
+// Clap propagates global arguments before it builds each subcommand. Keep
+// their placement flexible, but only offer applicable options at each level.
+fn scope_options(cmd: clap::Command) -> clap::Command {
+    let name = cmd.get_name().to_owned();
+    cmd.mut_args(|arg| {
+        if !arg.is_global_set() {
+            return arg;
+        }
+        let flag = arg.get_id().as_str();
+        let visible = match name.as_str() {
+            "easypp" => matches!(flag, "release" | "jobs" | "verbose" | "environment"),
+            "new" | "jobs" | "deps" => false,
+            "uninstall" | "fmt" => flag == "env",
+            "clean" => matches!(flag, "env" | "environment" | "target" | "linkage"),
+            "cuda-arch" => matches!(flag, "env" | "environment" | "verbose" | "no_cache"),
+            _ => match flag {
+                "board" => matches!(name.as_str(), "build" | "run" | "info"),
+                "kernel_build" => matches!(name.as_str(), "build" | "kernel-test"),
+                "target" | "sysroot" => {
+                    !matches!(name.as_str(), "debug" | "export-cmake" | "submit")
+                }
+                _ => true,
+            },
+        };
+        arg.hide(!visible)
+    })
+    .mut_subcommands(|sub| {
+        if name == "jobs" && sub.get_name() != "submit" {
+            sub
+        } else {
+            sub.defer(scope_options)
+        }
+    })
+}
+
+impl Cli {
+    pub fn read(args: impl Iterator<Item = OsString>) -> Self {
+        let mut cmd = Self::command();
+        let matches = cmd
+            .try_get_matches_from_mut(args)
+            .unwrap_or_else(|e| e.exit());
+        let (mut current, mut selected) = (&cmd, &matches);
+        while let Some((name, child)) = selected.subcommand() {
+            current = current.find_subcommand(name).unwrap();
+            selected = child;
+        }
+        let cli = Self::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+        if let Err(error) = cli.build.validate_targets() {
+            error.exit();
+        }
+        if cli.command.is_some()
+            && let Some(arg) = current.get_arguments().find(|arg| {
+                arg.is_global_set()
+                    && arg.is_hide_set()
+                    && selected.value_source(arg.get_id().as_str())
+                        == Some(clap::parser::ValueSource::CommandLine)
+            })
+        {
+            let flag = arg.get_long().unwrap();
+            let command = current.get_bin_name().unwrap_or(current.get_name());
+            let message = match (current.get_name(), flag) {
+                ("uninstall", "target") => "Use your packaging tool to remove staged cross-target files.".into(),
+                ("debug", "target") => "Cross-target debugging needs QEMU's remote debugger. Use easypp run or test with this target.".into(),
+                ("export-cmake", "target") => "CMake export for cross targets requires a target toolchain file. Build this target with easypp.".into(),
+                _ => format!("--{flag} does not apply to {command}"),
+            };
+            current
+                .clone()
+                .error(ErrorKind::ArgumentConflict, message)
+                .exit();
+        }
+        cli
+    }
 }
 
 #[derive(Args)]
@@ -37,7 +115,7 @@ pub struct BuildArgs {
     /// Ignore the discovery cache for this invocation.
     #[arg(long, global = true)]
     no_cache: bool,
-    /// Use installed dependencies and modules without provisioning packages or EasyBuild modules.
+    /// Use installed packages and modules only.
     #[arg(long, global = true)]
     pub(crate) no_provision: bool,
     /// Disable AddressSanitizer and UBSan in Debug builds.
@@ -46,9 +124,7 @@ pub struct BuildArgs {
     /// Build project libraries as static archives or shared objects.
     #[arg(long, global = true, default_value = "static", value_enum)]
     linkage: Linkage,
-    /// Cross-compile for a target triple (for example aarch64-linux-gnu,
-    /// x86_64-windows-gnu, or aarch64-apple-darwin); the selected compiler
-    /// validates it. Linux targets run and test under QEMU.
+    /// Cross-compile for a target triple such as aarch64-linux-gnu.
     #[arg(long, global = true, value_name = "TRIPLE")]
     pub(crate) target: Option<String>,
     /// Override the automatically detected target SDK and QEMU runtime root.
@@ -57,8 +133,7 @@ pub struct BuildArgs {
     /// Configured build tree for the target Linux kernel.
     #[arg(long, global = true, value_name = "DIR")]
     kernel_build: Option<PathBuf>,
-    /// Select a bare-metal firmware board: a built-in board such as mps2-an385,
-    /// or one defined in src/firmware/<board>/board.toml.
+    /// Select a built-in or project firmware board.
     #[arg(long, global = true, value_name = "BOARD")]
     board: Option<String>,
 }
@@ -66,7 +141,7 @@ pub struct BuildArgs {
 impl BuildArgs {
     // Clap checks argument relationships separately on each side of the
     // subcommand. Validate global flags once their values have been merged.
-    pub fn validate_targets(&self, action: Option<&Actions>) -> Result<(), clap::Error> {
+    fn validate_targets(&self) -> Result<(), clap::Error> {
         if self.target.is_none() {
             for (name, value) in [
                 ("--sysroot", &self.sysroot),
@@ -80,22 +155,11 @@ impl BuildArgs {
                 }
             }
         }
-        if self.board.is_some() {
-            if self.target.is_some() {
-                return Err(Cli::command().error(
-                    ErrorKind::ArgumentConflict,
-                    "--board cannot be used with --target",
-                ));
-            }
-            if !matches!(
-                action,
-                Some(Actions::Build { .. } | Actions::Run { .. } | Actions::Info { .. })
-            ) {
-                return Err(Cli::command().error(
-                    ErrorKind::ArgumentConflict,
-                    "--board selects firmware for easypp build, run, or info",
-                ));
-            }
+        if self.board.is_some() && self.target.is_some() {
+            return Err(Cli::command().error(
+                ErrorKind::ArgumentConflict,
+                "--board cannot be used with --target",
+            ));
         }
         Ok(())
     }
@@ -117,11 +181,8 @@ impl BuildArgs {
         array: Option<String>,
         program: ProgramArgs,
         env_file: Option<PathBuf>,
-    ) -> Result<easypp_experiments::Submission, String> {
+    ) -> easypp_experiments::Submission {
         use easypp_experiments::{Backend as Runner, Submission};
-        if self.target.is_some() || self.board.is_some() {
-            return Err("submit supports native user-space executables only".into());
-        }
         let mut args = Vec::<OsString>::new();
         for (enabled, flag) in [
             (self.release, "--release"),
@@ -143,7 +204,7 @@ impl BuildArgs {
         args.extend(program.name.iter().map(OsString::from));
         args.push("--".into());
         args.extend(program.args);
-        Ok(Submission {
+        Submission {
             environment: self.environment,
             backend: match backend {
                 None => Runner::Auto,
@@ -156,7 +217,7 @@ impl BuildArgs {
             provision: !self.no_provision,
             args,
             env_file,
-        })
+        }
     }
 }
 
@@ -236,7 +297,7 @@ pub enum Actions {
         #[arg(long)]
         binaries: bool,
         /// Build test executables without running them.
-        #[arg(long, visible_alias = "tests")]
+        #[arg(long = "tests")]
         test: bool,
     },
     /// Build and install programs, libraries, headers, package metadata, and XDG data.
@@ -489,15 +550,13 @@ pub struct ConanArgs {
     /// Ask Conan to build package binaries that are unavailable.
     #[arg(long)]
     build_missing: bool,
-    #[arg(last = true, hide = true, value_parser = ["--build=missing"])]
-    args: Vec<String>,
 }
 
 impl ConanArgs {
-    pub fn into_flags(mut self) -> Vec<String> {
-        if self.build_missing && self.args.is_empty() {
-            self.args.push("--build=missing".into());
-        }
-        self.args
+    pub fn into_flags(self) -> Vec<String> {
+        self.build_missing
+            .then(|| "--build=missing".into())
+            .into_iter()
+            .collect()
     }
 }

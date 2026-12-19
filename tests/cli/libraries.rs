@@ -733,7 +733,7 @@ fn macro_probes_overlap_across_libraries_and_executables() {
     }
     let build = || {
         let out = Command::new(easypp())
-            .args(["build", "--release", "--binaries", "--test", "-j2"])
+            .args(["build", "--release", "--binaries", "--tests", "-j2"])
             .current_dir(&p.dir)
             .env("CC", &compiler)
             .output()

@@ -43,6 +43,30 @@ fn help_exposes_nested_commands_and_command_specific_options() {
     assert!(p.ok(&["test", "--help"]).contains("--timeout"));
     assert!(!p.ok(&["run", "--help"]).contains("--timeout"));
     assert!(p.fails(&["build", "-j0"]).contains("0"));
+    let root = p.ok(&[]);
+    assert!(!root.contains("--kernel-build"));
+    assert!(p.ok(&["build", "--help"]).contains("--kernel-build"));
+    assert!(!p.ok(&["help", "new"]).contains("--release"));
+    assert!(!p.ok(&["jobs", "logs", "--help"]).contains("--jobs"));
+    assert!(p.ok(&["jobs", "submit", "--help"]).contains("--jobs"));
+    assert!(p.ok(&["deps", "add", "--help"]).contains("--target"));
+    for args in [
+        &["--release", "new", "unused"][..],
+        &["new", "unused", "--release"],
+        &["jobs", "logs", "--release"],
+        &["--release", "jobs", "logs"],
+    ] {
+        assert!(p.fails(args).contains("--release does not apply"));
+    }
+    assert!(!p.exists("unused"));
+    for removed in [
+        "init", "doctor", "status", "logs", "submit", "archive", "restore", "cancel", "--watch",
+        "--search", "--new",
+    ] {
+        p.fails(&[removed, "--help"]);
+    }
+    p.fails(&["build", "--test"]);
+    p.fails(&["deps", "install", "--", "--build=missing"]);
 }
 
 #[test]

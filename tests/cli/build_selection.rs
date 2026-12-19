@@ -61,14 +61,14 @@ fn build_selects_libraries_programs_and_tests_without_running_them() {
     assert!(p.exists("build/release/lib/libhelper.a"));
     assert!(!p.exists("build/release/bin/check"));
     assert!(!p.exists("build/release/tests/check"));
-    p.ok(&["build", "--release", "--test", "--report"]);
+    p.ok(&["build", "--release", "--tests", "--report"]);
     assert!(p.exists("build/release/tests/check"));
     assert!(!p.exists("build/release/bin/check"));
     let report = "build/release/build-report.json";
     assert!(!p.exists("test-ran"));
-    p.ok(&["build", "--release", "--test", "--frozen", report]);
+    p.ok(&["build", "--release", "--tests", "--frozen", report]);
     assert!(!p.exists("test-ran"));
-    p.ok(&["build", "--release", "--binaries", "--test", "--report"]);
+    p.ok(&["build", "--release", "--binaries", "--tests", "--report"]);
     assert!(p.exists("build/release/bin/check"));
     let manifest = read_json(p.dir.join(report));
     assert_eq!(manifest["programs"][0]["name"], "check");
@@ -83,13 +83,13 @@ fn build_selects_libraries_programs_and_tests_without_running_them() {
     p.ok(&["build", "--release", "--binaries"]);
     assert!(p.exists("build/release/tests/check"));
     assert!(
-        p.fails(&["build", "--release", "--test"])
+        p.fails(&["build", "--release", "--tests"])
             .contains("would both produce an executable named 'check'")
     );
 
     p.remove("src/tests/check.c");
     p.write("src/bin/check.c", "int main(void) { return 0; }\n");
-    p.ok(&["build", "--release", "--test"]);
+    p.ok(&["build", "--release", "--tests"]);
     assert!(p.exists("build/release/bin/check"));
 
     p.remove("test-ran");
@@ -108,7 +108,7 @@ fn selective_cleanup_preserves_outputs_from_unselected_targets() {
     p.write("src/bin/example.c", "int main(void) { return 0; }\n");
     p.write("src/bin/other.c", "int main(void) { return 0; }\n");
     p.write("src/tests/check.c", "int main(void) { return 0; }\n");
-    p.ok(&["build", "--release", "--binaries", "--test"]);
+    p.ok(&["build", "--release", "--binaries", "--tests"]);
     for path in ["src/libs/helper", "src/bin/example.c", "src/tests/check.c"] {
         p.remove(path);
     }
@@ -142,7 +142,7 @@ fn selective_build_keeps_compile_commands_for_unselected_sources() {
             .map(|entry| (entry["file"].as_str().unwrap().to_owned(), entry))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
-    p.ok(&["build", "--release", "--binaries", "--test"]);
+    p.ok(&["build", "--release", "--binaries", "--tests"]);
     let before = entries();
     assert_eq!(before.len(), 4);
 
@@ -185,7 +185,7 @@ fn named_run_and_debug_skip_unrelated_executable_discovery() {
     p.write("src/bin/main.c", "int main(void) { return 0; }\n");
     p.write("src/bin/unrelated.c", "int main(void) { return 0; }\n");
     p.write("src/tests/check.c", "int main(void) { return 0; }\n");
-    p.ok(&["build", "--release", "--binaries", "--test"]);
+    p.ok(&["build", "--release", "--binaries", "--tests"]);
     p.write("src/bin/unrelated.cpp", "int main() { # }\n");
     p.ok(&["run", "main", "--release"]);
     assert!(p.exists("build/release/bin/unrelated"));

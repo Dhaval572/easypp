@@ -27,10 +27,40 @@ Treat compiled files, cache contents, and their internal directory names as
 disposable. Keep source files and dependency inputs such as `conanfile.txt`
 and `conan.lock` with the project.
 
+## Upgrading pre-1.0 scripts
+
+Use `easypp help COMMAND` for the options each command accepts. Build options
+can appear before or after a command. An option that does not apply to the
+selected command now fails before the project is changed.
+
+| Previous invocation | Current invocation |
+| --- | --- |
+| `easypp init` | `easypp new .` |
+| `easypp --search` | `easypp new --list` |
+| `easypp --new` | `easypp new --example default/cli/hello` |
+| `easypp --new ID` | `easypp new --example ID` |
+| `easypp --watch` | `easypp watch` |
+| `easypp doctor` | `easypp info --check` |
+| `easypp doctor --explain` | `easypp info --explain` |
+| `easypp doctor --board NAME` | `easypp info --board NAME` |
+| `easypp build --test` | `easypp build --tests` |
+| `easypp deps install -- --build=missing` | `easypp deps install --build-missing` |
+| `easypp submit …` | `easypp jobs submit …` |
+| `easypp status [ID]` | `easypp jobs [ID]` |
+| `easypp logs [ID]` | `easypp jobs logs [ID]` |
+| `easypp cancel ID` | `easypp jobs cancel ID` |
+| `easypp archive ID` | `easypp jobs archive ID` |
+| `easypp restore FILE` | `easypp jobs restore FILE` |
+| `easypp clean --unused` | `easypp jobs clean` |
+
+`easypp new hello` uses the built-in starter without network access.
+`easypp info` lists the project targets and their dependencies.
+`easypp jobs` covers both local and Slurm jobs on Linux.
+
 ## Command-line automation
 
 Use `easypp build`, `run`, and `test` for the default workflow. Use
-`build --libs`, `--binaries`, and `--test` to select build products.
+`build --libs`, `--binaries`, and `--tests` to select build products.
 Pass program or test arguments after `--`.
 
 - `build` returns zero on success and a nonzero status on failure.

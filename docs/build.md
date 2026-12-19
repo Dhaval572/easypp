@@ -580,7 +580,7 @@ executable. Build it with `easypp build --binaries` using the same profile,
 target, and linkage. Easypp keeps already built programs available throughout
 the test run, including during a concurrent clean.
 
-Use `easypp build --libs`, `easypp build --binaries`, or `easypp build --test`
+Use `easypp build --libs`, `easypp build --binaries`, or `easypp build --tests`
 to select user-space targets. You can combine the flags. Binaries and tests
 also build project libraries. Selective builds remove stale outputs from
 the selected categories and preserve outputs from unselected executables.
@@ -588,9 +588,9 @@ Existing sources in unselected categories keep their last compile commands
 in `compile_commands.json`. Shared module caches are cleaned on a full build.
 Automatic Lmod and EasyBuild discovery follows the build selection. The
 Conan recipe and the selected module stack still apply to the whole project.
-`--test` compiles test executables without starting them, so cross-target
+`--tests` compiles test executables without starting them, so cross-target
 tests can be built before an emulator is available. `easypp test` discovers
-the same categories as `build --test` and runs the matching tests. Use
+the same categories as `build --tests` and runs the matching tests. Use
 `easypp test --report` to record the arguments and timeout for frozen grading.
 The native runner works without ReFrame. See [Testing with ReFrame](hpc.md#testing-with-reframe)
 to run the same tests through a cluster launcher or add MPI and performance checks.
