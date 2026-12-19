@@ -223,8 +223,9 @@ fn run_action(
     ) {
         let root = layout::find_root(&invoked_from)?;
         opts.lock_project(&root)?;
-        if let Actions::Doc { config } = action {
-            documentation::generate(&opts, &root, config.as_deref()).map_err(|e| e.to_string())?;
+        if let Actions::Doc { config, tests } = action {
+            documentation::generate(&opts, &root, config.as_deref(), tests)
+                .map_err(|e| e.to_string())?;
             return Ok(ExitCode::SUCCESS);
         }
         if let Actions::Fmt { check } = action {

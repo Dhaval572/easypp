@@ -32,18 +32,26 @@ fn run(root: &Path, cmd: &mut Command) -> io::Result<()> {
 
 // Let Doxygen select file types, but resolve Easypp's patterns with the
 // same path and ancestor semantics as a build. Never traverse linked folders.
-fn default_inputs(root: &Path) -> io::Result<String> {
+fn default_inputs(root: &Path, tests: bool) -> io::Result<String> {
     if root.join("src").is_symlink() {
         return Err(Error::other("cannot document a linked src directory"));
     }
     let inputs = [BIN_DIR, LIBS_DIR, TESTS_DIR, KERNEL_DIR, FIRMWARE_DIR]
         .into_iter()
+        .filter(|dir| !tests || *dir == TESTS_DIR)
         .filter(|dir| root.join(dir).is_dir() && !root.join(dir).is_symlink())
         .collect::<Vec<_>>();
     if inputs.is_empty() {
-        return Err(Error::other("no project source directories to document"));
+        return Err(Error::other(if tests {
+            "no src/tests directory to document"
+        } else {
+            "no project source directories to document"
+        }));
     }
     let mut settings = format!("INPUT = {}\n", inputs.join(" "));
+    if tests {
+        settings.push_str("EXTRACT_PRIVATE = YES\n");
+    }
     let rules = project_config::read(root).map_err(Error::other)?.exclude;
     if rules.is_empty() {
         return Ok(settings);
@@ -79,12 +87,19 @@ fn default_inputs(root: &Path) -> io::Result<String> {
     Ok(settings)
 }
 
+#[derive(PartialEq)]
+enum Output {
+    Api,
+    Tests,
+    Xml,
+}
+
 fn doxygen(
     mut cmd: Command,
     root: &Path,
     stage: &Path,
     config: Option<&Path>,
-    html: bool,
+    output: Output,
 ) -> io::Result<()> {
     let mut settings = if let Some(path) = config {
         cmd.env("EASYPP_DOXYFILE", path);
@@ -97,19 +112,19 @@ fn doxygen(
              FILE_PATTERNS += *.cu *.cuh *.tcc *.tpp\n\
              EXTENSION_MAPPING += cu=C++ cuh=C++ tcc=C++ tpp=C++\n\
              QUIET = YES\nHAVE_DOT = NO\nGENERATE_LATEX = NO\n",
-            default_inputs(root)?
+            default_inputs(root, output == Output::Tests)?
         )
     };
     // Use a generated, project-relative path so checkout names are never config syntax.
-    let output = stage
+    let directory = stage
         .strip_prefix(root)
         .unwrap()
         .to_string_lossy()
         .replace('\\', "/");
     settings.push_str(&format!(
-        "OUTPUT_DIRECTORY = {output}\nGENERATE_XML = YES\nXML_OUTPUT = xml\n\
+        "OUTPUT_DIRECTORY = {directory}\nGENERATE_XML = YES\nXML_OUTPUT = xml\n\
          GENERATE_HTML = {}\nHTML_OUTPUT = html\n",
-        if html { "YES" } else { "NO" }
+        if output == Output::Xml { "NO" } else { "YES" }
     ));
     let file = stage.join("Doxyfile");
     fs::write(&file, settings)?;
@@ -159,12 +174,13 @@ fn select(config: Option<&Path>) -> io::Result<Generator<'_>> {
     }
 }
 
-pub fn generate(opts: &Options, root: &Path, config: Option<&Path>) -> io::Result<()> {
+pub fn generate(opts: &Options, root: &Path, config: Option<&Path>, tests: bool) -> io::Result<()> {
     let config = config.map(std::path::absolute).transpose()?;
     let generator = select(config.as_deref())?;
     let build = root.join(BUILD_DIR);
     generated::ensure_ignored_directory(&build)?;
-    let dest = build.join("doc");
+    let name = if tests { "doc-tests" } else { "doc" };
+    let dest = build.join(name);
     let previous = generated::directory_exists(&dest)?;
     let scratch = tempfile::tempdir_in(&build)?;
     let stage = scratch.path().join("doc");
@@ -183,7 +199,13 @@ pub fn generate(opts: &Options, root: &Path, config: Option<&Path>) -> io::Resul
             extractor,
             source,
         } => {
-            doxygen(opts.build_command(extractor), root, &stage, None, false)?;
+            doxygen(
+                opts.build_command(extractor),
+                root,
+                &stage,
+                None,
+                Output::Xml,
+            )?;
             run(
                 root,
                 opts.build_command(builder)
@@ -195,7 +217,8 @@ pub fn generate(opts: &Options, root: &Path, config: Option<&Path>) -> io::Resul
             )?;
         }
         Generator::Doxygen(tool, config) => {
-            doxygen(opts.build_command(tool), root, &stage, config, true)?
+            let output = if tests { Output::Tests } else { Output::Api };
+            doxygen(opts.build_command(tool), root, &stage, config, output)?
         }
     }
     if !fs::read_dir(&html)?
@@ -220,6 +243,6 @@ pub fn generate(opts: &Options, root: &Path, config: Option<&Path>) -> io::Resul
         }
         return Err(e);
     }
-    ui::status("Generated", "build/doc/html/");
+    ui::status("Generated", &format!("{BUILD_DIR}/{name}/html/"));
     Ok(())
 }

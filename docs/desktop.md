@@ -11,6 +11,8 @@
     `Q_OBJECT` gets `<name>.moc`, for `#include "<name>.moc"` at its end.
     The compiler's predefined macros are available to moc, so guards such
     as `#ifdef __linux__` work in these headers.
+  - [Document Qt Test slots](build.md#test-documentation) with `easypp doc --tests`.
+    Run the tests separately with `easypp test`.
   - **uic**: `form.ui` gives `ui_form.h`, generated before anything compiles.
   - **rcc**: `res.qrc` gives `qrc_res.cpp`. For a library, the resources are
     linked straight into each program that uses it (in a static archive they

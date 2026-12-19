@@ -178,6 +178,40 @@ fn sphinx_renders_cpp_and_preserves_previous_site_on_failure() {
 }
 
 #[test]
+fn test_reference_includes_private_qt_slots_without_replacing_the_api() {
+    if !have("doxygen") {
+        return;
+    }
+    let p = Project::temporary("doc-qt-test");
+    p.write("src/libs/money/money.hpp", HEADER);
+    p.ok(&["doc"]);
+    let index = p.dir.join("build/doc/xml/index.xml");
+    let api = fs::read_to_string(&index).unwrap();
+    assert!(p.fails(&["doc", "--tests"]).contains("src/tests"));
+    p.fails(&["doc", "--tests", "--config", "Doxyfile"]);
+    p.write(
+        "src/tests/checkout.cpp",
+        r#"#include <QTest>
+class CheckoutTest : public QObject {
+    Q_OBJECT
+private slots:
+    /// Verify that an empty cart costs nothing.
+    void emptyCart() { QCOMPARE(total(0), 0); }
+};
+QTEST_MAIN(CheckoutTest)
+"#,
+    );
+    p.ok(&["doc", "--tests"]);
+    let page =
+        fs::read_to_string(p.dir.join("build/doc-tests/html/classCheckoutTest.html")).unwrap();
+    assert!(page.contains("emptyCart") && page.contains("empty cart costs nothing"));
+    let tests = fs::read_to_string(p.dir.join("build/doc-tests/xml/index.xml")).unwrap();
+    assert!(!tests.contains("money.hpp"));
+    assert_eq!(fs::read_to_string(index).unwrap(), api);
+    assert!(!p.exists("compile_commands.json"));
+}
+
+#[test]
 fn qdoc_extracts_page_from_cpp_comment() {
     if !have("qdoc6") && !have("qdoc") {
         return;

@@ -346,6 +346,25 @@ controls its own inputs.
 The default also parses CUDA sources (`.cu` and `.cuh`) and template definitions
 (`.tcc` and `.tpp`) as C++. No compiler or dependency installation is required.
 
+#### Test documentation
+
+Use `easypp doc --tests` to document `src/tests` with Doxygen. This includes
+private members such as Qt Test slots. Put a documentation comment above the
+slot to describe the behavior it checks.
+
+```cpp
+private slots:
+    /// An empty cart costs nothing.
+    void emptyCart() { QCOMPARE(total(0), 0); }
+```
+
+Open `build/doc-tests/html/index.html` or read the XML in `build/doc-tests/xml`.
+This command keeps `build/doc` intact and does not compile or run tests.
+Use `easypp test` to run them. The `--tests` option uses the built-in
+Doxygen configuration and cannot be combined with `--config`.
+
+#### Project documentation settings
+
 Pass `--config FILE` to use a project's own settings. The filename selects
 the generator. Only use configurations you trust. Sphinx runs Python code
 and Doxygen configurations can specify external commands.
@@ -378,8 +397,9 @@ Checkout
 ```
 
 Run `easypp doc --config docs/conf.py`. Easypp gives Sphinx the path to
-the new XML for this run. Each successful invocation replaces `build/doc`.
-A generator failure or an empty Doxygen index leaves the previous site in place. `easypp clean` removes it.
+the new XML for this run. Each successful invocation replaces only the selected site.
+A generator failure or an empty Doxygen index leaves the previous site in place.
+`easypp clean` removes both sites.
 
 ### Project catalog
 
