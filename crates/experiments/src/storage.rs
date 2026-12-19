@@ -1,7 +1,7 @@
 //! Storage accounting and cleanup for project-local experiments.
 use super::*;
 use easypp_hpc::objects;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 // Submissions and workers can overlap. Collection must never race publication
 // or remove a workspace between preparation and launching a running task.
@@ -12,6 +12,8 @@ pub(super) fn lease(history: &Path) -> io::Result<fs::File> {
 }
 
 const MARKER: &str = "build/.easypp-experiment-cache";
+const PENDING: &str = ".pending-";
+const NONCE_LEN: usize = 8;
 const DAY: std::time::Duration = std::time::Duration::from_secs(86400);
 
 fn recent(path: &Path, age: std::time::Duration) -> bool {
@@ -27,6 +29,18 @@ pub(super) fn mark_build(root: &Path, key: &str) -> io::Result<()> {
         generated::publish(&marker, key, true)?;
     }
     Ok(())
+}
+
+// Always hold the history lease until publication. If the worker is killed,
+// collection can then recognize the partial tree before it pins any inputs.
+pub(super) fn stage_build(cache: &Path, key: &str) -> io::Result<tempfile::TempDir> {
+    let temp = tempfile::Builder::new()
+        .prefix(&format!("{key}{PENDING}"))
+        .rand_bytes(NONCE_LEN)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(cache)?;
+    mark_build(temp.path(), key)?;
+    Ok(temp)
 }
 
 pub(super) fn hex_key(key: &str) -> bool {
@@ -76,6 +90,33 @@ fn visit_files(dir: &Path, visit: &mut impl FnMut(fs::Metadata)) -> io::Result<(
         }
     }
     Ok(())
+}
+
+#[test]
+fn interrupted_builds_release_their_links_only_after_workers_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path();
+    let cache = history.join("builds");
+    fs::create_dir(&cache).unwrap();
+    let guard = lease(history).unwrap();
+    let key = "a".repeat(64);
+    let temp = stage_build(&cache, &key).unwrap().keep();
+    let object = objects::open(history).unwrap().join(format!("{key}.400"));
+    fs::write(&object, "input").unwrap();
+    fs::hard_link(&object, temp.join("input")).unwrap();
+    let unmarked = cache.join(format!("{key}.pending-12345678"));
+    fs::create_dir(&unmarked).unwrap();
+    let published = cache.join(&key);
+    mark_build(&published, &key).unwrap();
+
+    remove_unused(history, false, false).unwrap();
+    assert!(temp.exists() && object.exists());
+    drop(guard);
+    remove_unused(history, true, false).unwrap();
+    assert!(temp.exists() && object.exists());
+    remove_unused(history, false, true).unwrap();
+    assert!(!temp.exists() && !object.exists());
+    assert!(published.exists() && unmarked.exists());
 }
 
 #[test]
@@ -177,10 +218,20 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
     if generated::directory_exists(&cache)? {
         for entry in fs::read_dir(cache)? {
             let entry = entry?;
-            let key = entry.file_name();
-            let Some(key) = key.to_str().filter(|s| hex_key(s)) else {
-                continue;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let (key, staging) = match name.split_once(PENDING) {
+                Some((key, suffix))
+                    if suffix.len() == NONCE_LEN
+                        && suffix.bytes().all(|c| c.is_ascii_alphanumeric()) =>
+                {
+                    (key, true)
+                }
+                _ => (name, false),
             };
+            if !hex_key(key) {
+                continue;
+            }
             let root = entry.path();
             let marker = root.join(MARKER);
             if !entry.file_type()?.is_dir()
@@ -190,7 +241,7 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
                     .symlink_metadata()
                     .is_ok_and(|m| m.is_file() && m.len() == 64)
                 || fs::read_to_string(&marker)? != key
-                || (automatic && recent(&marker, 30 * DAY))
+                || (automatic && !staging && recent(&marker, 30 * DAY))
             {
                 continue;
             }

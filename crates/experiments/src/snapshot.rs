@@ -261,9 +261,7 @@ fn workspace(job: &Job, dir: &Path, base: &Path) -> io::Result<(PathBuf, String)
         let lock = fs::File::from(generated::open_directory(&bundle, false)?);
         lock.lock()?;
         if !generated::directory_exists(&root)? {
-            let temp = tempfile::Builder::new()
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir_in(&cache)?;
+            let temp = storage::stage_build(&cache, &key)?;
             for (path, kind) in &entries {
                 let dest = temp.path().join(path);
                 if kind.is_dir() {
