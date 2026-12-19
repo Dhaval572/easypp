@@ -190,6 +190,18 @@ and use separate workspaces when its identity is unavailable. The regular
 builder checks compiled dependencies on the first build for a submission.
 Changes to any snapshot inputs, including datasets, can trigger a new build.
 
+### Sharing a project on GPFS
+
+On Linux GPFS mounts, Easypp uses open file description locks on regular
+files to coordinate builds, history updates and cleanup across nodes.
+Keep the hidden `.easypp.lock` files in place. Processes sharing a project
+need read and write access to its lock file. The visible `easypp.lock`
+contains dependency choices and serves a different purpose.
+
+When upgrading, let jobs started with older workers finish before running
+cleanup. Those workers used locks that only coordinated processes on the
+same node on the tested GPFS mounts. See the [two-node results](compatibility.md#shared-gpfs-storage-on-december-19-2026).
+
 ### Measuring and reclaiming space
 
 ```sh

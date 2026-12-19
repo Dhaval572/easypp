@@ -76,6 +76,53 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Shared GPFS storage on December 19, 2026
+
+Iris and Aion share one GPFS filesystem. These results cover two clusters
+on the same storage system. We used the static Linux x86-64 binary.
+
+| Cluster | Two-node test | Nodes | Slurm preparation | Native array | Import from peer |
+| --- | --- | --- | --- | --- | --- |
+| Iris | `6552469` | `iris-139`, `iris-142` | `6552456` | `6552457` | `6552465` |
+| Aion | `16907234` | `aion-0327`, `aion-0328` | `16906846` | `16906848` | `16907019` |
+
+The [two-node test](../tests/benchmarks/shared-history.py) with `79bbfd6`
+started independent local workers inside a Slurm allocation. The second
+node saw the first worker running, skipped cleanup while it was active,
+and waited for the build lock. Each pair compiled and linked once. Both
+nodes verified private results and a shared input inode. One node archived
+and removed its peer's submission. The peer cleaned the cache, restored
+the archive and verified its result.
+
+Aion reported Linux device numbers 51 and 55 for the same GPFS inode.
+With `40a65a7`, job `16906987` compiled twice on that pair. Using the
+filesystem ID in persistent build stamps eliminated the second build.
+Run the test from the repository root on two nodes with matching CPUs,
+compilers and environments. Use a fresh shared directory for each run.
+
+```sh
+work=$(mktemp -d "$HOME/easypp-test.XXXXXXXX")
+srun -N2 -n2 --ntasks-per-node=1 --kill-on-bad-exit=1 \
+  python3 tests/benchmarks/shared-history.py /path/to/easypp "$work"
+```
+
+The native Slurm arrays used `40a65a7` and `--array 0-2%2`. All six tasks
+completed. Each array used two nodes and one preparation build. Each
+cluster restored the other cluster's archive and verified all three
+task indices, hostnames, arguments containing a space, logs and final states.
+
+The [history benchmark](../tests/benchmarks/slurm-history.py) ran with
+`40a65a7` and Python 3.12 on one compute node per cluster. It generated
+synthetic records for 100 and 1,000 tasks and verified every restored log
+and result. The table shows 1,000 tasks. Repeated queries are medians of
+three runs. Compaction, archive with removal and restore are single
+observations. The two-node tests ran concurrently with these measurements.
+
+| Cluster | Job | First full query | Repeated full query | Storage scan | Archive and remove | Restore |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Iris | `6552452` | 269.68 ms | 8.43 ms | 32.13 ms | 1,331.68 ms | 1,458.39 ms |
+| Aion | `16906720` | 251.49 ms | 7.70 ms | 21.08 ms | 945.36 ms | 920.22 ms |
+
 #### ReFrame inside a two-node allocation on December 19, 2026
 
 Aion job `16902551` ran Easypp from `096f42d` on `aion-[0243-0244]` with
@@ -263,7 +310,7 @@ outside the submission directory were excluded from the entry counts.
 After restore, the driver checked every result and log and compared the
 last task's provenance with the original, allowing for the restored flag.
 The checks ran outside the timed operations. Real datasets may compress
-very differently, and shared filesystem performance remains unmeasured.
+very differently. See the December 19 GPFS measurements above for shared storage.
 
 ```sh
 python3 tests/benchmarks/slurm-history.py /path/to/easypp \
