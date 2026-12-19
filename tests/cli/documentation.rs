@@ -52,6 +52,22 @@ fn doxygen_extracts_own_headers_and_only_reads_explicit_config() {
 }
 
 #[test]
+fn an_empty_doxygen_run_keeps_the_last_successful_site() {
+    if !have("doxygen") {
+        return;
+    }
+    let p = Project::temporary("doc-empty");
+    p.write("src/libs/money/money.hpp", HEADER);
+    p.ok(&["doc"]);
+    p.remove("src/libs/money/money.hpp");
+    let error = p.fails(&["doc"]);
+    assert!(error.contains("nothing to document"), "{error}");
+    let xml = fs::read_to_string(p.dir.join("build/doc/xml/index.xml")).unwrap();
+    assert!(xml.contains("total"));
+    assert!(p.exists("build/doc/html/index.html"));
+}
+
+#[test]
 fn sphinx_renders_cpp_and_preserves_previous_site_on_failure() {
     if !have("doxygen")
         || !have("sphinx-build")

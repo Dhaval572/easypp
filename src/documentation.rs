@@ -66,8 +66,13 @@ fn doxygen(
     fs::write(&file, settings)?;
     run(root, cmd.arg(&file))?;
     fs::remove_file(file)?;
-    if !stage.join("xml/index.xml").is_file() {
-        return Err(Error::other("Doxygen produced no XML index"));
+    // Doxygen can exit successfully and write an empty site for missing inputs.
+    let index = generated::read_text(&stage.join("xml/index.xml"))
+        .map_err(|e| Error::other(format!("cannot read Doxygen XML index: {e}")))?;
+    if !index.contains("<compound ") {
+        return Err(Error::other(
+            "Doxygen found nothing to document. Check the source files and Doxygen input settings.",
+        ));
     }
     Ok(())
 }

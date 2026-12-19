@@ -375,7 +375,7 @@ Checkout
 
 Run `easypp doc --config docs/conf.py`. Easypp gives Sphinx the path to
 the new XML for this run. Each successful invocation replaces `build/doc`.
-A generator failure leaves the previous site in place. `easypp clean` removes it.
+A generator failure or an empty Doxygen index leaves the previous site in place. `easypp clean` removes it.
 
 ### Project catalog
 
