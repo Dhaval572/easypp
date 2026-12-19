@@ -335,7 +335,7 @@ mod tests {
         };
         let parsed = parse(&["new", "--example", "hpc/cuda/life", "demo"]).unwrap();
         assert!(
-            matches!(parsed.command, Some(Actions::New { example: Some(id), name: Some(dir), .. }) if id == "hpc/cuda/life" && dir == "demo")
+            matches!(parsed.command, Actions::New { example: Some(id), name: Some(dir), .. } if id == "hpc/cuda/life" && dir == "demo")
         );
         assert!(parse(&["new", "--example", "hpc/cuda/life"]).is_ok());
         assert!(parse(&["new", "--list"]).is_ok());

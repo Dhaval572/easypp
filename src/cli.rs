@@ -15,7 +15,7 @@ use std::path::PathBuf;
 )]
 pub struct Cli {
     #[command(subcommand)]
-    pub command: Option<Actions>,
+    pub command: Actions,
     #[command(flatten)]
     pub build: BuildArgs,
     /// Load additional environment assignments from a file.
@@ -103,14 +103,12 @@ impl Cli {
         if let Err(error) = cli.build.validate_targets() {
             error.exit();
         }
-        if cli.command.is_some()
-            && let Some(arg) = current.get_arguments().find(|arg| {
-                arg.is_global_set()
-                    && arg.is_hide_set()
-                    && selected.value_source(arg.get_id().as_str())
-                        == Some(clap::parser::ValueSource::CommandLine)
-            })
-        {
+        if let Some(arg) = current.get_arguments().find(|arg| {
+            arg.is_global_set()
+                && arg.is_hide_set()
+                && selected.value_source(arg.get_id().as_str())
+                    == Some(clap::parser::ValueSource::CommandLine)
+        }) {
             let flag = arg.get_long().unwrap();
             let command = current.get_bin_name().unwrap_or(current.get_name());
             let message = match (current.get_name(), flag) {
@@ -127,7 +125,7 @@ impl Cli {
         }
         // Resolve the test mode after global options on both sides of
         // the command have been merged, before opening any output files.
-        if let Some(Actions::Test(args)) = &mut cli.command {
+        if let Actions::Test(args) = &mut cli.command {
             if cli.build.kernel_build.is_some() {
                 if args.backend.is_some()
                     || args.filter.is_some()
@@ -140,10 +138,10 @@ impl Cli {
                     current.clone().error(ErrorKind::ArgumentConflict,
                         "--kernel-build selects a QEMU module test. Use --program and --timeout to configure the guest.").exit();
                 }
-                cli.command = Some(Actions::KernelTest {
+                cli.command = Actions::KernelTest {
                     program: args.program.take(),
                     timeout: args.timeout.unwrap_or(120),
-                });
+                };
             } else if args.program.is_some() {
                 current
                     .clone()

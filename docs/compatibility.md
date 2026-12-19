@@ -60,6 +60,9 @@ selected command now fails before the project is changed.
 
 ## Command-line automation
 
+Running `easypp` alone prints help and succeeds. Supplying build options without
+a command, such as `easypp --release`, returns a usage error.
+
 Use `easypp build`, `run`, and `test` for the default workflow. Use
 `build --libs`, `--binaries`, and `--tests` to select build products.
 Pass program or test arguments after `--`.

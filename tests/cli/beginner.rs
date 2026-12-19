@@ -27,6 +27,15 @@ fn refuses_sudo_before_touching_the_project() {
 fn help_exposes_nested_commands_and_command_specific_options() {
     let p = Project::new("help");
     assert!(p.ok(&[]).contains("easypp help deps add"));
+    for flags in [
+        &["--release"][..],
+        &["--env", "missing.env"],
+        &["--target", "arm-none-eabi"],
+    ] {
+        let out = p.run(flags);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+        assert!(text(&out).contains("subcommand"), "{}", text(&out));
+    }
     let dependencies = p.ok(&["deps", "--help"]);
     assert!(dependencies.contains("add") && dependencies.contains("install"));
     let add = p.ok(&["help", "deps", "add"]);

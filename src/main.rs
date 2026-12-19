@@ -77,15 +77,15 @@ fn run() -> Result<ExitCode, String> {
         return experiment::worker(args.collect()).map_err(|e| e.to_string());
     }
     let reapplied = args.next_if_eq(invocation_env::REEXEC_ARGUMENT).is_some();
+    if args.peek().is_none() {
+        Cli::command().print_help().map_err(|e| e.to_string())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let Cli {
-        command,
+        command: action,
         build,
         env,
     } = Cli::read(std::iter::once(executable).chain(args));
-    let Some(action) = command else {
-        Cli::command().print_help().map_err(|e| e.to_string())?;
-        return Ok(ExitCode::SUCCESS);
-    };
     if let Actions::New {
         name,
         example,
