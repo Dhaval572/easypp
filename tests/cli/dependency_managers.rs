@@ -1055,6 +1055,27 @@ helper = {path="../helper"}
     );
     let conf = fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
     assert!(conf.contains("spack = [\"zlib\", \"fmt\"]"), "{conf}");
+    p.remove("build/deps/vcpkg.json");
+    let missing = run(&[
+        "build",
+        "--release",
+        "--environment",
+        "local",
+        "--no-provision",
+    ])
+    .env("EASYPP_ENVIRONMENT", "hpc")
+    .output()
+    .unwrap();
+    assert!(
+        !missing.status.success()
+            && text(&missing).contains("easypp deps install --environment local --release"),
+        "{}",
+        text(&missing)
+    );
+    ok(
+        run(&["deps", "install", "--environment", "local", "--release"])
+            .env("EASYPP_ENVIRONMENT", "hpc"),
+    );
     p.remove("tools/spack");
     ok(run(&[
         "build",
@@ -1080,7 +1101,9 @@ helper = {path="../helper"}
         .output()
         .unwrap();
     assert!(
-        !stale.status.success() && text(&stale).contains("Spack"),
+        !stale.status.success()
+            && text(&stale).contains("Spack")
+            && text(&stale).contains("easypp deps install --environment hpc"),
         "{}",
         text(&stale)
     );

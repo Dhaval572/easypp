@@ -269,6 +269,11 @@ pub fn require_installed(root: &Path, opts: &Options) -> Result<(), String> {
         }
         if !ready(root, opts)? {
             let release = if opts.release { " --release" } else { "" };
+            let environment = opts
+                .environment
+                .as_deref()
+                .map(|name| format!(" --environment {name}"))
+                .unwrap_or_default();
             let target = opts
                 .cross
                 .as_ref()
@@ -280,7 +285,7 @@ pub fn require_installed(root: &Path, opts: &Options) -> Result<(), String> {
                 "Provisioning is disabled by --no-provision. "
             };
             return Err(format!(
-                "{disabled}{} metadata is missing or out of date. Run `easypp deps install{target}{release}`.",
+                "{disabled}{} metadata is missing or out of date. Run `easypp deps install{target}{environment}{release}`.",
                 name(kind())
             ));
         }

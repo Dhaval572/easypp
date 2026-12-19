@@ -370,13 +370,10 @@ fn check_conan(root: &Path, opts: &Options) -> bool {
         ui::error("Conan 2 is missing. Install Conan 2, pipx, or uv.");
         ok = false;
     }
-    if ready.is_ok() {
-        ui::status("Found", "Conan dependency metadata");
-    } else if ok {
-        ui::warn(&format!(
-            "Conan dependencies for {} need installation. easypp build will install them.",
-            opts.profile()
-        ));
+    match ready {
+        Ok(()) => ui::status("Found", "Conan dependency metadata"),
+        Err(error) if ok => ui::warn(&error),
+        Err(_) => {}
     }
     ok
 }
