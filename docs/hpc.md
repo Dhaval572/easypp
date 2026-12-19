@@ -302,8 +302,11 @@ Slurm can round a requested limit up to whole minutes. For example, on
 Aion a 20-second request became a one-minute limit. A portable test using
 ReFrame's `slurm` scheduler must reach `COMPLETED` and exit with code zero
 to pass. A job that reaches `TIMEOUT` has `outcome: "timed_out"` even when
-Slurm records exit code zero. The JSON field `reframe.job_state` keeps the
-scheduler state when ReFrame reports it.
+Slurm records exit code zero. A job cancelled directly in Slurm counts
+as `interrupted`. If a job runs out of memory, loses its node, fails to
+boot or misses its scheduling deadline, Easypp reports an execution error
+during the run. The JSON field `reframe.job_state` keeps the scheduler
+state when ReFrame reports it.
 
 For MPI layouts, output checks or performance measurements, add Python
 checks under `easypp/reframe/`. See the [two-node hybrid check](../tests/fixtures/mpi-openmp/easypp/reframe/hybrid.py).

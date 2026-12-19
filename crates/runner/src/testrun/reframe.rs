@@ -256,21 +256,28 @@ fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestR
         .and_then(|v| v.try_into().ok());
     let reason = case["fail_reason"].as_str();
     let phase = case["fail_phase"].as_str();
-    // ReFrame 4.7 reports timeouts in the reason, without job_state.
-    let timed_out = match case["job_state"].as_str() {
-        Some(state) => state == "TIMEOUT",
-        None => phase == Some("run") && reason.is_some_and(|s| s.contains("job timed out")),
-    };
-    let outcome = match case["result"].as_str() {
-        Some("pass" | "xfail") => Outcome::Passed(code),
-        Some("abort" | "fail") if cancelled(case) => Outcome::Interrupted,
-        Some("fail") if timed_out => Outcome::TimedOut,
-        Some("fail") if phase == Some("setup") || (phase == Some("run") && code.is_none()) => {
+    let verdict = case["result"]
+        .as_str()
+        .ok_or_else(|| format!("missing ReFrame result for {name}"))?;
+    let outcome = match (verdict, case["job_state"].as_str()) {
+        ("pass" | "xfail", _) => Outcome::Passed(code),
+        ("abort" | "fail", Some("CANCELLED")) => Outcome::Interrupted,
+        ("abort" | "fail", _) if cancelled(case) => Outcome::Interrupted,
+        ("fail", Some("TIMEOUT")) => Outcome::TimedOut,
+        // Older project checks can report a timeout without job_state.
+        ("fail", None)
+            if phase == Some("run") && reason.is_some_and(|s| s.contains("job timed out")) =>
+        {
+            Outcome::TimedOut
+        }
+        ("fail", Some(state @ ("OUT_OF_MEMORY" | "NODE_FAIL" | "BOOT_FAIL" | "DEADLINE"))) => {
+            Outcome::Error(format!("scheduler reported {state}"))
+        }
+        ("fail", _) if phase == Some("setup") || (phase == Some("run") && code.is_none()) => {
             Outcome::Error(reason.unwrap_or("ReFrame job failed to start").into())
         }
-        Some("fail" | "xpass") => Outcome::Failed { code, signal: None },
-        Some(other) => Outcome::Error(format!("ReFrame reported {other}")),
-        None => return Err(format!("missing ReFrame result for {name}")),
+        ("fail" | "xpass", _) => Outcome::Failed { code, signal: None },
+        _ => Outcome::Error(format!("ReFrame reported {verdict}")),
     };
     let mut output = Vec::new();
     if !matches!(outcome, Outcome::Passed(_)) {
@@ -311,7 +318,7 @@ fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestR
         name: name.into(),
         reframe: Some(json!({
             "attempts": attempts,
-            "result": case["result"],
+            "result": verdict,
             "fail_phase": phase,
             "system": case["system"],
             "partition": case["partition"],

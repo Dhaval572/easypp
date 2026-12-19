@@ -187,14 +187,14 @@ exec "$@"
 }
 
 #[test]
-fn reframe_batch_tests_request_their_own_cpu_count_and_detect_slurm_timeouts() {
+fn reframe_batch_tests_request_one_cpu_and_check_slurm_job_states() {
     if !have("reframe") {
         return;
     }
     let p = Project::temporary("reframe-batch");
     let site =
         include_str!("../fixtures/mpi-openmp/easypp/allocation.py").replace("'local'", "'slurm'");
-    // Slurm can record TIMEOUT with exit code zero. Simulate both sacct
+    // Slurm can stop a job with exit code zero. Simulate both sacct
     // formats (ReFrame 4.11 also asks for the start time).
     p.write("src/tests/serial.c", "int main(void) { return 0; }\n")
         .write("site.py", &site)
@@ -209,30 +209,48 @@ case "${0##*/}" in
         echo "Submitted batch job 12345" ;;
     sacct)
         case "$*" in
-            *start,end*) echo '12345|TIMEOUT|0:0|1700000000|1700000060|node' ;;
-            *) echo '12345|TIMEOUT|0:0|1700000060|node' ;;
-        esac ;;
+            *start,end*) start='1700000000|' ;;
+            *) start='' ;;
+        esac
+        echo "12345|$TEST_STATE|0:0|${start}1700000060|node" ;;
 esac
 "#,
         );
     for name in ["srun", "sacct", "squeue", "scancel", "scontrol"] {
         std::os::unix::fs::symlink("sbatch", p.dir.join(name)).unwrap();
     }
-    let out = with_wrapper(&p, "sbatch")
-        .env("RFM_CONFIG_FILES", p.dir.join("site.py"))
-        .env("RFM_SYSTEM", "allocation:cpu")
-        .env("SLURM_CPUS_PER_TASK", "2")
-        .env("SLURM_TRES_PER_TASK", "cpu=2")
-        .args(["--backend", "reframe", "--results", "results.json"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success(), "{}", text(&out));
-    let results = read_json(p.dir.join("results.json"));
-    assert_eq!(results["tests"][0]["outcome"], "timed_out", "{results}");
-    assert_eq!(results["tests"][0]["reframe"]["job_state"], "TIMEOUT");
-    assert_eq!(results["tests"][0]["reframe"]["result"], "fail");
-    let script = fs::read_to_string(p.dir.join("request.sh"))
-        .unwrap_or_else(|e| panic!("{e}\n{}", text(&out)));
+    for (state, outcome) in [
+        ("COMPLETED", "passed"),
+        ("TIMEOUT", "timed_out"),
+        ("CANCELLED by 42", "interrupted"),
+        ("OUT_OF_MEMORY", "error"),
+        ("NODE_FAIL", "error"),
+    ] {
+        let report = format!("{state}.json");
+        let out = with_wrapper(&p, "sbatch")
+            .env("RFM_CONFIG_FILES", p.dir.join("site.py"))
+            .env("RFM_SYSTEM", "allocation:cpu")
+            .env("SLURM_CPUS_PER_TASK", "2")
+            .env("SLURM_TRES_PER_TASK", "cpu=2")
+            .env("TEST_STATE", state)
+            .args(["--backend", "reframe", "--results", &report])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), outcome == "passed", "{}", text(&out));
+        let results = read_json(p.dir.join(&report));
+        let case = &results["tests"][0];
+        assert_eq!(case["outcome"], outcome, "{results}");
+        assert_eq!(results["interrupted"], outcome == "interrupted");
+        assert_eq!(
+            case["reframe"]["job_state"],
+            state.split(' ').next().unwrap()
+        );
+        if outcome == "error" {
+            assert_eq!(results["error"]["phase"], "run");
+            assert!(case["error"].as_str().unwrap().contains(state));
+        }
+    }
+    let script = fs::read_to_string(p.dir.join("request.sh")).unwrap();
     assert!(script.contains("#SBATCH --cpus-per-task=1"), "{script}");
     assert!(script.contains("srun --cpus-per-task=1"), "{script}");
 }
