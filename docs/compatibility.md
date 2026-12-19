@@ -150,6 +150,46 @@ observations. The two-node tests ran concurrently with these measurements.
 | Iris | `6552452` | 269.68 ms | 8.43 ms | 32.13 ms | 1,331.68 ms | 1,458.39 ms |
 | Aion | `16906720` | 251.49 ms | 7.70 ms | 21.08 ms | 945.36 ms | 920.22 ms |
 
+The [snapshot test](../tests/benchmarks/shared-snapshot.py) measures the
+bytes the second worker reads from one unchanged 16 MiB input. It traces
+`read` and `pread64` on that file, excluding preparation and application
+I/O. The two workers run on separate nodes within a Slurm allocation.
+Local wrappers stand in for nested `sbatch` and `srun` calls to control
+node placement.
+
+On Aion, job `16924576` with `fee03ee` reread all 16 MiB when the next
+node reported device 55 instead of 51. With `0cad059`, Aion job
+`16924641` and Iris job `6552726` both read zero bytes on the second node.
+Each tested the per-file cache and the additional stamp used for large
+trees. Both rejected a one-byte edit with the original size and mtime.
+
+```sh
+work=$(mktemp -d "$HOME/easypp-snapshot.XXXXXXXX")
+srun -N2 -n2 --ntasks-per-node=1 --kill-on-bad-exit=1 \
+  python3 tests/benchmarks/shared-snapshot.py /path/to/easypp "$work"
+```
+
+#### Shared Lustre storage on December 19, 2026
+
+Both clusters mounted the same Lustre scratch filesystem with `flock`
+enabled. Two nodes could hold an exclusive directory lock simultaneously.
+In jobs `6552710` and `16924457`, the second node received `EAGAIN` when
+it tried to lock a regular file held by its peer. Easypp uses regular files for these locks
+starting with `fee03ee`. Sites with different mount options should repeat
+the tests before sharing a checkout.
+
+| Cluster | Nodes | Installation and recovery | Experiment history |
+| --- | --- | --- | --- |
+| Iris | `iris-154`, `iris-159` | `6552723` | `6552724` |
+| Aion | `aion-0063`, `aion-0071` | `16924629` | `16924630` |
+
+All four jobs passed with `0cad059`. The two projects installed in sequence,
+and a peer recovered interrupted managed and staged installs. The history
+tests compiled and linked once per pair, skipped cleanup during active work,
+then archived and restored the peer's results. Run the two-node installation
+and history commands above with a fresh `work` directory under `$SCRATCH`
+for each test.
+
 #### ReFrame inside a two-node allocation on December 19, 2026
 
 Aion job `16902551` ran Easypp from `096f42d` on `aion-[0243-0244]` with

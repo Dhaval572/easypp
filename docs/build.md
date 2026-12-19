@@ -1011,10 +1011,10 @@ press Ctrl+C while waiting without interrupting the current installer.
 On local Linux filesystems, `--prefix "$PWD"` at the project root reuses
 the project lock.
 
-On GPFS, Easypp coordinates installers across nodes using a separate
+On GPFS and Lustre, Easypp coordinates installers across nodes using a separate
 `.easypp-install.lock` in the prefix. Leave it in place while an installer
 is running or waiting. Easypp removes its lock when finished and can reclaim
-it after an interrupted install. The recovery journal records the filesystem
+it after an interrupted install. On GPFS the recovery journal records the filesystem
 ID so another node can roll back a partial install even if its Linux device
 number differs. Before upgrading a shared prefix, finish any pending recovery
 on the original node and upgrade all writers together. Older releases use
