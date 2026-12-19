@@ -100,6 +100,8 @@ impl std::fmt::Display for TestResult {
 
 pub struct Suite {
     results: Vec<TestResult>,
+    // Failures outside a single test, such as a file ReFrame could not load.
+    run_errors: Vec<String>,
     selected: usize,
     passed: usize,
     interrupted: bool,
@@ -108,7 +110,7 @@ pub struct Suite {
 
 impl Suite {
     pub fn passed(&self) -> bool {
-        !self.interrupted && self.passed == self.selected
+        !self.interrupted && self.run_errors.is_empty() && self.passed == self.selected
     }
 
     fn not_run(&self) -> usize {
@@ -121,6 +123,9 @@ impl Suite {
         let mut timed_out = 0;
         let mut interrupted = 0;
         let mut details = String::new();
+        for error in &self.run_errors {
+            write_code_block(&mut details, error);
+        }
         for result in &self.results {
             let (count, label) = match &result.outcome {
                 Outcome::Passed(_) if result.expected_failure() => {
@@ -149,6 +154,8 @@ impl Suite {
         let not_run = self.not_run();
         let status = if self.interrupted {
             "Interrupted"
+        } else if !self.run_errors.is_empty() {
+            "Error during run"
         } else if self.passed() {
             "Passed"
         } else {
@@ -244,7 +251,7 @@ impl ResultFile {
         if self.is_markdown() {
             return self.write(&suite.markdown());
         }
-        let mut errors = Vec::new();
+        let mut errors = suite.run_errors.clone();
         let mut tests = Vec::with_capacity(suite.results.len());
         for result in &suite.results {
             let (outcome, exit_code, signal) = match &result.outcome {
@@ -369,6 +376,7 @@ impl Tests {
             start,
             timeout,
             interrupted(),
+            Vec::new(),
         )
     }
 }
@@ -379,6 +387,7 @@ fn summarize(
     start: Instant,
     timeout: Duration,
     interrupted: bool,
+    run_errors: Vec<String>,
 ) -> Suite {
     results.sort_by(|a, b| {
         a.name
@@ -406,7 +415,11 @@ fn summarize(
         eprint!("{}", String::from_utf8_lossy(&r.output));
     }
 
+    for error in &run_errors {
+        eprintln!("error: {error}");
+    }
     let suite = Suite {
+        run_errors,
         selected,
         passed,
         interrupted: cancelled > 0 || interrupted,
@@ -415,6 +428,8 @@ fn summarize(
     };
     let result = if suite.interrupted {
         ui::red("INTERRUPTED")
+    } else if !suite.run_errors.is_empty() {
+        ui::red("ERROR")
     } else if suite.passed() {
         ui::green("ok")
     } else {

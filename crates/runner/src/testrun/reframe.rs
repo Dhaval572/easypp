@@ -65,9 +65,13 @@ impl Tests {
             .arg("--report-file")
             .arg(&report)
             .arg("-r");
-        let status = run(command)?;
-        let text = generated::read_text(&report)
-            .map_err(|e| format!("ReFrame ({status}) did not produce a readable report: {e}"))?;
+        let (status, mut errors) = run(command)?;
+        let text = generated::read_text(&report).map_err(|e| {
+            errors.push(format!(
+                "ReFrame ({status}) did not produce a readable report: {e}"
+            ));
+            errors.join("\n")
+        })?;
         let report: Value =
             serde_json::from_str(&text).map_err(|e| format!("invalid ReFrame report: {e}"))?;
         let cases = final_cases(&report)?;
@@ -85,23 +89,24 @@ impl Tests {
             };
             results.push(result(case, name, attempts, dir)?);
         }
-        if !project_checks.is_empty() && !ran_project_check {
-            return Err("ReFrame did not run any checks from easypp/reframe. Check the system, environment and check definitions.".into());
+        if !project_checks.is_empty() && !ran_project_check && errors.is_empty() {
+            errors.push("ReFrame did not run any checks from easypp/reframe. Check the system, environment and check definitions.".into());
         }
-        if let Some(name) = tests.keys().next() {
-            return Err(format!(
+        for name in tests.keys() {
+            errors.push(format!(
                 "ReFrame did not run {name}. Check the selected system and programming environment."
             ));
         }
         if !status.success()
+            && errors.is_empty()
             && results
                 .iter()
                 .all(|r| matches!(r.outcome, Outcome::Passed(_)))
         {
-            return Err(format!("ReFrame failed with {status}"));
+            errors.push(format!("ReFrame failed with {status}"));
         }
-        let selected = results.len();
-        Ok(summarize(results, selected, start, timeout, false))
+        let selected = results.len() + tests.len();
+        Ok(summarize(results, selected, start, timeout, false, errors))
     }
 }
 
@@ -136,7 +141,7 @@ fn final_cases(report: &Value) -> Result<impl ExactSizeIterator<Item = (&Value, 
 // ReFrame 4.7 and 4.11 can exit successfully after an import error. Only
 // the loader warning identifies the missing check. A file absent from the
 // JSON report alone is fine, since it may target a different partition.
-fn run(mut command: Command) -> Result<ExitStatus, String> {
+fn run(mut command: Command) -> Result<(ExitStatus, Vec<String>), String> {
     let mut child = command
         .arg("--nocolor")
         .env("PYTHONUNBUFFERED", "1")
@@ -147,15 +152,15 @@ fn run(mut command: Command) -> Result<ExitStatus, String> {
     let status = child
         .wait()
         .map_err(|e| format!("cannot wait for ReFrame: {e}"))?;
-    output.map(|()| status)
+    Ok((status, output?))
 }
 
-fn forward_output(stream: impl Read) -> Result<(), String> {
-    let mut result = Ok(());
+fn forward_output(stream: impl Read) -> Result<Vec<String>, String> {
+    let mut errors = Vec::new();
     for line in io::BufReader::new(stream).split(b'\n') {
         let mut line = line.map_err(|e| format!("cannot read ReFrame output: {e}"))?;
         if let Some(reason) = line.strip_prefix(b"WARNING: skipping test ") {
-            result = Err(format!(
+            errors.push(format!(
                 "ReFrame skipped test {}",
                 String::from_utf8_lossy(reason)
             ));
@@ -163,7 +168,7 @@ fn forward_output(stream: impl Read) -> Result<(), String> {
         line.push(b'\n');
         let _ = io::stdout().write_all(&line);
     }
-    result
+    Ok(errors)
 }
 
 // Older ReFrame reports omit job output. Newer ones include only its tail.

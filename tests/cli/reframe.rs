@@ -312,8 +312,23 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     let broken = run(&["--results", "broken.json"]);
     assert!(!broken.status.success(), "{}", text(&broken));
     let error = read_json(p.dir.join("broken.json"));
+    assert_eq!(error["status"], "error");
+    assert_eq!(error["passed"], false);
     assert_eq!(error["error"]["phase"], "run");
     assert!(error["error"]["message"].as_str().unwrap().contains(other));
+    let completed = error["tests"].as_array().unwrap();
+    assert_eq!(completed.len(), 2);
+    for (before, after) in cases.iter().zip(completed) {
+        assert_eq!(before["name"], after["name"]);
+        assert_eq!(before["outcome"], after["outcome"]);
+    }
+    let broken = run(&["--results", "broken.md"]);
+    assert!(!broken.status.success());
+    let md = fs::read_to_string(p.dir.join("broken.md")).unwrap();
+    assert!(
+        md.contains(other) && md.contains("2 passed") && md.contains("CheckSolver"),
+        "{md}"
+    );
     p.remove(other);
     p.remove("src/tests/serial.c");
     p.remove("imported");
