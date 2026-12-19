@@ -1,6 +1,7 @@
 //! Optional project-owned generators run before ordinary source discovery.
 
 use super::{
+    Keep,
     jobs::{Job, JobRunner},
     prune_outputs,
 };
@@ -435,7 +436,7 @@ fn prune_generated(root: &Path, opts: &Options, selection: &BuildSelection, gene
         for folder in sorted_entries(&output.join(dir)) {
             let component = Path::new(dir).join(folder.file_name().unwrap());
             if selection.includes(root, opts, &component) {
-                prune_outputs(&folder, &expected);
+                prune_outputs(&folder, Keep::Files(&expected));
             }
         }
     }

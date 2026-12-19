@@ -567,7 +567,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
     };
     directories
         .into_iter()
-        .map(|sub| prune_outputs(&opts.dir().join(sub), &expected))
+        .map(|sub| prune_outputs(&opts.dir().join(sub), Keep::Files(&expected)))
         .sum()
 }
 
@@ -591,7 +591,7 @@ fn remove_build_dir(path: &Path) -> std::io::Result<()> {
     let parent = generated::open_directory(path.parent().unwrap(), false)?;
     let name = path.file_name().unwrap();
     let dir = openat(&parent, name, PRUNE_DIR_FLAGS, Mode::empty())?;
-    prune_dir(&dir, path, &HashSet::new());
+    prune_dir(&dir, path, Keep::Nothing);
     unlinkat(&parent, name, AtFlags::REMOVEDIR)?;
     Ok(())
 }
@@ -609,7 +609,7 @@ pub fn clean(opts: &Options) -> Result<(), String> {
     {
         let profiles = build.join("environment");
         if generated::directory_exists(&profiles).map_err(|e| e.to_string())? {
-            prune_outputs(&build, &HashSet::from([profiles]));
+            prune_outputs(&build, Keep::Directory(&profiles));
             ui::status("Removed", "local build artifacts");
             return Ok(());
         }
@@ -623,13 +623,35 @@ pub fn clean(opts: &Options) -> Result<(), String> {
     Ok(())
 }
 
+// A generator can replace a directory with a file at the same path.
+#[derive(Clone, Copy)]
+enum Keep<'a> {
+    Nothing,
+    Directory(&'a Path),
+    Files(&'a HashSet<PathBuf>),
+}
+
+impl Keep<'_> {
+    fn file(self, path: &Path) -> bool {
+        let Self::Files(files) = self else {
+            return false;
+        };
+        let dir = path.parent().unwrap();
+        if dir.ends_with(STAMPS_DIR) {
+            files.contains(&dir.parent().unwrap().join(path.file_name().unwrap()))
+        } else {
+            files.contains(path)
+        }
+    }
+}
+
 #[cfg(unix)]
-fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
-    generated::open_directory(dir, false).map_or(0, |fd| prune_dir(&fd, dir, expected))
+fn prune_outputs(dir: &Path, keep: Keep<'_>) -> usize {
+    generated::open_directory(dir, false).map_or(0, |fd| prune_dir(&fd, dir, keep))
 }
 
 #[cfg(windows)]
-fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
+fn prune_outputs(dir: &Path, keep: Keep<'_>) -> usize {
     if generated::check_directory(dir, false).is_err() {
         return 0;
     }
@@ -646,20 +668,13 @@ fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
             continue;
         }
         if metadata.is_dir() {
-            if expected.contains(&path) {
+            if matches!(keep, Keep::Directory(saved) if saved == path) {
                 continue;
             }
-            removed += prune_outputs(&path, expected);
+            removed += prune_outputs(&path, keep);
             let _ = fs::remove_dir(&path);
-        } else {
-            let owner = if dir.ends_with(STAMPS_DIR) {
-                dir.parent().unwrap().join(entry.file_name())
-            } else {
-                path.clone()
-            };
-            if !expected.contains(&owner) && generated::remove_file(&path).is_ok() {
-                removed += 1;
-            }
+        } else if !keep.file(&path) && generated::remove_file(&path).is_ok() {
+            removed += 1;
         }
     }
     removed
@@ -667,7 +682,7 @@ fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
 
 #[cfg(unix)]
 /// Removes unexpected files under `dir` (recursively) and empty folders.
-fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>) -> usize {
+fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, keep: Keep<'_>) -> usize {
     use rustix::fs::{AtFlags, Dir, FileType, Mode, openat, statat, unlinkat};
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
@@ -693,21 +708,16 @@ fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>)
             kind => kind,
         };
         if kind == FileType::Directory {
-            if expected.contains(&path) {
+            if matches!(keep, Keep::Directory(saved) if saved == path) {
                 continue;
             }
             if let Ok(subdir) = openat(fd, name, PRUNE_DIR_FLAGS, Mode::empty()) {
-                removed += prune_dir(&subdir, &path, expected);
+                removed += prune_dir(&subdir, &path, keep);
                 let _ = unlinkat(fd, name, AtFlags::REMOVEDIR); // only succeeds when empty
             }
             continue;
         }
-        let owner = if dir.ends_with(STAMPS_DIR) {
-            dir.parent().unwrap().join(filename)
-        } else {
-            path
-        };
-        if !expected.contains(&owner) && unlinkat(fd, name, AtFlags::empty()).is_ok() {
+        if !keep.file(&path) && unlinkat(fd, name, AtFlags::empty()).is_ok() {
             removed += 1;
         }
     }
