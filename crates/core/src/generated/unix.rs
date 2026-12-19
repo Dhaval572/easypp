@@ -166,8 +166,12 @@ pub fn create_new_at(
 
 pub fn open_lockfile(path: &Path) -> io::Result<File> {
     let (directory, name) = open_parent(path, false)?;
+    open_lockfile_at(&directory, name)
+}
+
+pub(super) fn open_lockfile_at(directory: &impl AsFd, name: &OsStr) -> io::Result<File> {
     let fd = openat(
-        &directory,
+        directory,
         name,
         OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::from_raw_mode(0o666),

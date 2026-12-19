@@ -19,4 +19,5 @@ toml = { version = "1.1", default-features = false, features = ["parse", "serde"
 rustix.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 rustix = { workspace = true, features = ["event", "process"] }

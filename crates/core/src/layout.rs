@@ -94,6 +94,8 @@ pub(crate) fn lock_project(root: &Path) -> Result<ProjectLock, String> {
         root.canonicalize().map_err(error)?.hash(&mut hash);
         hash.finish().to_string()
     };
+    #[cfg(target_os = "linux")]
+    let file = crate::generated::FileLock::for_directory(file).map_err(error)?;
     let mut ancestors = std::env::var(LOCKED_PROJECTS).unwrap_or_default();
     match file.try_lock() {
         Ok(()) => {}
@@ -113,6 +115,8 @@ pub(crate) fn lock_project(root: &Path) -> Result<ProjectLock, String> {
         ancestors.push(',');
     }
     ancestors.push_str(&id);
+    #[cfg(target_os = "linux")]
+    let file = file.into_file();
     Ok(ProjectLock { file, ancestors })
 }
 

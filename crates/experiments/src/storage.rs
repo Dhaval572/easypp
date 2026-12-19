@@ -6,9 +6,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 // Submissions and workers can overlap. Collection must never race publication
 // or remove a workspace between preparation and launching a running task.
 pub(super) fn lease(history: &Path) -> io::Result<fs::File> {
-    let lock = fs::File::from(generated::open_directory(history, false)?);
+    let lock = generated::FileLock::directory(history)?;
     lock.lock_shared()?;
-    Ok(lock)
+    Ok(lock.into_file())
 }
 
 const MARKER: &str = "build/.easypp-experiment-cache";
@@ -90,9 +90,9 @@ pub(super) fn hex_key(key: &str) -> bool {
 }
 
 pub(super) fn exclusive(path: &Path) -> io::Result<Option<fs::File>> {
-    let file = fs::File::from(generated::open_directory(path, false)?);
+    let file = generated::FileLock::directory(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(file.into_file())),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(e)) => Err(e),
     }

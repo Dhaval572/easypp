@@ -1,5 +1,10 @@
 //! Publish generated project files in one rename so readers see a whole file.
 
+#[cfg(target_os = "linux")]
+mod locking;
+#[cfg(target_os = "linux")]
+pub use locking::FileLock;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]

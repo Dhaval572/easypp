@@ -8,10 +8,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 pub(super) fn submit(dir: &Path, job: &Job, args: Vec<OsString>) -> io::Result<()> {
-    let log = fs::File::create_new(dir.join("worker.log"))?;
+    let log = generated::FileLock::regular(fs::File::create_new(dir.join("worker.log"))?)?;
     // The supervisor inherits this open file description through stdout/stderr.
     // The kernel releases its lock even when the supervisor is killed.
     log.lock()?;
+    let log = log.into_file();
     // History readers discover a job through job.json and immediately test this lock.
     write(&dir.join("job.json"), job)?;
     Command::new(dir.join("easypp"))
@@ -25,7 +26,7 @@ pub(super) fn submit(dir: &Path, job: &Job, args: Vec<OsString>) -> io::Result<(
 }
 
 pub(super) fn active(dir: &Path) -> io::Result<bool> {
-    let log = generated::open_generated(&dir.join("worker.log"))?;
+    let log = generated::FileLock::regular(generated::open_generated(&dir.join("worker.log"))?)?;
     match log.try_lock_shared() {
         Ok(()) => Ok(false),
         Err(fs::TryLockError::WouldBlock) => Ok(true),

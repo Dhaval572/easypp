@@ -205,9 +205,9 @@ impl<'a> Verified<'a> {
             // Only misses contend. A peer may have verified the whole tree
             // while we waited, or the file itself may have been replaced.
             if self.writer.is_none() && guard.is_none() {
-                let lock = fs::File::from(generated::open_directory(tree, false)?);
+                let lock = generated::FileLock::verification(tree, dir)?;
                 lock.lock()?;
-                guard = Some(lock);
+                guard = Some(lock.into_file());
                 self.large = Self::read(dir);
                 continue;
             }

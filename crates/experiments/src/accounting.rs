@@ -63,7 +63,7 @@ fn saved_group(path: &Path) -> io::Result<Records> {
 // Merge partial sacct responses under a short lock. Never hold the lock
 // while streaming task output to a potentially slow consumer.
 fn save_group(dir: &Path, path: &Path, updates: Records) -> io::Result<()> {
-    let lock = fs::File::from(generated::open_directory(dir, false)?);
+    let lock = generated::FileLock::directory(dir)?;
     lock.lock()?;
     let mut saved = saved_group(path)?;
     saved.extend(updates);

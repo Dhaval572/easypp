@@ -63,7 +63,8 @@ pub(super) fn pack(dir: &Path, tasks: &[Option<u32>]) -> io::Result<()> {
 // Slurm tasks finish independently. Serialize the transition with requeues,
 // and release the lock before writing a single byte to the status consumer.
 fn compact(dir: &Path, path: &Path, indices: &[Option<u32>]) -> io::Result<Option<Group>> {
-    let lock = fs::File::from(generated::open_directory(dir, false)?);
+    let fd = generated::open_directory(dir, false)?;
+    let lock = generated::FileLock::for_directory(fd.try_clone()?.into())?;
     if lock.try_lock().is_err() {
         return Ok(None);
     }
@@ -72,7 +73,7 @@ fn compact(dir: &Path, path: &Path, indices: &[Option<u32>]) -> io::Result<Optio
     }
     let records = collect(dir, indices)?;
     if records.values().all(|t| t.finished.is_some())
-        && let Err(e) = publish(&lock, path, &records)
+        && let Err(e) = publish(&fd, path, &records)
     {
         easypp_core::ui::warn(&format!("could not compact {}: {e}", path.display()));
     }
@@ -148,7 +149,7 @@ pub(super) fn update(
     change: impl FnOnce(Task) -> io::Result<Task>,
 ) -> io::Result<Task> {
     let dir = base.parent().unwrap();
-    let lock = fs::File::from(generated::open_directory(dir, false)?);
+    let lock = generated::FileLock::directory(dir)?;
     if restart == 0 {
         lock.lock_shared()?;
     } else {
@@ -227,7 +228,7 @@ fn concurrent_restarts_preserve_other_indices() {
         .unwrap();
     }
     let path = group_path(dir, 0);
-    let lock = fs::File::open(dir).unwrap();
+    let lock = generated::FileLock::directory(dir).unwrap();
     lock.lock().unwrap();
     assert!(compact(dir, &path, &indices).unwrap().is_none());
     assert!(!path.exists());

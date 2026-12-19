@@ -260,7 +260,7 @@ fn workspace(job: &Job, dir: &Path, base: &Path) -> io::Result<(PathBuf, String)
     let mut creating = None;
     if !generated::directory_exists(&root)? {
         // Serialize the first publication for this submission and build key.
-        let lock = fs::File::from(generated::open_directory(&bundle, false)?);
+        let lock = generated::FileLock::directory(&bundle)?;
         lock.lock()?;
         if !generated::directory_exists(&root)? {
             let temp = storage::stage_build(&cache, &key)?;
