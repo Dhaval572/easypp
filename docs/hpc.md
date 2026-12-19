@@ -288,6 +288,15 @@ ReFrame's generic configuration runs locally. Easypp's `run.slurm` settings
 do not apply. Inside an existing allocation, a ReFrame partition with the
 `local` scheduler and `srun` launcher can use the allocated nodes directly.
 
+Easypp normally stages ReFrame files under `.easypp-runtime`. If the
+project path contains spaces or characters ReFrame interprets, Easypp
+creates a temporary directory in the nearest writable ancestor with a
+usable path. If none is available, Easypp uses the system temporary
+directory. Set `TMPDIR` to a shared path without spaces in that case.
+For check paths containing a dollar sign or backtick, Easypp stages a
+copy of the check to keep the path literal. Use `EASYPP_PROJECT_ROOT`
+to locate project data since the copy has a different `__file__`.
+
 Each portable test runs from the project root as a single task for every
 selected partition and programming environment. With ReFrame's `slurm` or
 `squeue` scheduler, portable tests request one CPU per task by default.
@@ -322,7 +331,9 @@ An unfiltered ReFrame run discovers these files recursively, builds the
 programs in `src/bin/` alongside the portable tests, and exposes the staged
 program directory as `EASYPP_BIN_DIR` and the project root as
 `EASYPP_PROJECT_ROOT` to the checks. Set task counts, arguments and time
-limits in the checks themselves. When using the `local` scheduler with plain
+limits in the checks themselves. When submitting a new Slurm job from
+inside an allocation, set `num_cpus_per_task` explicitly in project checks
+to avoid inheriting a conflicting CPU count. When using the `local` scheduler with plain
 `srun`, match the allocation to the check's rank layout or set the step
 options in the check. Plain `srun` inherits the allocation's task count.
 Use `easypp test --backend reframe --list`

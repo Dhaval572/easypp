@@ -10,6 +10,41 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+// ReFrame expands expressions in paths and its local scheduler splits the
+// absolute script name. Prefer a private sibling on the shared filesystem
+// over a node-local temporary directory when the project path cannot be used.
+fn alternate_stage(stage: &Path) -> Result<Option<tempfile::TempDir>, String> {
+    let usable = |path: &Path| {
+        let text = path.to_string_lossy();
+        !text.contains([' ', '\t', '\r', '\n', '\'', '"', '$', '`'])
+            && (cfg!(windows) || !text.contains('\\'))
+            && !text.contains("{sessionid}")
+    };
+    if usable(stage) {
+        return Ok(None);
+    }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".easypp-reframe-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let temp = std::env::temp_dir();
+    for parent in stage
+        .ancestors()
+        .filter(|p| p.parent().is_some())
+        .chain([temp.as_path()])
+    {
+        if usable(parent)
+            && let Ok(dir) = builder.tempdir_in(parent)
+        {
+            return Ok(Some(dir));
+        }
+    }
+    Err("cannot stage ReFrame jobs. Set TMPDIR to a writable shared directory without spaces or shell delimiters".into())
+}
+
 impl Tests {
     pub fn reframe(
         self,
@@ -19,19 +54,9 @@ impl Tests {
         project_checks: &[PathBuf],
         interrupted: impl Fn() -> bool,
     ) -> Result<Suite, String> {
-        // ReFrame's local launcher splits script paths at shell delimiters.
-        // Keep the binaries on the shared project filesystem in either case.
         let stage = self.stage.dir.path();
-        let temporary;
-        let dir = if stage
-            .to_string_lossy()
-            .contains([' ', '\t', '\n', '\'', '"', '\\'])
-        {
-            temporary = tempfile::tempdir().map_err(|e| format!("cannot prepare ReFrame: {e}"))?;
-            temporary.path()
-        } else {
-            stage
-        };
+        let temporary = alternate_stage(stage)?;
+        let dir = temporary.as_ref().map_or(stage, |dir| dir.path());
         let checks = dir.join("portable.py");
         let report = dir.join("report.json");
         let mut tests = BTreeMap::new();
@@ -55,8 +80,16 @@ impl Tests {
                 .map_err(|e| format!("cannot stage ReFrame checks: {e}"))?;
             command.arg("-c").arg(checks);
         }
-        for file in project_checks {
-            command.arg("-c").arg(file);
+        for (i, file) in project_checks.iter().enumerate() {
+            if file.to_string_lossy().contains(['$', '`']) {
+                // ReFrame expands paths both during discovery and on import.
+                let staged = dir.join(format!("project_check_{i}.py"));
+                std::fs::copy(file, &staged)
+                    .map_err(|e| format!("cannot stage {}: {e}", file.display()))?;
+                command.arg("-c").arg(staged);
+            } else {
+                command.arg("-c").arg(file);
+            }
         }
         let start = Instant::now();
         command

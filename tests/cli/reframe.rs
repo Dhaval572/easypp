@@ -76,7 +76,7 @@ fn reframe_runs_staged_tests_and_reports_real_outcomes() {
     if !have("reframe") {
         return;
     }
-    let p = Project::temporary("reframe local");
+    let p = Project::temporary("reframe local $USER");
     p.write(
         "easypp.conf",
         "[environment.hpc]\ntest_runner = 'reframe'\n",
@@ -187,7 +187,8 @@ exec "$@"
 }
 
 fn batch_project(scheduler: &str) -> Project {
-    let p = Project::temporary("reframe-batch");
+    let mut p = Project::temporary("reframe-batch");
+    p.dir.set_file_name("shared project");
     let site = include_str!("../fixtures/mpi-openmp/easypp/allocation.py")
         .replace("'local'", &format!("'{scheduler}'"));
     // Slurm can stop a job with exit code zero. Simulate both sacct
@@ -206,6 +207,7 @@ case "${0##*/}" in
         shift
         exec "$@" ;;
     sbatch)
+        pwd -P > "$EASYPP_PROJECT_ROOT/submission-dir"
         cp "$1" "$EASYPP_PROJECT_ROOT/request.sh"
         if [ "$TEST_STATE" = run ]; then
             SLURM_JOB_ID=12345 bash "$1" >rfm_job.out 2>rfm_job.err
@@ -271,6 +273,13 @@ fn reframe_batch_tests_request_one_cpu_and_check_slurm_job_states() {
     let script = fs::read_to_string(p.dir.join("request.sh")).unwrap();
     assert!(script.contains("#SBATCH --cpus-per-task=1"), "{script}");
     assert!(script.contains("srun --cpus-per-task=1"), "{script}");
+    let submitted = fs::read_to_string(p.dir.join("submission-dir")).unwrap();
+    let path = Path::new(submitted.trim());
+    assert!(
+        path.starts_with(p.dir.parent().unwrap().canonicalize().unwrap()),
+        "{submitted}"
+    );
+    assert!(!path.exists(), "staging directory survived the run");
 }
 
 #[test]
@@ -361,7 +370,7 @@ fn reframe_reports_identify_each_programming_environment() {
 #[test]
 fn reframe_project_checks_use_the_built_program_and_are_frozen() {
     let p = Project::temporary("reframe-project");
-    let file = "easypp/reframe/accuracy.py";
+    let file = "easypp/reframe/literal-$USER/accuracy.py";
     p.write(
         "src/bin/solver.c",
         "#include <stdio.h>\nint main(void) { puts(\"answer=42\"); return 7; }\n",
