@@ -97,6 +97,19 @@ exit 1
             "{info}"
         );
     }
+
+    p.write("easypp.conf", "[environment.lab]\n");
+    invoke("9.0", &["cuda-arch", "sm_90", "--environment", "lab"]);
+    assert!(
+        invoke("7.5", &["info", "--environment", "local"]).contains("CUDA architecture: default")
+    );
+    for args in [
+        &["info", "--environment", "lab"][..],
+        &["info", "--environment", "lab", "--no-cache", "--release"],
+    ] {
+        let info = invoke("7.5", args);
+        assert!(info.contains("CUDA architecture: sm_90"), "{info}");
+    }
 }
 
 #[test]

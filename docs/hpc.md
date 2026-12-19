@@ -18,7 +18,9 @@ automatically. When GPU detection is unavailable, the initial choice is nvcc's
 default architecture. For automatic choices, easypp checks the visible GPU and supported targets
 again on subsequent invocations. Without a visible GPU it uses the saved
 selection. An explicit choice, including `cuda-arch default`, stays pinned
-across profiles and `--no-cache` builds. Choices saved by older versions
+across debug, release and `--no-cache` builds within the same project
+environment. For example, `easypp cuda-arch sm_90 --environment lab`
+leaves the local GPU setting unchanged. Choices saved by older versions
 remain pinned because their origin is unknown. See it with `easypp info`; CMake exports
 carry over a selected architecture. `easypp clean` removes the saved choice.
 
