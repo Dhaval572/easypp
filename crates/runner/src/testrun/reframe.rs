@@ -116,7 +116,7 @@ impl Tests {
                 return Err(errors.join("\n"));
             }
         };
-        let cases = final_cases(&report)?;
+        let cases = final_cases(&report, &mut errors)?;
         let mut results = Vec::with_capacity(cases.len());
         let mut ran_project_check = false;
         for (case, attempts) in cases {
@@ -157,14 +157,25 @@ impl Tests {
 
 // Retry runs list only the cases ReFrame retried. Keep the final attempt
 // for each parametrized check in each partition and programming environment.
-fn final_cases(report: &Value) -> Result<impl ExactSizeIterator<Item = (&Value, usize)>, String> {
+fn final_cases<'a>(
+    report: &'a Value,
+    errors: &mut Vec<String>,
+) -> Result<impl ExactSizeIterator<Item = (&'a Value, usize)> + use<'a>, String> {
     let runs = report["runs"].as_array().ok_or("missing ReFrame runs")?;
     let mut cases = BTreeMap::new();
-    for run in runs {
-        for case in run["testcases"]
+    for (index, run) in runs.iter().enumerate() {
+        let tests = run["testcases"]
             .as_array()
-            .ok_or("missing ReFrame test cases")?
+            .ok_or("missing ReFrame test cases")?;
+        if let Some(count) = run.get("num_cases")
+            && count.as_u64() != Some(tests.len() as u64)
         {
+            errors.push(format!(
+                "ReFrame run {index} reports {count} cases but contains {}",
+                tests.len()
+            ));
+        }
+        for case in tests {
             let field = |key: &str| {
                 case[key]
                     .as_str()
@@ -176,11 +187,20 @@ fn final_cases(report: &Value) -> Result<impl ExactSizeIterator<Item = (&Value, 
                 field("partition")?,
                 field("environ")?,
             );
-            let entry = cases.entry(key).or_insert((case, 0));
-            *entry = (case, entry.1 + 1);
+            let entry = cases.entry(key).or_insert((case, 0, None));
+            if entry.2 == Some(index) {
+                errors.push(format!(
+                    "duplicate ReFrame case {} @{}:{}+{} in run {index}",
+                    key.0, key.1, key.2, key.3
+                ));
+                continue;
+            }
+            *entry = (case, entry.1 + 1, Some(index));
         }
     }
-    Ok(cases.into_values())
+    Ok(cases
+        .into_values()
+        .map(|(case, attempts, _)| (case, attempts)))
 }
 
 // ReFrame 4.7 and 4.11 can exit successfully after a loader error. Only

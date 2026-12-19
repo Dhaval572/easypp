@@ -372,7 +372,8 @@ launcher is `srun`. Cases are sorted by name, system, partition and environment.
 If a site wrapper enables retries, `reframe.attempts` counts how many times
 that case ran. The result, job ID, duration and measurements describe the
 last attempt. A case that passed on the first attempt remains in the report
-when ReFrame retries other cases.
+when ReFrame retries other cases. Easypp reports a run error if the declared
+case count disagrees with the list or if a case appears twice in one attempt.
 
 On Unix, pressing Ctrl+C or sending `SIGTERM` to Easypp during a test run
 asks ReFrame to cancel its jobs. Easypp waits for ReFrame to exit before

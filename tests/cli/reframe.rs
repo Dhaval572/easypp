@@ -72,16 +72,52 @@ fn reframe_is_opt_in_and_never_silently_falls_back() {
     assert!(p.fails(&["test"]).contains("typo"));
 }
 
+fn reframe_fixture(p: &Project) -> serde_json::Value {
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n")
+        .write(
+            "reframe",
+            r#"#!/bin/sh
+touch invoked
+while [ "$1" != --report-file ]; do shift || exit 1; done
+cp fixture.json "$2"
+"#,
+        );
+    serde_json::json!({"runs":[{"num_cases":1,"testcases":[{
+        "unique_name":"check","easypp_test":"check","system":"site",
+        "partition":"cpu","environ":"builtin","result":"pass","job_exitcode":0
+    }]}]})
+}
+
+#[test]
+fn malformed_reframe_runs_cannot_hide_missing_or_failed_cases() {
+    let p = Project::temporary("reframe-malformed");
+    let mut report = reframe_fixture(&p);
+    report["runs"][0]["num_cases"] = 2.into();
+    for (name, outcome) in [("incomplete", "passed"), ("duplicate", "failed")] {
+        if name == "duplicate" {
+            let cases = report["runs"][0]["testcases"].as_array_mut().unwrap();
+            cases.push(cases[0].clone());
+            cases[0]["result"] = "fail".into();
+            cases[0]["job_exitcode"] = 9.into();
+        }
+        p.write("fixture.json", &report.to_string());
+        let out = with_wrapper(&p, "reframe")
+            .args(["--backend", "reframe", "--results", name])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{}", text(&out));
+        let result = read_json(p.dir.join(name));
+        assert_eq!(result["status"], "error", "{result}");
+        assert_eq!(result["tests"][0]["outcome"], outcome);
+        assert_eq!(result["tests"][0]["reframe"]["attempts"], 1);
+    }
+}
+
 #[test]
 fn frozen_reframe_checks_runner_site_and_environment_before_execution() {
     let p = Project::temporary("reframe-frozen");
-    let wrapper = r#"#!/bin/sh
-touch invoked
-while [ "$1" != --report-file ]; do shift || exit 1; done
-echo '{"runs":[{"testcases":[{"unique_name":"check","easypp_test":"check","system":"site","partition":"cpu","environ":"builtin","result":"pass","job_exitcode":0}]}]}' > "$2"
-"#;
-    p.write("src/tests/check.c", "int main(void) { return 0; }\n")
-        .write("reframe", wrapper)
+    let report = reframe_fixture(&p);
+    p.write("fixture.json", &report.to_string())
         .write("base/settings.json", "{}")
         .write("site.py", "site_configuration = {}\n");
     let cmd = || {
