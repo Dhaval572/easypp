@@ -331,7 +331,8 @@ generated locale directory to `bindtextdomain`.
 ### C and C++ API documentation
 
 Run `easypp doc` from a project with `doxygen` on `PATH` and open
-`build/doc/html/index.html`. For example, put this in `src/libs/money/money.hpp`.
+`build/doc/html/index.html`. To browse declarations by source file, open
+`build/doc/html/files.html`. For example, put this in `src/libs/money/money.hpp`.
 
 ```cpp
 /// Return the total for all purchases, in cents.
@@ -406,8 +407,9 @@ the new XML for this run. Easypp passes `-W` to Sphinx so warnings, including
 a Breathe reference to a renamed or missing function, fail the build. Fix the
 reference or configure intentional warning suppressions in `conf.py`.
 
-Each successful invocation replaces only the selected site. A generator
-failure or an empty Doxygen index leaves the previous HTML and XML in place.
+Each successful invocation replaces only the selected site. Easypp keeps the
+previous HTML and XML if the generator fails, the Doxygen index is empty,
+or the output directory contains no nonempty HTML files.
 `easypp clean` removes both sites.
 
 ### Project catalog

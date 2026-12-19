@@ -175,6 +175,29 @@ fn select(config: Option<&Path>) -> io::Result<Generator<'_>> {
     }
 }
 
+fn is_page(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+// QDoc and Sphinx projects can name their start page differently.
+fn html_start(html: &Path) -> io::Result<&'static str> {
+    if generated::directory_exists(html)? {
+        if is_page(&html.join("index.html")) {
+            return Ok("index.html");
+        }
+        for entry in fs::read_dir(html)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "html") && is_page(&path) {
+                return Ok("");
+            }
+        }
+    }
+    Err(Error::other(
+        "no HTML pages generated. Check the documentation inputs and output format",
+    ))
+}
+
 pub fn generate(opts: &Options, root: &Path, config: Option<&Path>, tests: bool) -> io::Result<()> {
     let config = config.map(std::path::absolute).transpose()?;
     let generator = select(config.as_deref())?;
@@ -235,13 +258,8 @@ pub fn generate(opts: &Options, root: &Path, config: Option<&Path>, tests: bool)
             doxygen(opts.build_command(tool), root, &stage, config, output)?
         }
     }
-    if !fs::read_dir(&html)?
-        .any(|entry| entry.is_ok_and(|e| e.path().extension().is_some_and(|ext| ext == "html")))
-    {
-        return Err(Error::other(
-            "no HTML pages generated. Check the documentation inputs and output format",
-        ));
-    }
+    let start = html_start(&html)?;
+    let files = config.is_none() && is_page(&html.join("files.html"));
     // A failed generator must leave the last successful site intact.
     let backup = scratch.path().join("previous");
     if previous {
@@ -257,6 +275,10 @@ pub fn generate(opts: &Options, root: &Path, config: Option<&Path>, tests: bool)
         }
         return Err(e);
     }
-    ui::status("Generated", &format!("{BUILD_DIR}/{name}/html/"));
+    let site = format!("{BUILD_DIR}/{name}/html");
+    ui::status("Generated", &format!("{site}/{start}"));
+    if files {
+        ui::status("Files", &format!("{site}/files.html"));
+    }
     Ok(())
 }

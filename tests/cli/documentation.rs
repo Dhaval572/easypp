@@ -99,7 +99,9 @@ fn doxygen_extracts_own_headers_and_only_reads_explicit_config() {
     p.write("src/libs/money/money.hpp", HEADER)
         .write("src/thirdparty/vendor.hpp", "int unrelated();")
         .write("Doxyfile", "PROJECT_NAME = CustomDoc\nINPUT = src/libs\nRECURSIVE = YES\nEXTRACT_ALL = YES\nGENERATE_LATEX = NO\n");
-    p.ok(&["doc"]);
+    let status = p.ok(&["doc"]);
+    assert!(status.contains("build/doc/html/index.html"), "{status}");
+    assert!(status.contains("build/doc/html/files.html"), "{status}");
     let xml = fs::read_to_string(p.dir.join("build/doc/xml/index.xml")).unwrap();
     assert!(xml.contains("total") && !xml.contains("unrelated"), "{xml}");
     let index = || fs::read_to_string(p.dir.join("build/doc/html/index.html")).unwrap();
@@ -284,6 +286,40 @@ int main() { empty_cart(); }
 }
 
 #[test]
+fn empty_or_linked_html_output_preserves_the_previous_site() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("doc-no-pages");
+    p.write("src/bin/main.cpp", "int main() {}\n")
+        .write("project.qdocconf", "")
+        .write("build/doc/html/index.html", "previous")
+        .write(
+            "qdoc6",
+            r#"#!/bin/sh
+set -e
+mkdir "$2/draft.html"
+ln -s "$PWD/build/doc/html/index.html" "$2/link.html"
+: > "$2/index.html"
+"#,
+        );
+    fs::set_permissions(p.dir.join("qdoc6"), fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("PATH", format!("{}:/usr/bin:/bin", p.dir.display()))
+        .args(["doc", "--config", "project.qdocconf"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("no HTML pages"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(p.dir.join("build/doc/html/index.html")).unwrap(),
+        "previous"
+    );
+}
+
+#[test]
 fn qdoc_extracts_page_from_cpp_comment() {
     if !have("qdoc6") && !have("qdoc") {
         return;
@@ -291,13 +327,13 @@ fn qdoc_extracts_page_from_cpp_comment() {
     let p = Project::temporary("doc-qdoc");
     p.write(
         "src/bin/main.cpp",
-        "/*!\n    \\page index.html\n    \\title Checkout\n    Total for all purchases.\n*/\n",
+        "/*!\n    \\page checkout.html\n    \\title Checkout\n    Total for all purchases.\n*/\n",
     )
     .write(
         "docs/checkout.qdocconf",
         "project = Checkout\noutputformats = HTML\nsourcedirs = ../src/bin\n",
     );
     p.ok(&["doc", "--config", "docs/checkout.qdocconf"]);
-    let page = fs::read_to_string(p.dir.join("build/doc/html/index.html")).unwrap();
+    let page = fs::read_to_string(p.dir.join("build/doc/html/checkout.html")).unwrap();
     assert!(page.contains("Total for all purchases"));
 }
