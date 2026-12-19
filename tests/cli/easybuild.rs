@@ -35,9 +35,12 @@ case "$2 $3" in
         fi
         ;;
     'use '*) printf 'export MODULEPATH=%q\n' "$3" ;;
+    'load tools/Helper/1')
+        echo 'export LOADEDMODULES="$LOADEDMODULES:tools/Helper/1"'
+        ;;
     'load tools/TinyProbe/1-GCCcore-13.2.0')
         test -f "$MODULEPATH/installed"
-        echo 'export LOADEDMODULES="$LOADEDMODULES:tools/TinyProbe/1-GCCcore-13.2.0"'
+        echo 'export LOADEDMODULES="$LOADEDMODULES:tools/Helper/1:tools/TinyProbe/1-GCCcore-13.2.0"'
         echo 'export PKG_CONFIG_PATH="$PWD/dependency/pkgconfig"'
         ;;
     *) exit 1 ;;
@@ -182,9 +185,21 @@ fi
     let config = fs::read_to_string(p.dir.join("easypp.lock")).unwrap();
     for entry in [
         "[environment.hpc]",
+        "tools/Helper/1",
         "tools/TinyProbe/1-GCCcore-13.2.0",
         "TinyProbe-1-GCCcore-13.2.0.eb",
     ] {
         assert!(config.contains(entry), "{config}");
     }
+
+    p.write("src/bin/example.cpp", "int main() { return 0; }\n");
+    p.remove("eb-started");
+    let plain = run(&[]);
+    assert!(plain.status.success(), "{}", text(&plain));
+    assert!(!text(&plain).contains("Loading"), "{}", text(&plain));
+    assert!(!p.exists("eb-started"));
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easypp.lock")).unwrap(),
+        config
+    );
 }

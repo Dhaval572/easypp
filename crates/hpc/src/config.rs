@@ -1,7 +1,8 @@
 //! The on-disk HPC configuration and validation shared by Lmod and Slurm.
 
+use easypp_deps::requirements::Requirement;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::{io, path::Path};
 
 #[derive(Default, Deserialize)]
@@ -80,15 +81,17 @@ const LOCK: &str = "easypp.lock";
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Lockfile {
-    environment: std::collections::BTreeMap<String, Discovery>,
+    environment: BTreeMap<String, Discovery>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Discovery {
-    inputs: String,
-    modules: Vec<String>,
-    recipes: Vec<String>,
+pub(super) struct Discovery {
+    pub inputs: String,
+    pub modules: Vec<String>,
+    pub recipes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub supplies: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Lockfile {
@@ -115,43 +118,50 @@ impl Config {
         Ok(format!("{:x}", hash.finalize()))
     }
 
-    pub fn with_discovery(
-        mut self,
+    pub fn discovery(
+        &self,
         root: &Path,
         environment: Option<&str>,
-    ) -> Result<Self, String> {
+    ) -> Result<Option<Discovery>, String> {
         if let Some(record) = Lockfile::read(root)?
             .environment
             .remove(environment.unwrap_or("hpc"))
             && record.inputs == self.inputs(root, environment)?
         {
-            self.lmod.modules.extend(record.modules);
-            self.easybuild.recipes.extend(record.recipes);
-            return self.validate().map_err(|e| format!("{LOCK}: {e}"));
+            return Ok(Some(record));
         }
-        Ok(self)
+        Ok(None)
+    }
+}
+
+impl Discovery {
+    pub fn apply(
+        mut self,
+        mut config: Config,
+        requirements: Option<&[Requirement]>,
+    ) -> Result<Config, String> {
+        // Older records lack probe data, so keep their original stack.
+        if let Some(requirements) = requirements
+            && !self.supplies.is_empty()
+        {
+            let needed: BTreeSet<_> = requirements.iter().map(Requirement::label).collect();
+            let relevant = |name: &String| {
+                self.supplies
+                    .get(name)
+                    .is_none_or(|labels| !labels.is_disjoint(&needed))
+            };
+            self.modules.retain(relevant);
+            self.recipes.retain(relevant);
+        }
+        config.lmod.modules.extend(self.modules);
+        config.easybuild.recipes.extend(self.recipes);
+        config.validate().map_err(|e| format!("{LOCK}: {e}"))
     }
 
-    pub fn record(
-        self,
-        root: &Path,
-        environment: Option<&str>,
-        inputs: String,
-    ) -> Result<(), String> {
-        let mut lock = Lockfile::read(root)?;
-        let record = lock
-            .environment
-            .entry(environment.unwrap_or("hpc").to_owned())
-            .or_default();
-        if record.inputs != inputs {
-            *record = Discovery {
-                inputs,
-                ..Discovery::default()
-            };
-        }
+    pub fn merge(&mut self, other: Self) {
         for (saved, additions) in [
-            (&mut record.modules, self.lmod.modules),
-            (&mut record.recipes, self.easybuild.recipes),
+            (&mut self.modules, other.modules),
+            (&mut self.recipes, other.recipes),
         ] {
             for entry in additions {
                 if !saved.contains(&entry) {
@@ -159,13 +169,31 @@ impl Config {
                 }
             }
         }
+        for (name, labels) in other.supplies {
+            self.supplies.entry(name).or_default().extend(labels);
+        }
+    }
+
+    pub fn record(self, root: &Path, environment: Option<&str>) -> Result<(), String> {
+        let mut lock = Lockfile::read(root)?;
+        let record = lock
+            .environment
+            .entry(environment.unwrap_or("hpc").to_owned())
+            .or_default();
+        if record.inputs == self.inputs {
+            record.merge(self);
+        } else {
+            *record = self;
+        }
         let content = toml::to_string_pretty(&lock).map_err(|e| format!("{LOCK}: {e}"))?;
         easypp_core::generated::write_if_changed(&root.join(LOCK), &content)
             .map_err(|e| format!("cannot write {LOCK}: {e}"))?;
         easypp_core::ui::status("Wrote", LOCK);
         Ok(())
     }
+}
 
+impl Config {
     pub fn read(root: &Path, environment: Option<&str>) -> Result<Self, String> {
         let Some(name) = environment.filter(|name| *name != "local") else {
             return Ok(Self::default());
@@ -304,21 +332,24 @@ mod tests {
         let project = "[environment.hpc.lmod]\nmodules = ['cc/1']\n[environment.lab]\n";
         fs::write(&path, project).unwrap();
         for (name, module) in [("hpc", "mpi/1"), ("lab", "mpi/2")] {
-            let mut discovery = Config::default();
-            discovery.lmod.modules.push(module.to_owned());
             let inputs = Config::read(root, Some(name))
                 .unwrap()
                 .inputs(root, Some(name))
                 .unwrap();
-            discovery.record(root, Some(name), inputs).unwrap();
+            Discovery {
+                inputs,
+                modules: vec![module.to_owned()],
+                ..Discovery::default()
+            }
+            .record(root, Some(name))
+            .unwrap();
         }
         let modules = |name| {
-            Config::read(root, Some(name))
-                .unwrap()
-                .with_discovery(root, Some(name))
-                .unwrap()
-                .lmod
-                .modules
+            let mut config = Config::read(root, Some(name)).unwrap();
+            if let Some(record) = config.discovery(root, Some(name)).unwrap() {
+                config = record.apply(config, None).unwrap();
+            }
+            config.lmod.modules
         };
         assert_eq!(modules("hpc"), ["cc/1", "mpi/1"]);
         assert_eq!(modules("lab"), ["mpi/2"]);

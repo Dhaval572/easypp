@@ -1,11 +1,11 @@
 //! Find Lmod modules that can supply unresolved headers and tools.
 
-use crate::config::valid_name;
+use crate::config::{Config, Discovery, valid_name};
 use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
 use crate::progress;
-use easypp_core::{layout::ExecutableSelection, options::Options, ui};
-use easypp_deps::requirements::{self, Probe, Requirement};
+use easypp_core::{options::Options, ui};
+use easypp_deps::requirements::{Probe, Requirement};
 use easypp_deps::system::System;
 use std::collections::BTreeSet;
 use std::env;
@@ -65,15 +65,11 @@ pub(super) fn resolve(
     root: &Path,
     lmod: &OsStr,
     environment: Environment,
-    executables: &ExecutableSelection,
+    requirements: &[Requirement],
     opts: &Options,
-) -> Result<(Environment, Vec<String>), String> {
+) -> Result<(Environment, Discovery), String> {
     let (verbose, provision) = (opts.verbose, opts.provision);
-    let requirements = requirements::for_project(root, executables)?;
     let pmix = crate::slurm::uses_pmix();
-    if requirements.is_empty() {
-        return Ok((environment, Vec::new()));
-    }
     let program = env::current_exe().map_err(|error| format!("cannot locate easypp: {error}"))?;
     let probe =
         |environment: &Environment, pending: &BTreeSet<usize>, candidate: Option<(usize, &str)>| {
@@ -165,12 +161,15 @@ pub(super) fn resolve(
     let (available, _) = probe(&environment, &missing, None)?;
     missing.retain(|index| !available.contains(index));
     if missing.is_empty() {
-        return Ok((environment, Vec::new()));
+        return Ok((environment, Discovery::default()));
     }
 
     // Only fingerprint a stack when a missing dependency needs a search.
     let name = opts.named_environment();
-    let inputs = crate::config::Config::read(root, name)?.inputs(root, name)?;
+    let mut discovery = Discovery {
+        inputs: Config::read(root, name)?.inputs(root, name)?,
+        ..Discovery::default()
+    };
     let mut active = environment.clone();
     if let Some(path) = crate::hpc::easybuild_prefix(&active)
         .map(|prefix| prefix.join("modules/all"))
@@ -184,7 +183,6 @@ pub(super) fn resolve(
         }
     };
     let mut adopted = false;
-    let mut recipes = Vec::new();
     let mut modules = catalog(&active, lmod)?;
     while !missing.is_empty() {
         let mut ambiguity = None;
@@ -266,6 +264,7 @@ pub(super) fn resolve(
                 ));
             }
         }
+        let mut installed_recipe = None;
         let (module, proposed, found) = if let Some(selected) = selected {
             selected
         } else {
@@ -313,7 +312,7 @@ pub(super) fn resolve(
                         recipe.name
                     ));
                     installed = Some((recipe.module, proposed, found));
-                    recipes.push(recipe.name);
+                    installed_recipe = Some(recipe.name);
                     break;
                 }
             }
@@ -330,6 +329,20 @@ pub(super) fn resolve(
             installed
         };
         ui::status("Loading", &module);
+        // An Lmod load may bring in several prerequisites and resolve more
+        // than one missing header. Replay the whole group for any of them.
+        let labels: BTreeSet<_> = found.iter().map(|&i| requirements[i].label()).collect();
+        for name in proposed
+            .loaded()
+            .filter(|name| !active.loaded().any(|old| old == *name))
+        {
+            discovery.modules.push(name.to_owned());
+            discovery.supplies.insert(name.to_owned(), labels.clone());
+        }
+        if let Some(recipe) = installed_recipe {
+            discovery.supplies.insert(recipe.clone(), labels);
+            discovery.recipes.push(recipe);
+        }
         let paths_changed = active.get("MODULEPATH") != proposed.get("MODULEPATH");
         active = proposed;
         adopted = true;
@@ -339,12 +352,7 @@ pub(super) fn resolve(
             modules = catalog(&active, lmod)?;
         }
     }
-    if adopted {
-        active.set("EASYPP_HPC_INPUTS", inputs);
-        Ok((active, recipes))
-    } else {
-        Ok((environment, recipes))
-    }
+    Ok((if adopted { active } else { environment }, discovery))
 }
 
 fn trace_details(details: &str) {

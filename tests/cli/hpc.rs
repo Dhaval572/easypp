@@ -575,6 +575,7 @@ case "$2 $3" in
         echo 'export PKG_CONFIG_PATH="$PWD/broken/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"'
         ;;
     'load io/Archive/1')
+        test ! -f archive-offline
         test "${MODULEPATH-}" = "$PWD/prefix/modules/all"
         echo 'export LOADEDMODULES="$LOADEDMODULES:io/Archive/1"'
         echo 'export PKG_CONFIG_PATH="$PWD/archive/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"'
@@ -624,6 +625,25 @@ esac
     assert!(!recorded.contains("math/Transform/2"), "{recorded}");
     let replayed = run();
     assert!(replayed.status.success(), "{}", text(&replayed));
+
+    // A serial test and a vendored header must not depend on the binary's
+    // old module stack. Keep the saved choices for the next full build.
+    p.write("src/tests/smoke.c", "int main(void) { return 0; }\n");
+    p.write("archive-offline", "");
+    let serial = invoke(&["test", "--release", "--no-provision"]);
+    assert!(serial.status.success(), "{}", text(&serial));
+    assert!(!text(&serial).contains("Loading"));
+    p.write("src/thirdparty/archive.hpc", "#define ARCHIVE 19\n");
+    let partial = run();
+    assert!(partial.status.success(), "{}", text(&partial));
+    assert!(text(&partial).contains("math/Transform/1"));
+    assert!(!text(&partial).contains("io/Archive/1"));
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easypp.lock")).unwrap(),
+        recorded
+    );
+    p.remove("src/thirdparty/archive.hpc");
+    p.remove("archive-offline");
 
     // A package can replace a previously discovered module, even when that
     // module is no longer available on the cluster.
@@ -685,7 +705,6 @@ esac
         "src/libs/helper/helper.c",
         "int helper(void) { return 0; }\n",
     );
-    p.write("src/tests/smoke.c", "int main(void) { return 0; }\n");
     let output = invoke(&["test", "--release"]);
     assert!(output.status.success(), "{}", text(&output));
     assert!(text(&output).contains("1 passed; 0 failed"));

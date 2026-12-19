@@ -564,13 +564,15 @@ fn run_action(
             && opts.environment.as_deref() != Some("local")
     });
     #[cfg(target_os = "linux")]
-    if hpc_build.is_some()
+    let requirements = if hpc_build.is_some()
         || (opts.named_environment().is_some()
             && opts.cross.is_none()
             && matches!(action, Actions::Deps { .. }))
     {
-        hpc::replay(&root, &opts)?;
-    }
+        hpc::replay(&root, &opts, hpc_build)?
+    } else {
+        Vec::new()
+    };
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 
     if let Some(target) = &opts.cross {
@@ -627,8 +629,8 @@ fn run_action(
         dependency::ensure_installed(&root, &opts)?;
     }
     #[cfg(target_os = "linux")]
-    if let Some(executables) = hpc_build {
-        hpc::discover(&root, &invoked_from, executables, &opts)?;
+    if !requirements.is_empty() {
+        hpc::discover(&root, &invoked_from, &requirements, &opts)?;
     }
     let generation = match action {
         _ if expected.is_some() => Generation::Skip,
