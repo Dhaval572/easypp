@@ -915,6 +915,7 @@ fn run_tests(
         file.phase = testrun::Phase::Build;
     }
     runner::Stage::prepare(project)?;
+    let timeout = args.timeout.unwrap_or(60);
     let test_count = targets.len();
     if project_checks {
         targets.extend(&project.bins);
@@ -925,7 +926,7 @@ fn run_tests(
         &targets,
         TargetKind::Tests {
             args: &args.args,
-            timeout: args.timeout,
+            timeout,
             reframe,
         },
         args.environment.report,
@@ -937,7 +938,7 @@ fn run_tests(
     if let Some(file) = results {
         file.phase = testrun::Phase::Run;
     }
-    let timeout = Duration::from_secs(args.timeout);
+    let timeout = Duration::from_secs(timeout);
     let interrupted = interrupt_handler("test")?;
     let suite = if let Some(files) = reframe {
         tests.reframe(&args.args, &project.root, timeout, files, interrupted)?

@@ -209,7 +209,7 @@ determines the module name.
 
 A [generator job](build.md#project-specific-generators) can target either
 the standalone C file or the module directory. Both `build` and
-`kernel-test` stage generated files for Kbuild. Generated C sources count
+`test --kernel-build` stage generated files for Kbuild. Generated C sources count
 toward the module's single entry point and can include generated headers
 relative to the component's output directory.
 
@@ -226,19 +226,19 @@ are supported; their Kbuild `ARCH`, kernel image and QEMU board are listed in
 
 ```sh
 easypp build --target aarch64-linux-gnu --kernel-build /path/to/kernel-build
-easypp kernel-test --target aarch64-linux-gnu --kernel-build /path/to/kernel-build
+easypp test --target aarch64-linux-gnu --kernel-build /path/to/kernel-build
 ```
 
 The kernel build tree must match the kernel you want to run, including its
 generated configuration and symbol metadata. Keep the project and kernel build
 paths to ASCII letters, digits, dots, underscores, plus signs, and hyphens so
-Kbuild can use them in its Make and shell rules. For `kernel-test`, build
+Kbuild can use them in its Make and shell rules. For `test --kernel-build`, build
 `arch/arm64/boot/Image` from that same tree. The kernel needs module loading
 and unloading, initramfs support, and the PL011 serial console for QEMU's
 `virt` machine. Any kernel drivers the modules need during the test must be
 built into the image or supplied by another project module.
 
-`kernel-test` uses the architecture's `qemu-system-*` emulator, `cpio`, and
+`test --kernel-build` uses the architecture's `qemu-system-*` emulator, `cpio`, and
 the target's GCC (`<triple>-gcc`) and sysroot with static libc to make a small guest initramfs. It loads the project's
 modules, unloads them in reverse order, and shuts the guest down. Use
 `--timeout SECONDS` to override the default 120-second boot and test limit.

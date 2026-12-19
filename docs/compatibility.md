@@ -43,6 +43,7 @@ selected command now fails before the project is changed.
 | `easypp doctor` | `easypp info --check` |
 | `easypp doctor --explain` | `easypp info --explain` |
 | `easypp doctor --board NAME` | `easypp info --board NAME` |
+| `easypp kernel-test --target TRIPLE --kernel-build DIR` | `easypp test --target TRIPLE --kernel-build DIR` |
 | `easypp build --test` | `easypp build --tests` |
 | `easypp deps install -- --build=missing` | `easypp deps install --build-missing` |
 | `easypp submit …` | `easypp jobs submit …` |

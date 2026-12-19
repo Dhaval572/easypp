@@ -403,7 +403,10 @@ fn make_initramfs(
     generated::create_directory(&guest.join("modules")).map_err(prepare)?;
     let source = output.join("guest-init.c");
     generated::write_if_changed(&source, include_str!("kernel_guest.c")).map_err(prepare)?;
-    let target = opts.cross.as_ref().ok_or("kernel-test needs --target")?;
+    let target = opts
+        .cross
+        .as_ref()
+        .ok_or("test --kernel-build needs --target")?;
     let gcc = format!("{}-gcc", target.triple);
     let mut arg = std::ffi::OsString::from("--sysroot=");
     arg.push(target.require_sysroot()?);

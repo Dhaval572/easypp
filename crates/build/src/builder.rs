@@ -161,7 +161,7 @@ pub fn build_guest_program(
     output: &Path,
 ) -> Result<(), String> {
     if opts.shared {
-        return Err("kernel-test --program requires --linkage static".into());
+        return Err("test --program requires --linkage static".into());
     }
     build_targets(project, opts, &[target], Libraries::Required, Some(output)).map(drop)
 }

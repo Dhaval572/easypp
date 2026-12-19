@@ -194,6 +194,26 @@ fn arm64_package_runs_from_the_staged_files() {
 }
 
 #[test]
+fn kernel_tests_reject_portable_runner_options_before_building() {
+    let p = Project::new("kernel-test-options");
+    for args in [
+        &["--kernel-build", ".", "test", "--results", "results.json"][..],
+        &["test", "--kernel-build", ".", "--backend", "reframe"],
+        &["test", "--kernel-build", ".", "filter"],
+        &["test", "--kernel-build", ".", "--", "arg"],
+    ] {
+        let out = p.fails(&[&["--target", "aarch64-linux-gnu"][..], args].concat());
+        assert!(out.contains("QEMU module test"), "{out}");
+    }
+    assert!(
+        p.fails(&["test", "--program", "roll"])
+            .contains("--kernel-build")
+    );
+    p.fails(&["kernel-test", "--help"]);
+    assert!(!p.exists("build") && !p.exists("results.json"));
+}
+
+#[test]
 fn target_options_are_validated_across_the_subcommand_boundary() {
     let p = Project::temporary("global-target-options");
     p.write("src/tests/check.c", "int main(void) { return 0; }\n");

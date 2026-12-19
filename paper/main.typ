@@ -325,7 +325,7 @@ Kernel modules live in `src/kernel-module/`. A source file that contains
 `module_init`, `module_exit` and `MODULE_LICENSE` identifies an entry
 point. Separate source files or named subdirectories can define multiple
 modules in one project. #easypp delegates compilation and linking to
-Kbuild from the selected kernel tree. `kernel-test` boots the matching
+Kbuild from the selected kernel tree. `test --kernel-build` boots the matching
 ARM64 kernel in QEMU and can run a project client after loading its modules.
 The dice example keeps the kernel module, a C++ library and a userspace
 client in one tree.

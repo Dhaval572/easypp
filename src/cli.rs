@@ -40,7 +40,7 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
             "cuda-arch" => matches!(flag, "env" | "environment" | "verbose" | "no_cache"),
             _ => match flag {
                 "board" => matches!(name.as_str(), "build" | "run" | "info"),
-                "kernel_build" => matches!(name.as_str(), "build" | "kernel-test"),
+                "kernel_build" => matches!(name.as_str(), "build" | "test"),
                 "target" | "sysroot" => {
                     !matches!(name.as_str(), "debug" | "export-cmake" | "submit")
                 }
@@ -69,7 +69,7 @@ impl Cli {
             current = current.find_subcommand(name).unwrap();
             selected = child;
         }
-        let cli = Self::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+        let mut cli = Self::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
         if let Err(error) = cli.build.validate_targets() {
             error.exit();
         }
@@ -93,6 +93,35 @@ impl Cli {
                 .clone()
                 .error(ErrorKind::ArgumentConflict, message)
                 .exit();
+        }
+        // Resolve the test mode after global options on both sides of
+        // the command have been merged, before opening any output files.
+        if let Some(Actions::Test(args)) = &mut cli.command {
+            if cli.build.kernel_build.is_some() {
+                if args.backend.is_some()
+                    || args.filter.is_some()
+                    || args.list
+                    || args.environment.report
+                    || args.environment.frozen.is_some()
+                    || args.results.is_some()
+                    || !args.args.is_empty()
+                {
+                    current.clone().error(ErrorKind::ArgumentConflict,
+                        "--kernel-build selects a QEMU module test. Use --program and --timeout to configure the guest.").exit();
+                }
+                cli.command = Some(Actions::KernelTest {
+                    program: args.program.take(),
+                    timeout: args.timeout.unwrap_or(120),
+                });
+            } else if args.program.is_some() {
+                current
+                    .clone()
+                    .error(
+                        ErrorKind::MissingRequiredArgument,
+                        "--program requires --kernel-build DIR",
+                    )
+                    .exit();
+            }
         }
         cli
     }
@@ -334,16 +363,14 @@ pub enum Actions {
     /// Build and debug a program or test with LLDB or GDB.
     #[command(after_help = "Example: easypp debug hello")]
     Debug(ProgramArgs),
-    /// Build and run tests from src/tests.
-    #[command(after_help = "Example: easypp test zipjson -- --gtest_filter=ZipJson.*")]
+    /// Run tests from src/tests or boot kernel modules in QEMU.
+    #[command(
+        after_help = "Examples\n  easypp test zipjson -- --gtest_filter=ZipJson.*\n  easypp test --target aarch64-linux-gnu --kernel-build DIR --program roll"
+    )]
     Test(TestArgs),
-    /// Boot the target kernel in QEMU and load and unload the project modules.
+    #[command(skip)]
     KernelTest {
-        /// Run this src/bin executable in the guest while the modules are loaded.
-        #[arg(long, value_name = "NAME")]
         program: Option<String>,
-        /// Time limit for the guest in seconds.
-        #[arg(long, default_value_t = 120, value_parser = value_parser!(u64).range(1..))]
         timeout: u64,
     },
     /// Manage project dependencies.
@@ -418,9 +445,12 @@ pub struct TestArgs {
     /// List matching executables and ReFrame check paths without building.
     #[arg(long, conflicts_with_all = ["report", "frozen", "timeout", "results", "args"])]
     pub list: bool,
-    /// Time limit per test executable in seconds. ReFrame checks set their own.
-    #[arg(long, default_value_t = 60, value_name = "SECS", value_parser = value_parser!(u64).range(1..))]
-    pub timeout: u64,
+    /// Run this src/bin program in the QEMU guest with --kernel-build.
+    #[arg(long, value_name = "NAME")]
+    program: Option<String>,
+    /// Seconds per test (default 60) or kernel boot and test (default 120).
+    #[arg(long, value_name = "SECS", value_parser = value_parser!(u64).range(1..))]
+    pub timeout: Option<u64>,
     /// Write test outcomes to a new file. Use .md for Markdown or .json for JSON.
     #[arg(long, value_name = "FILE")]
     pub results: Option<PathBuf>,
