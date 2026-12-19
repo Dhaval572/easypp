@@ -48,6 +48,7 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
             "new" => false,
             _ if group => false,
             "uninstall" | "fmt" | "doc" => flag == "env",
+            "info" if matches!(flag, "jobs" | "no_provision") => false,
             "clean" if flag == "linkage" => {
                 return arg
                     .hide(false)
@@ -67,6 +68,15 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
                     "target" | "sysroot" | "kernel_build" | "board" => "Targets",
                     "environment" | "env" | "no_provision" => "Environment",
                     _ => "Build options",
+                };
+                let arg = match (name, flag) {
+                    ("info", "board") => {
+                        arg.help("Inspect one board and check its build tools and runner")
+                    }
+                    ("info", "kernel_build") => arg.help(
+                        "Check the configured Linux kernel tree for --target (implies --check)",
+                    ),
+                    _ => arg,
                 };
                 return arg.hide(!visible).help_heading(heading);
             }
