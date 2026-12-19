@@ -39,7 +39,8 @@ cmake --install sdk-build
         board,
         &config.replace("/usr/", &format!("{}/", sdk.display())),
     );
-    let build = || build_board(&project, "gba", &path);
+    board_command(&project, &path, &["info", "--check"]);
+    let build = || board_command(&project, &path, &["build", "--board", "gba"]);
     build();
     assert!(project.exists("build/debug/gen/project/src/firmware/gba/spritesheet_wave.inc"));
     let rom = project.dir.join("build/firmware/gba/debug/firmware.gba");
@@ -86,7 +87,8 @@ fn examples_build_with_pinned_llvm_mos() {
     .unwrap();
     for &(example, board, extension, signature) in MOS_EXAMPLES {
         let project = Project::copy_example(&example_path(example));
-        let build = || build_board(&project, board, &path);
+        board_command(&project, &path, &["info", "--check"]);
+        let build = || board_command(&project, &path, &["build", "--board", board]);
         build();
         let image = project
             .dir
@@ -118,11 +120,11 @@ fn examples_build_with_pinned_llvm_mos() {
     }
 }
 
-fn build_board(project: &Project, board: &str, path: &std::ffi::OsStr) -> String {
+fn board_command(project: &Project, path: &std::ffi::OsStr, args: &[&str]) -> String {
     let out = Command::new(easypp())
         .current_dir(&project.dir)
         .env("PATH", path)
-        .args(["build", "--board", board])
+        .args(args)
         .output()
         .unwrap();
     let log = text(&out);
