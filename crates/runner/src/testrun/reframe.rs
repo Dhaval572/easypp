@@ -97,7 +97,11 @@ impl Tests {
                 "ReFrame did not run {name}. Check the selected system and programming environment."
             ));
         }
-        if !status.success() && results.iter().all(|r| matches!(r.outcome, Outcome::Passed)) {
+        if !status.success()
+            && results
+                .iter()
+                .all(|r| matches!(r.outcome, Outcome::Passed(_)))
+        {
             return Err(format!("ReFrame failed with {status}"));
         }
         Ok(summarize(results, cases.len(), start, timeout, false))
@@ -156,7 +160,7 @@ fn result(case: &Value, name: &str, dir: &Path) -> Result<TestResult, String> {
         .as_i64()
         .and_then(|v| v.try_into().ok());
     let outcome = match case["result"].as_str() {
-        Some("pass") => Outcome::Passed,
+        Some("pass") => Outcome::Passed(code),
         // ReFrame 4.7 reports timeouts in the reason, without job_state.
         Some("fail")
             if case["job_state"] == "TIMEOUT"
@@ -179,7 +183,7 @@ fn result(case: &Value, name: &str, dir: &Path) -> Result<TestResult, String> {
         None => return Err(format!("missing ReFrame result for {name}")),
     };
     let mut output = Vec::new();
-    if !matches!(outcome, Outcome::Passed) {
+    if !matches!(outcome, Outcome::Passed(_)) {
         if let Some(reason) = case["fail_reason"].as_str() {
             output.extend(reason.bytes().take(OUTPUT_LIMIT));
             output.push(b'\n');

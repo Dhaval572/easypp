@@ -52,7 +52,8 @@ pub fn snapshot(stage: crate::Stage, opts: &Options, targets: &[&Target]) -> Res
 }
 
 enum Outcome {
-    Passed,
+    // ReFrame checks can explicitly expect a nonzero program exit code.
+    Passed(Option<i32>),
     Failed {
         code: Option<i32>,
         signal: Option<i32>,
@@ -95,7 +96,7 @@ impl Suite {
         let mut details = String::new();
         for result in &self.results {
             let (count, label) = match &result.outcome {
-                Outcome::Passed => (&mut passed, "Passed"),
+                Outcome::Passed(_) => (&mut passed, "Passed"),
                 Outcome::Failed { .. } => (&mut failed, "Failed"),
                 Outcome::Error(_) => (&mut failed, "Execution error"),
                 Outcome::TimedOut => (&mut timed_out, "Timed out"),
@@ -217,7 +218,7 @@ impl ResultFile {
         let mut tests = Vec::with_capacity(suite.results.len());
         for result in &suite.results {
             let (outcome, exit_code, signal) = match &result.outcome {
-                Outcome::Passed => ("passed", Some(0), None),
+                Outcome::Passed(code) => ("passed", *code, None),
                 Outcome::Failed { code, signal } => ("failed", *code, *signal),
                 Outcome::TimedOut => ("timed_out", None, None),
                 Outcome::Interrupted => ("interrupted", None, None),
@@ -317,7 +318,7 @@ impl Tests {
             |test| {
                 let result = run_one(test, args, root, timeout, opts.cross.as_ref(), &interrupted);
                 let label = match result.outcome {
-                    Outcome::Passed => ui::green("ok"),
+                    Outcome::Passed(_) => ui::green("ok"),
                     Outcome::Failed { .. } => ui::red("FAILED"),
                     Outcome::TimedOut => ui::red("TIMEOUT"),
                     Outcome::Interrupted => ui::red("INTERRUPTED"),
@@ -362,7 +363,7 @@ fn summarize(
                 cancelled += 1;
                 "test run interrupted".into()
             }
-            Outcome::Passed => {
+            Outcome::Passed(_) => {
                 passed += 1;
                 continue;
             }
@@ -434,7 +435,7 @@ fn run_one(
                 .map_err(|e| format!("cannot supervise {}: {e}", test.name))
         })
         .unwrap_or_else(Outcome::Error);
-    let output = if matches!(outcome, Outcome::Passed) {
+    let output = if matches!(outcome, Outcome::Passed(_)) {
         Vec::new()
     } else {
         out.extend(err);
@@ -451,7 +452,7 @@ fn run_one(
 
 fn exit_outcome(status: ExitStatus) -> Outcome {
     if status.success() {
-        Outcome::Passed
+        Outcome::Passed(status.code())
     } else {
         Outcome::Failed {
             code: status.code(),
@@ -541,7 +542,7 @@ fn supervise(
         }
         outcome?
     };
-    if cfg!(windows) || !matches!(outcome, Outcome::Passed) {
+    if cfg!(windows) || !matches!(outcome, Outcome::Passed(_)) {
         drain()?;
     }
     Ok(outcome)

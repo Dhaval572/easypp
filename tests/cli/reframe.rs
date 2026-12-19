@@ -162,7 +162,7 @@ fn reframe_project_checks_use_the_built_program_and_are_frozen() {
     let file = "easypp/reframe/accuracy.py";
     p.write(
         "src/bin/solver.c",
-        "#include <stdio.h>\nint main(void) { puts(\"answer=42\"); return 0; }\n",
+        "#include <stdio.h>\nint main(void) { puts(\"answer=42\"); return 7; }\n",
     )
     .write(
         file,
@@ -186,7 +186,7 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
 
     @sanity_function
     def answer(self):
-        return sn.assert_found("answer=42", self.stdout)
+        return sn.all([sn.assert_eq(self.job.exitcode, 7), sn.assert_found("answer=42", self.stdout)])
 "#,
     );
     let list = p.ok(&["test", "--backend", "reframe", "--list"]);
@@ -209,6 +209,8 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     assert!(p.exists("imported"));
     let report = read_json(p.dir.join("custom.json"));
     assert_eq!(report["tests"][0]["name"], "CheckSolver");
+    assert_eq!(report["tests"][0]["outcome"], "passed");
+    assert_eq!(report["tests"][0]["exit_code"], 7);
     let details = &report["tests"][0]["reframe"];
     assert_eq!(details["system"], "generic");
     assert!(
