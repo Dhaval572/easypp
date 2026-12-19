@@ -124,9 +124,10 @@ fn run() -> Result<ExitCode, String> {
             unused: true,
             dry_run,
         } => {
-            if build.target.is_some() {
+            if build.target.is_some() || build.environment.is_some() {
                 return Err(
-                    "clean --unused cannot restrict experiment cleanup to a --target".into(),
+                    "clean --unused applies to the whole project. Omit --target and --environment."
+                        .into(),
                 );
             }
             return experiment::clean(dry_run);

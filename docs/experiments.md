@@ -209,6 +209,7 @@ totals as estimates while workers are creating or consolidating files.
 
 `clean --unused` removes idle, marked experiment build caches and frozen
 files with no remaining links from snapshots, launches or other directories.
+It covers all project environments and rejects `--environment` and `--target`.
 Preview it with `--dry-run`. Collection skips a busy history while a worker
 or submission holds a lock. A queued task can recreate its build directory
 from the frozen inputs. Ordinary `easypp clean` leaves experiments alone.

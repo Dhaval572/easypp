@@ -1605,6 +1605,13 @@ int main(void) {
     fs::hard_link(&orphan, cache.join("last-copy")).unwrap();
     p.write("build/preserve", "do not clean ordinary builds");
     p.fails(&["clean", "--dry-run"]);
+    for args in [
+        &["clean", "--unused", "--environment", "local"][..],
+        &["--environment", "hpc", "clean", "--unused", "--dry-run"],
+    ] {
+        assert!(p.fails(args).contains("--environment"));
+        assert!(cache.exists() && orphan.exists());
+    }
     assert!(
         p.ok(&["clean", "--unused", "--dry-run"])
             .contains("Would remove 1 build cache and 1 unreferenced file")
