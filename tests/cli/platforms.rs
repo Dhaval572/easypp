@@ -280,6 +280,26 @@ fn clean_rejects_board_selection_before_removing_outputs() {
 }
 
 #[test]
+fn explicit_kernel_build_requires_a_module_and_a_full_build() {
+    let p = Project::temporary("explicit-kernel");
+    p.write("src/libs/num/num.c", "int number(void) { return 12; }\n");
+    let kernel = ["--target", "aarch64-linux-gnu", "--kernel-build", "."];
+    for command in ["build", "test"] {
+        let out = p.fails(&[&kernel[..], &[command]].concat());
+        assert!(out.contains("src/kernel-module"), "{out}");
+    }
+    p.write("src/kernel-module/helpers.h", "/* No entry point. */\n");
+    for only in ["--libs", "--tests", "--binaries"] {
+        let out = p.fails(&[&["build", only][..], &kernel].concat());
+        assert!(out.contains("--kernel-build cannot be combined"), "{out}");
+    }
+    assert!(!p.exists("build"));
+    let out = p.fails(&[&["build"][..], &kernel].concat());
+    assert!(out.contains("no kernel modules found"), "{out}");
+    p.ok(&["build", "--libs"]);
+}
+
+#[test]
 fn kernel_build_checks_paths_before_running_make() {
     let p = Project::temporary("kernel-paths");
     p.write(

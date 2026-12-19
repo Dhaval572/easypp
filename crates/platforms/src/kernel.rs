@@ -127,6 +127,11 @@ pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> 
         modules.push(module);
     }
     if modules.is_empty() {
+        if opts.kernel_build.is_some() {
+            return Err(format!(
+                "no kernel modules found in {SOURCE_DIR} for --kernel-build"
+            ));
+        }
         return Ok(Vec::new());
     }
     let (kernel, release, flags) = toolchain(opts)?;
@@ -366,18 +371,19 @@ pub fn test(
             image.display()
         ));
     }
-    if !project.root.join(SOURCE_DIR).is_dir() {
-        return Err(format!("no kernel modules found in {SOURCE_DIR}"));
-    }
+    let target = program
+        .map(|name| {
+            project
+                .bins
+                .iter()
+                .find(|target| target.name == name)
+                .ok_or_else(|| format!("no program named '{name}' in src/bin"))
+        })
+        .transpose()?;
     let modules = build(project, opts)?;
     let first = modules.first().ok_or("no kernel modules found to test")?;
     let output = first.parent().unwrap();
-    let client = if let Some(name) = program {
-        let target = project
-            .bins
-            .iter()
-            .find(|target| target.name == name)
-            .ok_or_else(|| format!("no program named '{name}' in src/bin"))?;
+    let client = if let Some(target) = target {
         let executable = output.join("guest-client");
         builder::build_guest_program(project, opts, target, &executable)?;
         Some(executable)

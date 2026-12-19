@@ -299,8 +299,15 @@ fn run_action(
         Actions::Build { libs, binaries, test, .. } if libs || binaries || test
     );
     let full_build = matches!(action, Actions::Build { .. }) && !selected_build;
-    if selected_build && opts.board.is_some() {
-        return Err("--board cannot be combined with --libs, --binaries, or --tests".into());
+    if selected_build && (opts.board.is_some() || opts.kernel_build.is_some()) {
+        let flag = if opts.board.is_some() {
+            "--board"
+        } else {
+            "--kernel-build"
+        };
+        return Err(format!(
+            "{flag} cannot be combined with --libs, --binaries, or --tests"
+        ));
     }
     // Ranks with a prepared executable can launch without waiting for a writer.
     #[cfg(target_os = "linux")]
@@ -315,6 +322,12 @@ fn run_action(
 
     // Select the environment and backend from the same project state as the build.
     opts.lock_project(&root)?;
+    if opts.kernel_build.is_some() && !root.join(kernel::SOURCE_DIR).is_dir() {
+        return Err(format!(
+            "--kernel-build requires kernel modules in {}",
+            kernel::SOURCE_DIR
+        ));
+    }
     #[cfg(target_os = "linux")]
     let force_slurm = matches!(
         action,

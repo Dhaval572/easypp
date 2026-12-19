@@ -229,6 +229,9 @@ easypp build --target aarch64-linux-gnu --kernel-build /path/to/kernel-build
 easypp test --target aarch64-linux-gnu --kernel-build /path/to/kernel-build
 ```
 
+`--kernel-build` requires a module in `src/kernel-module`. Omit it when
+selecting only user-space outputs with `--libs`, `--binaries` or `--tests`.
+
 The kernel build tree must match the kernel you want to run, including its
 generated configuration and symbol metadata. Keep the project and kernel build
 paths to ASCII letters, digits, dots, underscores, plus signs, and hyphens so
