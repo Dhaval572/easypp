@@ -289,7 +289,10 @@ do not apply. Inside an existing allocation, a ReFrame partition with the
 `local` scheduler and `srun` launcher can use the allocated nodes directly.
 
 Each portable test runs from the project root as a single task for every
-selected partition and programming environment. With the `local` scheduler
+selected partition and programming environment. With ReFrame's `slurm` or
+`squeue` scheduler, portable tests request one CPU per task by default.
+This keeps a new batch job's CPU request consistent with its `srun` step
+even when Easypp runs inside a larger allocation. With the `local` scheduler
 and `srun` launcher, Easypp sets `--nodes=1 --ntasks=1` on the portable test
 step so it runs once even in a multi-node allocation. It receives arguments
 after `--` and uses `--timeout` as its job time limit. A name filter selects
@@ -334,7 +337,9 @@ Use `--results results.json` to retain one result per case. The terminal and
 Markdown reports identify the environment, for example
 `check @matrix:cpu+debug`. JSON keeps the name `check` and stores the system,
 partition, environment, job ID, performance values and original verdict under
-`reframe`. Cases are sorted by name, system, partition and environment.
+`reframe`. With the `slurm` scheduler, `reframe.job_id` identifies the batch
+job. With the `local` scheduler it is a local process ID, even when the
+launcher is `srun`. Cases are sorted by name, system, partition and environment.
 If a site wrapper enables retries, `reframe.attempts` counts how many times
 that case ran. The result, job ID, duration and measurements describe the
 last attempt. A case that passed on the first attempt remains in the report

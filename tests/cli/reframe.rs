@@ -187,6 +187,41 @@ exec "$@"
 }
 
 #[test]
+fn reframe_batch_tests_request_their_own_cpu_count() {
+    if !have("reframe") {
+        return;
+    }
+    let p = Project::temporary("reframe-batch");
+    let site =
+        include_str!("../fixtures/mpi-openmp/easypp/allocation.py").replace("'local'", "'slurm'");
+    // Capture the real ReFrame submission script without contacting Slurm.
+    p.write("src/tests/serial.c", "int main(void) { return 0; }\n")
+        .write("site.py", &site)
+        .write(
+            "sbatch",
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then echo "slurm 25.11.8"; exit 0; fi
+cp "$1" "$EASYPP_PROJECT_ROOT/request.sh"
+exit 1
+"#,
+        );
+    std::os::unix::fs::symlink("sbatch", p.dir.join("srun")).unwrap();
+    let out = with_wrapper(&p, "sbatch")
+        .env("RFM_CONFIG_FILES", p.dir.join("site.py"))
+        .env("RFM_SYSTEM", "allocation:cpu")
+        .env("SLURM_CPUS_PER_TASK", "2")
+        .env("SLURM_TRES_PER_TASK", "cpu=2")
+        .args(["--backend", "reframe"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let script = fs::read_to_string(p.dir.join("request.sh"))
+        .unwrap_or_else(|e| panic!("{e}\n{}", text(&out)));
+    assert!(script.contains("#SBATCH --cpus-per-task=1"), "{script}");
+    assert!(script.contains("srun --cpus-per-task=1"), "{script}");
+}
+
+#[test]
 fn reframe_reports_identify_each_programming_environment() {
     if !have("reframe") {
         return;

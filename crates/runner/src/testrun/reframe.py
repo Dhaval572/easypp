@@ -46,8 +46,13 @@ class EasyppTest(rfm.RunOnlyRegressionTest):
         ]
 
     @run_before("run")
-    def prepare_local_job(self):
-        if self.job.scheduler.registered_name != "local":
+    def prepare_job(self):
+        scheduler = self.job.scheduler.registered_name
+        # A nested sbatch can inherit SLURM_TRES_PER_TASK from the parent
+        # allocation. Give sbatch and srun the same CPU count.
+        if scheduler in ("slurm", "squeue") and self.num_cpus_per_task is None:
+            self.num_cpus_per_task = 1
+        if scheduler != "local":
             return
         if hasattr(os, "waitid") and hasattr(os, "WNOWAIT"):
             atexit.register(finish_local_job, self.job)
