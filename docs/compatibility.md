@@ -76,6 +76,25 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Local and named environments on December 19, 2026
+
+We tested the Linux release executable built from `602b463` (SHA-256
+`1e492431ab15dac2a5af1b8d587f579ba8ab4b36f8fbc8c71dce0edcc5d018f4`).
+Temporary copies of the [package examples](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/packages)
+used root manifests for Conan (nlohmann_json 3.12.0), vcpkg (fmt 12.2.1)
+and Spack (zlib 1.3.2). Each `easypp.conf` contained just `[environment.lab]`.
+
+After a local install, `run --release --environment lab --no-provision`
+rejected all three unprepared environments. After `deps install --release
+--environment lab`, program output matched the local run byte for byte,
+including after `clean --environment local`. Each named build passed
+`--frozen` with its own report. The Spack runs shared the project's view.
+
+With the [CUDA fixture](../tests/fixtures/cuda), the local `sm_86` kernel
+wrote 42 on the workstation GPU. The separate `lab` build retained
+`-arch=sm_90` in the compilation database on frozen replay after local
+cleanup. We verified compilation only for `sm_90`.
+
 #### CUDA with MPI on Iris on December 19, 2026
 
 Job `6552224` ran the [fractal example](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/hpc/cuda/hpc-fractal)
