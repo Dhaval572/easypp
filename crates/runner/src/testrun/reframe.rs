@@ -160,7 +160,7 @@ fn result(case: &Value, name: &str, dir: &Path) -> Result<TestResult, String> {
         .as_i64()
         .and_then(|v| v.try_into().ok());
     let outcome = match case["result"].as_str() {
-        Some("pass") => Outcome::Passed(code),
+        Some("pass" | "xfail") => Outcome::Passed(code),
         // ReFrame 4.7 reports timeouts in the reason, without job_state.
         Some("fail")
             if case["job_state"] == "TIMEOUT"
@@ -178,7 +178,7 @@ fn result(case: &Value, name: &str, dir: &Path) -> Result<TestResult, String> {
                 .unwrap_or("ReFrame job failed to run")
                 .into(),
         ),
-        Some("fail") => Outcome::Failed { code, signal: None },
+        Some("fail" | "xpass") => Outcome::Failed { code, signal: None },
         Some(other) => Outcome::Error(format!("ReFrame reported {other}")),
         None => return Err(format!("missing ReFrame result for {name}")),
     };
@@ -218,6 +218,7 @@ fn result(case: &Value, name: &str, dir: &Path) -> Result<TestResult, String> {
     Ok(TestResult {
         name: name.into(),
         reframe: Some(json!({
+            "result": case["result"],
             "system": case["system"],
             "partition": case["partition"],
             "environment": case["environ"],

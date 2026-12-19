@@ -230,6 +230,8 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     valid_systems = ["*"]
     valid_prog_environs = ["*"]
     executable = shlex.quote(os.path.join(os.environ["EASYPP_BIN_DIR"], "solver"))
+    if tuple(map(int, rfm.VERSION.split(".")[:2])) >= (4, 9):
+        reference = {"*": {"value": xfail("known regression", (50, -0.1, 0.1, "units"))}}
 
     @performance_function("units")
     def value(self):
@@ -264,13 +266,17 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     assert_eq!(report["tests"][0]["exit_code"], 7);
     let details = &report["tests"][0]["reframe"];
     assert_eq!(details["system"], "generic");
+    let expected = details["perfvalues"]["value"][5] == "xfail";
+    assert_eq!(details["result"], if expected { "xfail" } else { "pass" });
     assert!(
         details["perfvalues"].to_string().contains("42"),
         "{details}"
     );
     let frozen = ["--frozen", "build/release/test-build-report.json"];
-    let ok = run(&frozen);
+    let ok = run(&[frozen[0], frozen[1], "--results", "custom.md"]);
     assert!(ok.status.success(), "{}", text(&ok));
+    let md = fs::read_to_string(p.dir.join("custom.md")).unwrap();
+    assert_eq!(md.contains("Passed (expected failure)"), expected);
     p.write("src/tests/serial.c", "int main(void) { return 0; }\n");
     let other = "easypp/reframe/other.py";
     let check = fs::read_to_string(p.dir.join(file))
