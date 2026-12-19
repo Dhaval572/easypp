@@ -320,7 +320,9 @@ plan must include that exact module among the pending installations.
 If another job has already installed it, easypp retries the load and
 continues checking the remaining modules. It runs the installation at
 most once for the listed recipes during replay.
-Easypp uses an explicit `EASYBUILD_PREFIX` unchanged. The default is
+Easypp uses an explicit `EASYBUILD_PREFIX` unchanged. `easypp submit`
+preserves the exported value across Slurm login shell initialization.
+A project `.env` or `--env` file can still override it. The default is
 `~/.local/easybuild` outside Slurm. Inside a Slurm job the default adds
 a subdirectory keyed by CPU architecture, model and features. This keeps
 native builds for different processors separate on shared storage.

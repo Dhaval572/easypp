@@ -76,6 +76,35 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Project environments on Aion and Iris on December 19, 2026
+
+The static Linux build from `810aec7` ran the
+[HPC examples](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/hpc)
+with `easypp submit --release --no-provision`. Easypp selected the
+`hpc` environment in `easypp.conf` for Slurm. Iris job `6552209` ran Pi on four
+MPI ranks with `toolchain/gompi/2023b` and reported an absolute error
+of `1.10e-13`.
+
+On Aion, the batch login shell reset the exported `EASYBUILD_PREFIX`
+to the site default. Before the fix, job `16899584` could not find
+xxHash. The fixed worker restored the submitted prefix and loaded the
+existing EasyBuild installation without an environment file. Each run
+below used four MPI ranks on two nodes, wrote a 103 × 257 HDF5 checkpoint
+and reported the same dataset checksum, `e065887e2736a630`.
+
+| Aion job | Build key prefix | Compiler jobs | Executable links | Slurm elapsed |
+| --- | --- | ---: | ---: | ---: |
+| `16899622` | `7b4fbf857b1a` | 3 | 1 | 23 s |
+| `16899634` | `83e46e024f16` | 3 | 1 | 23 s |
+| `16899642` | `83e46e024f16` | 0 | 0 | 22 s |
+
+The second submission added a directory to `PATH` and selected a new
+workspace. The third kept that path, selected the same environment
+automatically and changed the output filename. `easypp status --builds`
+reported reuse across different node pairs. The build step fell from
+1.74 s to 0.01 s, while Slurm elapsed time fell from 23 s to 22 s.
+The latter includes module loading and MPI startup. These are individual runs.
+
 #### Archive and restore on December 17, 2026
 
 We ran the [offline benchmark](../tests/benchmarks/slurm-history.py) with
