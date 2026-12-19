@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tera::Tera;
 
-pub const DEFAULT_PROJECT: &str = "default/cli/hello";
 const DEFAULT_MIRROR: &str = "https://github.com/tcanabrava/easypp-examples.git";
 const CATALOG_REVISION: &str = include_str!("../catalog.rev");
 const SETTINGS: &str = "/usr/etc/easypp.conf";
@@ -156,9 +155,9 @@ fn projects(root: &Path) -> Vec<String> {
         .collect()
 }
 
-pub fn create(id: &str) -> Result<String, String> {
+pub fn create(id: &str, name: Option<&str>) -> Result<String, String> {
     let parts = project_id(id)?;
-    let name = parts[2];
+    let name = name.unwrap_or(parts[2]);
     let destination = Path::new(name);
     if destination.symlink_metadata().is_ok() {
         return Err(format!("'{name}' already exists"));
@@ -326,13 +325,31 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    const DEFAULT_PROJECT: &str = "default/cli/hello";
+
     #[test]
-    fn catalog_options_select_the_default_or_explicit_project() {
-        let default = crate::cli::Cli::try_parse_from(["easypp", "--new"]).unwrap();
-        assert_eq!(default.new_template.as_deref(), Some(DEFAULT_PROJECT));
-        let named = crate::cli::Cli::try_parse_from(["easypp", "--new", "hpc/cuda/life"]).unwrap();
-        assert_eq!(named.new_template.as_deref(), Some("hpc/cuda/life"));
-        assert!(crate::cli::Cli::try_parse_from(["easypp", "--search", "--new"]).is_err());
+    fn catalog_options_require_a_single_project_or_listing() {
+        use crate::cli::{Actions, Cli};
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("easypp").chain(args.iter().copied()))
+        };
+        let parsed = parse(&["new", "--example", "hpc/cuda/life", "demo"]).unwrap();
+        assert!(
+            matches!(parsed.command, Some(Actions::New { example: Some(id), name: Some(dir), .. }) if id == "hpc/cuda/life" && dir == "demo")
+        );
+        assert!(parse(&["new", "--example", "hpc/cuda/life"]).is_ok());
+        assert!(parse(&["new", "--list"]).is_ok());
+        for args in [
+            &["new"][..],
+            &["new", "--list", "hello"],
+            &["new", "--list", "--example", "x/y/z"],
+            &["--search"],
+            &["--new"],
+            &["init"],
+            &["--watch"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
         assert!(project_id("desktop/../hello").is_err());
         assert!(project_id("desktop/qt/hello/extra").is_err());
     }

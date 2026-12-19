@@ -76,48 +76,51 @@ fn run() -> Result<ExitCode, String> {
     let reapplied = args.next_if_eq(invocation_env::REEXEC_ARGUMENT).is_some();
     let Cli {
         command,
-        search,
-        new_template,
         build,
         env,
-        watch,
     } = Cli::parse_from(std::iter::once(executable).chain(args));
     if let Err(error) = build.validate_targets(command.as_ref()) {
         error.exit();
     }
-    if search || new_template.is_some() {
-        if command.is_some() || watch {
-            return Err("--search and --new are standalone commands".into());
+    let Some(action) = command else {
+        Cli::command().print_help().map_err(|e| e.to_string())?;
+        return Ok(ExitCode::SUCCESS);
+    };
+    if let Actions::New {
+        name,
+        example,
+        list,
+    } = action
+    {
+        if list {
+            for id in template_catalog::search()? {
+                println!("{id}");
+            }
+            return Ok(ExitCode::SUCCESS);
         }
-        if let Some(template) = new_template {
-            let name = template_catalog::create(&template)?;
-            ui::status("Created", &format!("project '{name}'"));
-            if template.starts_with("packages/") && Path::new(&name).join("README.md").is_file() {
-                eprintln!("\n    See {name}/README.md for provider setup and build commands.\n");
-            } else {
-                eprintln!("\n    cd {name} && easypp run\n");
-            }
+        let name = if let Some(id) = &example {
+            template_catalog::create(id, name.as_deref())?
         } else {
-            for name in template_catalog::search()? {
-                println!("{name}");
+            let name = name.expect("clap requires a directory without --example");
+            if Path::new(&name) == Path::new(".") {
+                let _lock = layout::lock(Path::new("."))?;
+                project_templates::init(Path::new("."))?;
+                ui::status("Created", "project layout in the current folder");
+                return Ok(ExitCode::SUCCESS);
             }
+            project_templates::new_project(Path::new(&name))?;
+            name
+        };
+        ui::status("Created", &format!("project '{name}'"));
+        if example.is_some_and(|id| id.starts_with("packages/"))
+            && Path::new(&name).join("README.md").is_file()
+        {
+            eprintln!("\n    See {name}/README.md for provider setup and build commands.\n");
+        } else {
+            eprintln!("\n    cd {name} && easypp run\n");
         }
         return Ok(ExitCode::SUCCESS);
     }
-    if watch && command.is_some() {
-        return Err(
-            "--watch is an alias for the watch command and cannot be combined with another command"
-                .into(),
-        );
-    }
-    let action = match command {
-        Some(command) => command,
-        None if watch => Actions::Watch,
-        None => {
-            Cli::command().print_help().map_err(|e| e.to_string())?;
-            return Ok(ExitCode::SUCCESS);
-        }
-    };
     #[cfg(target_os = "linux")]
     match action {
         Actions::Clean {
@@ -328,22 +331,6 @@ fn run_action(
     } else {
         None
     };
-    match &action {
-        Actions::New { name } => {
-            project_templates::new_project(Path::new(name))?;
-            ui::status("Created", &format!("project '{name}'"));
-            eprintln!("\n    cd {name} && easypp run\n");
-            return Ok(ExitCode::SUCCESS);
-        }
-        Actions::Init => {
-            let _lock = layout::lock(Path::new("."))?;
-            project_templates::init(Path::new("."))?;
-            ui::status("Created", "project layout in the current folder");
-            return Ok(ExitCode::SUCCESS);
-        }
-        _ => {}
-    }
-
     // Everything below works from the project root, with paths relative to it.
     easypp_deps::system::validate_header_providers()?;
     let select_environment = |opts: &mut Options, root: &Path, slurm| -> Result<(), String> {

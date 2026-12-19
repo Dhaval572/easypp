@@ -10,9 +10,8 @@ easypp run
 easypp test
 ```
 
-Browse the example catalog with `easypp --search`. Use `easypp --new` to
-create `hello` from the catalog, or pass a path such as
-`easypp --new desktop/qt/qt-tasks` to create a specific project.
+Use `easypp new .` to start in the current directory. Browse the catalog with
+`easypp new --list` and create an example with `easypp new --example desktop/qt/qt-tasks`.
 
 An optional `easypp.conf` can set the project version for installed
 libraries. Easypp also reads a project `.env` and accepts alternate

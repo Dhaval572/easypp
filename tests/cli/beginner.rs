@@ -118,11 +118,11 @@ fn scaffold_preserves_existing_symlinks() {
     assert!(!missing.exists());
 
     symlink(&missing, p.dir.join("src")).unwrap();
-    assert!(p.fails(&["init"]).contains("src/ already exists"));
+    assert!(p.fails(&["new", "."]).contains("src/ already exists"));
     p.remove("src");
 
     symlink(&missing, p.dir.join(".clang-format")).unwrap();
-    p.ok(&["init"]);
+    p.ok(&["new", "."]);
     assert_eq!(fs::read_link(p.dir.join(".clang-format")).unwrap(), missing);
     assert!(!missing.exists());
     assert!(p.exists("src/bin/hello.cpp"));

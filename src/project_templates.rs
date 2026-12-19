@@ -1,4 +1,4 @@
-//! `easypp new` / `easypp init`: writes the standard layout with a tiny example.
+//! `easypp new`: writes the standard layout with a tiny example.
 
 use easypp_core::generated;
 use include_dir::{Dir, include_dir};
@@ -25,7 +25,9 @@ pub fn init(dir: &Path) -> Result<(), String> {
     match generated::create_directory(&dir.join("src")) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            return Err("src/ already exists here; `init` only sets up folders without one".into());
+            return Err(
+                "src/ already exists here. Run easypp build to use the existing project".into(),
+            );
         }
         Err(error) => return Err(format!("cannot create src/: {error}")),
     }

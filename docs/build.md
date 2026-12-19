@@ -329,12 +329,14 @@ generated locale directory to `bindtextdomain`.
 
 ### Project catalog
 
-`easypp --search` lists projects from the
+`easypp new --list` lists projects from the
 [example catalog](https://github.com/tcanabrava/easypp-examples). Project
 identifiers have three parts, such as `desktop/qt/qt-tasks`. Run
-`easypp --new desktop/qt/qt-tasks` to create `./qt-tasks` from the catalog,
-or run `easypp --new` to create `./hello` from `default/cli/hello`.
-`easypp new my-project` uses the embedded starter.
+`easypp new --example desktop/qt/qt-tasks` to create `./qt-tasks`, or
+append a directory name to choose a different destination.
+
+`easypp new my-project` uses the embedded starter offline. Use `easypp new .`
+in an existing directory without `src/`. Existing editor settings are preserved.
 
 The binary includes the Git commit ID from [catalog.rev](../catalog.rev).
 Both catalog commands fetch that revision of the official catalog. If the

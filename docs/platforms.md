@@ -310,7 +310,7 @@ and sysroot, and QEMU user-mode tools. On Arch Linux the additional packages are
 and `qemu-user`. Try the standard-library-only [C++ example](https://github.com/tcanabrava/easypp-examples/tree/main/systems/qemu/qemu-cpp):
 
 ```sh
-easypp --new systems/qemu/qemu-cpp
+easypp new --example systems/qemu/qemu-cpp
 cd qemu-cpp
 easypp doctor --target aarch64-linux-gnu
 easypp build --target aarch64-linux-gnu

@@ -13,19 +13,11 @@ use std::path::PathBuf;
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Actions>,
-    /// List projects in the example catalog.
-    #[arg(long, conflicts_with = "new_template")]
-    pub search: bool,
-    /// Create a project from the example catalog.
-    #[arg(long = "new", num_args = 0..=1, default_missing_value = crate::template_catalog::DEFAULT_PROJECT, value_name = "TYPE/LIBRARY/PROJECT")]
-    pub new_template: Option<String>,
     #[command(flatten)]
     pub build: BuildArgs,
     /// Load additional environment assignments from a file.
     #[arg(long, global = true, value_name = "FILE")]
     pub env: Option<PathBuf>,
-    #[arg(long, hide = true)]
-    pub watch: bool,
 }
 
 #[derive(Args)]
@@ -212,14 +204,21 @@ pub enum Actions {
         diagnose: Option<String>,
         headers: Vec<String>,
     },
-    /// Create a new project with an example program and test.
-    #[command(after_help = "Example: easypp new hello")]
+    /// Create a project in a new directory or use . for the current directory.
+    #[command(
+        after_help = "Examples\n  easypp new hello\n  easypp new .\n  easypp new --list\n  easypp new --example desktop/qt/qt-tasks my-app"
+    )]
     New {
-        /// Directory to create.
-        name: String,
+        /// Directory to create. Defaults to the example's project name.
+        #[arg(value_name = "DIR", required_unless_present_any = ["list", "example"])]
+        name: Option<String>,
+        /// Fetch a project from the example catalog.
+        #[arg(long, value_name = "TYPE/LIBRARY/PROJECT")]
+        example: Option<String>,
+        /// List available examples without creating a project.
+        #[arg(long, conflicts_with_all = ["name", "example"])]
+        list: bool,
     },
-    /// Create the easypp folder layout in the current directory.
-    Init,
     /// Compile the project's libraries and executables.
     #[command(
         after_help = "Example: easypp build --release -j4\n\nMissing or stale managed dependencies are installed automatically except with --no-provision or --frozen."
