@@ -1,0 +1,136 @@
+//! Run already-built tests through the external ReFrame scheduler and launcher.
+use super::{OUTPUT_LIMIT, Outcome, Suite, TestResult, Tests, summarize};
+use easypp_core::generated;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+impl Tests {
+    pub fn reframe(self, args: &[String], root: &Path, timeout: Duration) -> Result<Suite, String> {
+        // ReFrame's local launcher splits script paths at shell delimiters.
+        // Keep the binaries on the shared project filesystem in either case.
+        let stage = self.stage.dir.path();
+        let temporary;
+        let dir = if stage
+            .to_string_lossy()
+            .contains([' ', '\t', '\n', '\'', '"', '\\'])
+        {
+            temporary = tempfile::tempdir().map_err(|e| format!("cannot prepare ReFrame: {e}"))?;
+            temporary.path()
+        } else {
+            stage
+        };
+        let checks = dir.join("portable.py");
+        let report = dir.join("report.json");
+        let mut tests = BTreeMap::new();
+        for test in &self.tests {
+            let cmd = test.command(root, None)?;
+            let env: Vec<_> = cmd
+                .get_envs()
+                .filter_map(|(key, value)| {
+                    value.map(|v| format!("{}={}", key.to_string_lossy(), v.to_string_lossy()))
+                })
+                .collect();
+            let exe = test.exe.to_str().ok_or("ReFrame needs UTF-8 test paths")?;
+            tests.insert(test.name.as_str(), json!({"exe":exe, "env":env}));
+        }
+        let manifest =
+            json!({"tests":tests, "args":args, "root":root, "timeout":timeout.as_secs()});
+        std::fs::write(&checks, include_str!("reframe.py"))
+            .and_then(|_| std::fs::write(dir.join("tests.json"), manifest.to_string()))
+            .map_err(|e| format!("cannot stage ReFrame checks: {e}"))?;
+        let start = Instant::now();
+        let status = Command::new("reframe")
+            .arg("-c")
+            .arg(checks)
+            .arg("--prefix")
+            .arg(dir)
+            .arg("--report-file")
+            .arg(&report)
+            .arg("-r")
+            .status()
+            .map_err(|e| format!("cannot start ReFrame: {e}"))?;
+        let text = generated::read_text(&report)
+            .map_err(|e| format!("ReFrame ({status}) did not produce a readable report: {e}"))?;
+        let report: Value =
+            serde_json::from_str(&text).map_err(|e| format!("invalid ReFrame report: {e}"))?;
+        let cases = report["runs"]
+            .as_array()
+            .and_then(|runs| runs.last())
+            .and_then(|run| run["testcases"].as_array())
+            .ok_or("missing test cases in ReFrame report")?;
+        let mut results = Vec::new();
+        for case in cases {
+            let name = case["easypp_test"]
+                .as_str()
+                .ok_or("missing Easypp test name in ReFrame report")?;
+            tests.remove(name);
+            results.push(result(case, name)?);
+        }
+        if let Some(name) = tests.keys().next() {
+            return Err(format!(
+                "ReFrame did not run {name}. Check the selected system and programming environment."
+            ));
+        }
+        if !status.success() && results.iter().all(|r| matches!(r.outcome, Outcome::Passed)) {
+            return Err(format!("ReFrame failed with {status}"));
+        }
+        Ok(summarize(results, cases.len(), start, timeout, false))
+    }
+}
+
+fn result(case: &Value, name: &str) -> Result<TestResult, String> {
+    let code = case["job_exitcode"]
+        .as_i64()
+        .and_then(|v| v.try_into().ok());
+    let outcome = match case["result"].as_str() {
+        Some("pass") => Outcome::Passed,
+        // ReFrame 4.7 reports timeouts in the reason, without job_state.
+        Some("fail")
+            if case["job_state"] == "TIMEOUT"
+                || (case["job_state"].is_null()
+                    && case["fail_phase"] == "run"
+                    && case["fail_reason"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("job timed out"))) =>
+        {
+            Outcome::TimedOut
+        }
+        Some("fail") if code.is_none() && case["fail_phase"] == "run" => Outcome::Error(
+            case["fail_reason"]
+                .as_str()
+                .unwrap_or("ReFrame job failed to run")
+                .into(),
+        ),
+        Some("fail") => Outcome::Failed { code, signal: None },
+        Some(other) => Outcome::Error(format!("ReFrame reported {other}")),
+        None => return Err(format!("missing ReFrame result for {name}")),
+    };
+    let mut output = Vec::new();
+    if !matches!(outcome, Outcome::Passed) {
+        for field in ["fail_reason", "job_stdout_contents", "job_stderr_contents"] {
+            if let Some(text) = case[field].as_str().filter(|s| !s.is_empty()) {
+                output.extend(text.bytes().take(OUTPUT_LIMIT));
+                output.push(b'\n');
+            }
+        }
+    }
+    let elapsed = match (
+        case["job_start_time_us"].as_u64(),
+        case["job_completion_time_us"].as_u64(),
+    ) {
+        (Some(start), Some(end)) => Duration::from_micros(end.saturating_sub(start)),
+        _ => case["time_run"]
+            .as_f64()
+            .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+            .unwrap_or_default(),
+    };
+    Ok(TestResult {
+        name: name.into(),
+        outcome,
+        output,
+        took: elapsed,
+    })
+}

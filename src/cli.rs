@@ -407,6 +407,9 @@ pub struct ProgramArgs {
 
 #[derive(Args)]
 pub struct TestArgs {
+    /// Override the selected environment's test runner.
+    #[arg(long, value_parser = ["native", "reframe"])]
+    pub backend: Option<String>,
     #[command(flatten)]
     pub environment: ReportArgs,
     /// Select only test executables whose names contain this text.

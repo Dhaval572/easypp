@@ -414,6 +414,26 @@ fn run_action(
         }
     }
 
+    let reframe = if let Actions::Test(args) = &action {
+        match (&args.backend, opts.named_environment()) {
+            (Some(backend), _) => backend == "reframe",
+            (None, Some(name)) => {
+                project_config::read(&root)?
+                    .environment
+                    .get(name)
+                    .and_then(|profile| profile.test_runner)
+                    == Some(project_config::TestRunner::Reframe)
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+    if reframe && (opts.cross.is_some() || opts.board.is_some()) {
+        return Err(
+            "ReFrame requires a native host build. Use --backend native for cross targets.".into(),
+        );
+    }
     let debug = matches!(action, Actions::Debug(_));
     let executables = match action {
         Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
@@ -605,6 +625,9 @@ fn run_action(
         dependency::install(&root, &opts, provider, &references, &args)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if reframe && process::executable_in_path("reframe").is_none() {
+        return Err("ReFrame was requested but reframe is missing from PATH. Load the ReFrame module, install reframe-hpc, or select --backend native.".into());
+    }
     dependency::configure(&root, &opts, false)?;
 
     #[cfg(not(target_os = "linux"))]
@@ -730,7 +753,7 @@ fn run_action(
             Ok(ExitCode::SUCCESS)
         }
         Actions::Lint => Ok(command_status(tools::lint(&project, &opts)?)),
-        Actions::Test(args) => run_tests(&project, &mut opts, &args, expected, results),
+        Actions::Test(args) => run_tests(&project, &mut opts, &args, reframe, expected, results),
         Actions::CudaArch { architecture } => {
             let cuda = project
                 .cuda
@@ -935,6 +958,7 @@ fn run_tests(
     project: &Project,
     opts: &mut Options,
     args: &TestArgs,
+    reframe: bool,
     expected: Option<serde_json::Value>,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
@@ -967,24 +991,29 @@ fn run_tests(
         TargetKind::Tests {
             args: &args.args,
             timeout: args.timeout,
+            reframe,
         },
         args.environment.report,
         expected,
     )?;
-    let interrupted = interrupt_handler("test")?;
     let stage = runner::Stage::new(project, opts)?;
     let tests = testrun::snapshot(stage, opts, &tests)?;
     opts.release_project();
     if let Some(file) = results {
         file.phase = testrun::Phase::Run;
     }
-    let suite = tests.run(
-        &args.args,
-        &project.root,
-        opts,
-        Duration::from_secs(args.timeout),
-        interrupted,
-    );
+    let timeout = Duration::from_secs(args.timeout);
+    let suite = if reframe {
+        tests.reframe(&args.args, &project.root, timeout)?
+    } else {
+        tests.run(
+            &args.args,
+            &project.root,
+            opts,
+            timeout,
+            interrupt_handler("test")?,
+        )
+    };
     if let Some(file) = results.take() {
         file.write_suite(&suite)?;
     }

@@ -21,8 +21,14 @@ const SCHEMA_VERSION: u64 = 1;
 #[derive(Clone, Copy)]
 pub enum TargetKind<'a> {
     Programs,
-    TestBuild { binaries: bool },
-    Tests { args: &'a [String], timeout: u64 },
+    TestBuild {
+        binaries: bool,
+    },
+    Tests {
+        args: &'a [String],
+        timeout: u64,
+        reframe: bool,
+    },
 }
 
 impl TargetKind<'_> {
@@ -309,11 +315,19 @@ pub fn snapshot(
         report["tests"] = executables(Kind::Test);
         report["test_files"] = json!(test_files(&project.root)?);
     }
-    if let TargetKind::Tests { args, timeout } = kind {
+    if let TargetKind::Tests {
+        args,
+        timeout,
+        reframe,
+    } = kind
+    {
         report["test_invocation"] = json!({
             "arguments": args,
             "timeout_seconds": timeout,
         });
+        if reframe {
+            report["test_invocation"]["backend"] = json!("reframe");
+        }
     }
     Ok(report)
 }

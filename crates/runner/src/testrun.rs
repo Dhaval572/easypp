@@ -20,6 +20,8 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+mod reframe;
+
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const RESULTS_SCHEMA_VERSION: u64 = 1;
 
@@ -33,7 +35,7 @@ struct Test {
 /// Keep tests, their shared libraries, and already built project programs
 /// available after the project lock is released.
 pub struct Tests {
-    _stage: crate::Stage,
+    stage: crate::Stage,
     tests: Vec<Test>,
 }
 
@@ -46,15 +48,15 @@ pub fn snapshot(stage: crate::Stage, opts: &Options, targets: &[&Target]) -> Res
             qt: target.build.system.iter().any(easypp_deps::qt::is_qt),
         });
     }
-    Ok(Tests {
-        _stage: stage,
-        tests,
-    })
+    Ok(Tests { stage, tests })
 }
 
 enum Outcome {
     Passed,
-    Failed(ExitStatus),
+    Failed {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
     TimedOut,
     Interrupted,
     Error(String),
@@ -93,7 +95,7 @@ impl Suite {
         for result in &self.results {
             let (count, label) = match &result.outcome {
                 Outcome::Passed => (&mut passed, "Passed"),
-                Outcome::Failed(_) => (&mut failed, "Failed"),
+                Outcome::Failed { .. } => (&mut failed, "Failed"),
                 Outcome::Error(_) => (&mut failed, "Execution error"),
                 Outcome::TimedOut => (&mut timed_out, "Timed out"),
                 Outcome::Interrupted => (&mut interrupted, "Interrupted"),
@@ -101,8 +103,8 @@ impl Suite {
             *count += 1;
             let name = markdown_text(&result.name);
             write!(details, "### {name}\n\n{label}").unwrap();
-            if let Outcome::Failed(status) = result.outcome {
-                write!(details, " ({})", describe(status)).unwrap();
+            if let Outcome::Failed { code, signal } = result.outcome {
+                write!(details, " ({})", describe(code, signal)).unwrap();
             }
             writeln!(details, " ({:.2} s)\n", result.took.as_secs_f64()).unwrap();
             if let Outcome::Error(message) = &result.outcome {
@@ -215,7 +217,7 @@ impl ResultFile {
         for result in &suite.results {
             let (outcome, exit_code, signal) = match &result.outcome {
                 Outcome::Passed => ("passed", Some(0), None),
-                Outcome::Failed(status) => ("failed", status.code(), exit_signal(*status)),
+                Outcome::Failed { code, signal } => ("failed", *code, *signal),
                 Outcome::TimedOut => ("timed_out", None, None),
                 Outcome::Interrupted => ("interrupted", None, None),
                 Outcome::Error(_) => ("error", None, None),
@@ -269,6 +271,24 @@ impl ResultFile {
     }
 }
 
+impl Test {
+    fn command(
+        &self,
+        root: &Path,
+        cross: Option<&cross::Target>,
+    ) -> Result<std::process::Command, String> {
+        let mut command = crate::command(root, &self.exe, cross)?;
+        if self.qt {
+            command.envs(
+                easypp_deps::qt::TEST_ENVIRONMENT
+                    .into_iter()
+                    .filter(|(name, _)| std::env::var_os(name).is_none()),
+            );
+        }
+        Ok(command)
+    }
+}
+
 impl Tests {
     /// Keep the staged files alive until every supervised process has exited.
     pub fn run(
@@ -315,7 +335,7 @@ fn run(
             let result = run_one(test, args, root, timeout, cross, &interrupted);
             let label = match result.outcome {
                 Outcome::Passed => ui::green("ok"),
-                Outcome::Failed(_) => ui::red("FAILED"),
+                Outcome::Failed { .. } => ui::red("FAILED"),
                 Outcome::TimedOut => ui::red("TIMEOUT"),
                 Outcome::Interrupted => ui::red("INTERRUPTED"),
                 Outcome::Error(_) => ui::red("ERROR"),
@@ -329,13 +349,28 @@ fn run(
         },
     );
 
-    let mut results = results.into_inner().unwrap();
+    summarize(
+        results.into_inner().unwrap(),
+        selected,
+        start,
+        timeout,
+        interrupted(),
+    )
+}
+
+fn summarize(
+    mut results: Vec<TestResult>,
+    selected: usize,
+    start: Instant,
+    timeout: Duration,
+    interrupted: bool,
+) -> Suite {
     results.sort_by(|a, b| a.name.cmp(&b.name));
     let mut passed = 0;
     let mut cancelled = 0;
     for r in &results {
         let why = match &r.outcome {
-            Outcome::Failed(status) => describe(*status),
+            Outcome::Failed { code, signal } => describe(*code, *signal),
             Outcome::Error(message) => message.clone(),
             Outcome::TimedOut => format!("killed after {}s; see --timeout", timeout.as_secs()),
             Outcome::Interrupted => {
@@ -354,7 +389,7 @@ fn run(
     let suite = Suite {
         selected,
         passed,
-        interrupted: cancelled > 0 || interrupted(),
+        interrupted: cancelled > 0 || interrupted,
         took: start.elapsed(),
         results,
     };
@@ -397,14 +432,9 @@ fn run_one(
         }
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let outcome = crate::command(root, &test.exe, cross)
+    let outcome = test
+        .command(root, cross)
         .and_then(|mut command| {
-            if test.qt {
-                let defaults = easypp_deps::qt::TEST_ENVIRONMENT
-                    .into_iter()
-                    .filter(|(name, _)| std::env::var_os(name).is_none());
-                command.envs(defaults);
-            }
             #[cfg(unix)]
             command.process_group(0);
             let child = command
@@ -437,7 +467,10 @@ fn exit_outcome(status: ExitStatus) -> Outcome {
     if status.success() {
         Outcome::Passed
     } else {
-        Outcome::Failed(status)
+        Outcome::Failed {
+            code: status.code(),
+            signal: exit_signal(status),
+        }
     }
 }
 
@@ -642,13 +675,13 @@ fn exit_signal(_: ExitStatus) -> Option<i32> {
     None
 }
 
-fn describe(status: ExitStatus) -> String {
-    if let Some(signal) = exit_signal(status) {
+fn describe(code: Option<i32>, signal: Option<i32>) -> String {
+    if let Some(signal) = signal {
         return format!("killed by signal {signal}");
     }
-    match status.code() {
+    match code {
         Some(code) => format!("exit code {code}"),
-        None => "abnormal exit".into(),
+        None => "check failed".into(),
     }
 }
 

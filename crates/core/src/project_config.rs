@@ -144,10 +144,18 @@ fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static
     Ok(())
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum TestRunner {
+    Native,
+    Reframe,
+}
+
 /// A missing package list inherits the native defaults. An explicit table replaces them.
 #[derive(Default, Deserialize)]
 pub struct Environment {
     pub packages: Option<Packages>,
+    pub test_runner: Option<TestRunner>,
     // The Linux HPC crate owns the detailed schemas and validation of these tables.
     #[serde(flatten)]
     pub settings: toml::Table,
