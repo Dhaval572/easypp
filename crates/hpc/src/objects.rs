@@ -190,7 +190,7 @@ impl<'a> Verified<'a> {
                 return Ok((generated::digest_file(opened)?, meta));
             };
             let stamp = [
-                meta.dev(),
+                generated::cache_device(file, meta.dev()),
                 meta.ino(),
                 meta.size(),
                 meta.ctime() as u64,

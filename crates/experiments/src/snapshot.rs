@@ -315,14 +315,19 @@ fn inputs(source: &Path, work: &Path, cwd: &Path) -> io::Result<()> {
 struct Tree<'a> {
     links: Links<'a>,
     stamp: Sha256,
+    local_device: u64,
+    cache_device: u64,
 }
 
 impl<'a> Tree<'a> {
-    fn new(expected: &str) -> Self {
-        Self {
+    fn new(expected: &str, source: &Path) -> io::Result<Self> {
+        let local_device = source.symlink_metadata()?.dev();
+        Ok(Self {
             links: Links::new(),
             stamp: Sha256::new_with_prefix(expected),
-        }
+            local_device,
+            cache_device: generated::cache_device(source, local_device),
+        })
     }
 
     // Both statat and the open descriptor must supply the same fields.
@@ -330,11 +335,17 @@ impl<'a> Tree<'a> {
     fn record(&mut self, path: &'a Path, file: Option<[u64; 8]>) {
         self.stamp.update(path.as_os_str().as_encoded_bytes());
         self.stamp.update([0, u8::from(file.is_some())]);
-        let link = file.map(|fields| {
+        let link = file.map(|mut fields| {
+            // Only persistent stamps use the cross-node filesystem ID.
+            // Workspace hard links must match the actual device on this node.
+            let link = (fields[0], fields[1]);
+            if fields[0] == self.local_device {
+                fields[0] = self.cache_device;
+            }
             for field in fields {
                 self.stamp.update(field.to_le_bytes());
             }
-            (fields[0], fields[1])
+            link
         });
         self.links.insert(path, link);
     }
@@ -437,14 +448,14 @@ fn checked_inputs<'a>(
         // Directory iteration order may differ across compute nodes.
         entries.sort_unstable_by(|a, b| a.0.as_os_str().cmp(b.0.as_os_str()));
         if let Ok(saved) = generated::read_text(&cache) {
-            let mut tree = Tree::new(expected);
+            let mut tree = Tree::new(expected, &source)?;
             tree.inspect(&source, entries)?;
             if saved == format!("{:x}", tree.stamp.finalize()) {
                 return Ok(tree.links);
             }
         }
     }
-    let mut tree = Tree::new(expected);
+    let mut tree = Tree::new(expected, &source)?;
     let mut verified = Verified::load(dir, &source);
     let files = verify_files(&source, entries, &mut verified, Some(&mut tree))?;
     check_identity(expected, &files)?;
@@ -508,6 +519,22 @@ fn identical_builds_use_separate_workspaces_for_different_users() {
 }
 
 #[test]
+fn snapshot_stamps_cross_nodes_but_workspace_links_remain_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = Path::new("input");
+    let stamp = |device, filesystem| {
+        let mut tree = Tree::new("manifest", dir.path()).unwrap();
+        tree.local_device = device;
+        tree.cache_device = filesystem;
+        tree.record(path, Some([device, 42, 64, 0o400, 1, 2, 3, 4]));
+        assert_eq!(tree.links[path], Some((device, 42)));
+        tree.stamp.finalize()
+    };
+    assert_eq!(stamp(51, 101), stamp(55, 101));
+    assert_ne!(stamp(51, 101), stamp(51, 102));
+}
+
+#[test]
 fn workspace_links_must_match_the_file_that_was_verified() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source");
@@ -519,7 +546,7 @@ fn workspace_links_must_match_the_file_that_was_verified() {
     fs::write(&input, "original").unwrap();
     fs::hard_link(&input, &cached).unwrap();
     let entries = snapshot_entries(&source).unwrap();
-    let mut tree = Tree::new("");
+    let mut tree = Tree::new("", &source).unwrap();
     let files = verify_files(&source, &entries, &mut Verified::default(), Some(&mut tree)).unwrap();
     let digest = generated::digest(&input).unwrap();
     assert_eq!(
