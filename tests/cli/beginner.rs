@@ -96,6 +96,32 @@ fn help_exposes_nested_commands_and_command_specific_options() {
 }
 
 #[test]
+fn repeated_options_across_commands_fail_before_project_changes() {
+    let p = Project::temporary("repeated-options");
+    p.write("build/debug/keep", "important");
+    for args in [
+        &["--environment", "lab", "clean", "--environment=local"][..],
+        &["--linkage=shared", "clean", "--linkage", "static"],
+        &["--env", "first", "deps", "install", "--env", "second"],
+        &["jobs", "-j1", "submit", "--jobs", "2"],
+        &["-r", "build", "--release"],
+    ] {
+        let out = p.run(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains("multiple times"), "{}", text(&out));
+        assert!(p.exists("build/debug/keep"));
+    }
+    p.write(
+        "src/bin/main.c",
+        "#include <stdio.h>\nint main(int argc, char **argv) { if (argc > 1) puts(argv[1]); }\n",
+    );
+    assert!(
+        p.ok(&["-r", "run", "--", "--release"])
+            .contains("--release")
+    );
+}
+
+#[test]
 fn dependency_options_reject_incompatible_requests_before_project_setup() {
     let p = Project::temporary("deps-options");
     p.write("src/bin/main.c", "int main() {}\n")

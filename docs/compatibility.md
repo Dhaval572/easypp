@@ -30,8 +30,10 @@ and `conan.lock` with the project.
 ## Upgrading pre-1.0 scripts
 
 Use `easypp help COMMAND` for the options each command accepts. Build options
-can appear before or after a command. An option that does not apply to the
-selected command now fails before the project is changed.
+can appear before or after a command. Specify each option once. For example,
+`easypp --environment lab clean --environment local` fails before removing
+any files. An option that does not apply to the selected command also fails
+before the project is changed.
 
 | Previous invocation | Current invocation |
 | --- | --- |

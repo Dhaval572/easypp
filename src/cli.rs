@@ -28,7 +28,7 @@ pub struct Cli {
 fn scope_options(cmd: clap::Command) -> clap::Command {
     let name = cmd.get_name().to_owned();
     let cmd = cmd.mut_subcommands(|sub| match name.as_str() {
-        "jobs" if sub.get_name() != "submit" => sub,
+        "jobs" if sub.get_name() != "submit" => sub.defer(|cmd| scope_flags(cmd, "jobs")),
         // The two install commands have different option sets.
         "deps" => sub.defer(|cmd| scope_flags(cmd, "deps")),
         _ => sub.defer(scope_options),
@@ -37,15 +37,22 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
 }
 
 fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
+    // Clap merges global values across subcommands. A local group preserves
+    // which options were actually supplied at each level before that merge.
+    let flags = clap::ArgGroup::new("global_flags").multiple(true).args(
+        cmd.get_arguments()
+            .filter(|arg| arg.is_global_set())
+            .map(|arg| arg.get_id().clone()),
+    );
     let group = cmd.has_subcommands();
-    cmd.mut_args(|arg| {
+    cmd.group(flags).mut_args(|arg| {
         if !arg.is_global_set() {
             return arg;
         }
         let flag = arg.get_id().as_str();
         let visible = match name {
             "easypp" => matches!(flag, "release" | "jobs" | "verbose" | "environment"),
-            "new" => false,
+            "new" | "jobs" => false,
             _ if group => false,
             "uninstall" | "fmt" | "doc" => flag == "env",
             "info" if flag == "no_provision" => false,
@@ -95,7 +102,26 @@ impl Cli {
             .try_get_matches_from_mut(args)
             .unwrap_or_else(|e| e.exit());
         let (mut current, mut selected) = (&cmd, &matches);
-        while let Some((name, child)) = selected.subcommand() {
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            if let Some(mut flags) = selected.get_many::<clap::Id>("global_flags")
+                && let Some(id) = flags.find(|id| !seen.insert(*id))
+            {
+                let arg = current
+                    .get_arguments()
+                    .find(|arg| arg.get_id() == id)
+                    .unwrap();
+                current
+                    .clone()
+                    .error(
+                        ErrorKind::ArgumentConflict,
+                        format!("the argument '{arg}' cannot be used multiple times"),
+                    )
+                    .exit();
+            }
+            let Some((name, child)) = selected.subcommand() else {
+                break;
+            };
             current = current.find_subcommand(name).unwrap();
             selected = child;
         }
