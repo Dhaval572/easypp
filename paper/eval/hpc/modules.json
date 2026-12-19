@@ -1,0 +1,433 @@
+{
+  "metadata": {
+    "revision": "dfe7dcbe56afd16b514bbb1a891fee2d35e993d2",
+    "easypp_sha256": "5df3cac7ae14396b458d6c8287fe8bd20021f4c17ba388915dfe36a8816e0792",
+    "archive_sha256": "c96b9240953197387977244858d624c81bef15d74c5badd77a07c8d29cb30a8e",
+    "lmod": "9.5.1",
+    "easybuild": "This is EasyBuild 5.4.2 (framework: 5.4.2, easyblocks: 5.4.2)",
+    "compiler": "clang version 23.1.7",
+    "make": "GNU Make 4.4.1"
+  },
+  "samples": [
+    {
+      "block": 1,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2571.873459,
+      "output": "51381/65536"
+    },
+    {
+      "block": 1,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1588.23579,
+      "output": "51381/65536"
+    },
+    {
+      "block": 1,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2333.466437,
+      "output": "51381/65536"
+    },
+    {
+      "block": 1,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1314.909083,
+      "output": "51381/65536"
+    },
+    {
+      "block": 1,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 861.630073,
+      "output": "51381/65536"
+    },
+    {
+      "block": 2,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2574.003595,
+      "output": "51381/65536"
+    },
+    {
+      "block": 2,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1621.118519,
+      "output": "51381/65536"
+    },
+    {
+      "block": 2,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1373.898809,
+      "output": "51381/65536"
+    },
+    {
+      "block": 2,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 885.571594,
+      "output": "51381/65536"
+    },
+    {
+      "block": 2,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2307.137051,
+      "output": "51381/65536"
+    },
+    {
+      "block": 3,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2590.336297,
+      "output": "51381/65536"
+    },
+    {
+      "block": 3,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1642.164884,
+      "output": "51381/65536"
+    },
+    {
+      "block": 3,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1371.537754,
+      "output": "51381/65536"
+    },
+    {
+      "block": 3,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2344.81217,
+      "output": "51381/65536"
+    },
+    {
+      "block": 3,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 887.990224,
+      "output": "51381/65536"
+    },
+    {
+      "block": 4,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2618.973933,
+      "output": "51381/65536"
+    },
+    {
+      "block": 4,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1598.867944,
+      "output": "51381/65536"
+    },
+    {
+      "block": 4,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 867.325186,
+      "output": "51381/65536"
+    },
+    {
+      "block": 4,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2290.451631,
+      "output": "51381/65536"
+    },
+    {
+      "block": 4,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1370.102524,
+      "output": "51381/65536"
+    },
+    {
+      "block": 5,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2606.754151,
+      "output": "51381/65536"
+    },
+    {
+      "block": 5,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1641.484422,
+      "output": "51381/65536"
+    },
+    {
+      "block": 5,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 874.179019,
+      "output": "51381/65536"
+    },
+    {
+      "block": 5,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1334.885886,
+      "output": "51381/65536"
+    },
+    {
+      "block": 5,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2342.188435,
+      "output": "51381/65536"
+    },
+    {
+      "block": 6,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1603.597881,
+      "output": "51381/65536"
+    },
+    {
+      "block": 6,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2641.265469,
+      "output": "51381/65536"
+    },
+    {
+      "block": 6,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2310.056845,
+      "output": "51381/65536"
+    },
+    {
+      "block": 6,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1360.009395,
+      "output": "51381/65536"
+    },
+    {
+      "block": 6,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 873.881126,
+      "output": "51381/65536"
+    },
+    {
+      "block": 7,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1598.661787,
+      "output": "51381/65536"
+    },
+    {
+      "block": 7,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2550.4423,
+      "output": "51381/65536"
+    },
+    {
+      "block": 7,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1343.880107,
+      "output": "51381/65536"
+    },
+    {
+      "block": 7,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 886.539072,
+      "output": "51381/65536"
+    },
+    {
+      "block": 7,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2361.865737,
+      "output": "51381/65536"
+    },
+    {
+      "block": 8,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1635.370946,
+      "output": "51381/65536"
+    },
+    {
+      "block": 8,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2556.97038,
+      "output": "51381/65536"
+    },
+    {
+      "block": 8,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1342.519023,
+      "output": "51381/65536"
+    },
+    {
+      "block": 8,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2301.278714,
+      "output": "51381/65536"
+    },
+    {
+      "block": 8,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 890.632913,
+      "output": "51381/65536"
+    },
+    {
+      "block": 9,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1599.255437,
+      "output": "51381/65536"
+    },
+    {
+      "block": 9,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2547.65882,
+      "output": "51381/65536"
+    },
+    {
+      "block": 9,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2353.296127,
+      "output": "51381/65536"
+    },
+    {
+      "block": 9,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 878.763671,
+      "output": "51381/65536"
+    },
+    {
+      "block": 9,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1358.254022,
+      "output": "51381/65536"
+    },
+    {
+      "block": 10,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2661.223864,
+      "output": "51381/65536"
+    },
+    {
+      "block": 10,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1623.479336,
+      "output": "51381/65536"
+    },
+    {
+      "block": 10,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 872.901319,
+      "output": "51381/65536"
+    },
+    {
+      "block": 10,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2291.509341,
+      "output": "51381/65536"
+    },
+    {
+      "block": 10,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1362.712922,
+      "output": "51381/65536"
+    },
+    {
+      "block": 11,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1605.046457,
+      "output": "51381/65536"
+    },
+    {
+      "block": 11,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2599.684235,
+      "output": "51381/65536"
+    },
+    {
+      "block": 11,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 882.441324,
+      "output": "51381/65536"
+    },
+    {
+      "block": 11,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1337.563676,
+      "output": "51381/65536"
+    },
+    {
+      "block": 11,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2335.033652,
+      "output": "51381/65536"
+    },
+    {
+      "block": 12,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 1650.257146,
+      "output": "51381/65536"
+    },
+    {
+      "block": 12,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2574.615539,
+      "output": "51381/65536"
+    },
+    {
+      "block": 12,
+      "phase": "reuse",
+      "tool": "discover",
+      "ms": 2324.377423,
+      "output": "51381/65536"
+    },
+    {
+      "block": 12,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 867.231906,
+      "output": "51381/65536"
+    },
+    {
+      "block": 12,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1359.519499,
+      "output": "51381/65536"
+    }
+  ]
+}

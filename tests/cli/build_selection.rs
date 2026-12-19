@@ -70,8 +70,7 @@ fn build_selects_libraries_programs_and_tests_without_running_them() {
     assert!(!p.exists("test-ran"));
     p.ok(&["build", "--release", "--binaries", "--test", "--report"]);
     assert!(p.exists("build/release/bin/check"));
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    let manifest = read_json(p.dir.join(report));
     assert_eq!(manifest["programs"][0]["name"], "check");
     assert_eq!(manifest["tests"][0]["name"], "check");
     assert!(!p.exists("test-ran"));
@@ -167,6 +166,15 @@ fn selective_build_keeps_compile_commands_for_unselected_sources() {
     p.ok(&["build", "--libs"]);
     assert_eq!(entries().len(), 2);
     assert!(!entries().contains_key(test));
+
+    // Unselected sources must not retain flags from a different environment.
+    p.write("easypp.conf", "[environment.lab]\n");
+    p.ok(&["build", "--environment", "lab", "--libs"]);
+    assert!(!entries().contains_key(program));
+    p.ok(&["build", "--environment", "lab", "--binaries"]);
+    assert!(entries().contains_key(program));
+    p.ok(&["build", "--environment", "local", "--libs"]);
+    assert!(!entries().contains_key(program));
 }
 
 #[test]

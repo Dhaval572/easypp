@@ -379,7 +379,8 @@ include the scoped flags and omit excluded sources.
 A library can put its own `[[compile]]` rules in an `easypp.conf` at the
 top of its directory. Patterns there are relative to the library. Use
 `path = "**"` to match all its sources. Library rules run after the root
-rules and apply only to that library's sources.
+rules and apply only to that library's sources. The same file can declare
+[source dependencies](#transitive-source-dependencies).
 
 For native builds, an include directory added with `CPPFLAGS=-Ipath` can
 also identify an internal library when the included header lives inside it.
@@ -445,23 +446,52 @@ To select the settings from a separate file for one build, run
   edit: adding a file, a library or a system `#include` updates it within half
   a second, without building. In Qt projects it also runs moc, uic and rcc, so
   a new `ui_form.h` exists as soon as `form.ui` is saved.
+  Editing `.env` or the file selected with `--env` reloads the environment.
+  Removing an override restores the project or shell value. If you save a
+  file with an invalid assignment or misquoted flags, the watcher keeps
+  the previous compilation database until you fix it.
+  The watcher rechecks `easypp.conf`, package manifests, lockfiles and
+  installed package metadata. It also tracks `.pc` files in
+  `PKG_CONFIG_PATH` and `PKG_CONFIG_LIBDIR` for native builds, or in the
+  target sysroot for cross builds. If dependencies are missing or out of date,
+  run `easypp deps install` in another terminal with the same profile.
+  The watcher keeps the last compilation database and picks up the
+  installation without restarting. For local source dependencies, it
+  watches the installed copies under `src/thirdparty/.easypp/`. Run
+  `easypp deps install` after editing an external checkout to refresh them.
   Commands that update one project take turns, including builds, watch
   refreshes, and cleanup.
+- Local `run`, `debug` and `test` commands release the project lock before
+  starting the program. Each uses a temporary directory under
+  `.easypp-runtime/` for the executable, project shared libraries, built
+  helper programs and generated translation catalogs. Easypp uses hard
+  links where possible and copies otherwise. A concurrent build or clean
+  can then proceed while the program runs. The executable path seen by the
+  program or debugger includes the temporary directory.
+  Easypp removes the temporary directory on normal exit. If Easypp is
+  killed, leftover directories can be removed once all local runs have ended.
 - Before reusing a result, Easypp checks the recorded command and metadata
   for its outputs, including dependency files. If an input changes while
   a command runs, **run the build again**. The next build compares input
   times with the start of that command. On Unix, Easypp also checks inode
   change times for ordinary source files, so restoring their modification
   times usually still triggers a rebuild.
-- Adding a header beside the source that includes it or directly inside an
-  explicit include directory can change which header the compiler selects.
-  Easypp checks those directories even if the previous depfile omitted the
-  new header. The linker also tracks explicit object and library paths and
-  library candidates in directories supplied through `-L`.
-- Use `easypp clean` after changing implicit toolchain search paths, replacing
-  a sysroot, or adding headers deep inside an existing include tree if you
-  suspect a stale result. The checks use filesystem metadata. Keep the build
-  directory private and discard it if you cannot trust its contents.
+- Easypp tracks compiler and linker response files such as `@flags.rsp`
+  and `-Wl,@link.rsp`, including nested references with shell-style quoting.
+  `easypp watch` repeats discovery when a response file changes. Changing
+  a linker response file alone triggers a relink. Build reports
+  record the paths and SHA-256 digests so `--frozen` detects edits.
+- Adding a header can change which file the compiler selects even if the
+  previous depfile omitted it. Easypp checks explicit include directories
+  and the source directory for quoted includes. For literal includes such
+  as `#include <pkg/value.h>` in scanned project files, it also checks the
+  corresponding subdirectories under each search root.
+- The linker tracks explicit object and library paths and library candidates
+  in directories supplied through `-L`.
+- If you suspect a stale result after changing implicit toolchain search paths,
+  replacing a sysroot, or adding nested headers referenced only through macros
+  or external headers, run `easypp clean`. The checks use filesystem metadata.
+  Keep the build directory private and discard it if you cannot trust its contents.
 - easypp uses a **compiler cache** automatically when `ccache` or `sccache`
   is on `PATH`. With both installed, easypp uses `ccache` for ordinary compilation
   and `sccache` for C++ modules and header units. Easypp disables `ccache`
@@ -537,9 +567,11 @@ cp build/release/test-build-report.json expected-tests.json
 easypp test --release --frozen expected-tests.json
 ```
 
-The test report is written after compilation. The test command returns the test
-suite's exit status. With `--frozen`, a mismatch stops the command before
-compilation or test execution.
+Easypp checks the test file hashes before and after compilation with
+`--report` and `--frozen`. If they change or easypp cannot read a visible
+fixture, it stops before writing a report or running the tests.
+A mismatch with a frozen report stops the build before
+compilation. The test command returns the suite's exit status.
 
 Tests can launch a project executable from `../bin/` relative to the test
 executable. Build it with `easypp build --binaries` using the same profile,
@@ -553,11 +585,13 @@ the selected categories and preserve outputs from unselected executables.
 Existing sources in unselected categories keep their last compile commands
 in `compile_commands.json`. Shared module caches are cleaned on a full build.
 Automatic Lmod and EasyBuild discovery follows the build selection. The
-Conan recipe and any recorded `hpc.conf` still apply to the whole project.
+Conan recipe and the selected module stack still apply to the whole project.
 `--test` compiles test executables without starting them, so cross-target
 tests can be built before an emulator is available. `easypp test` discovers
 the same categories as `build --test` and runs the matching tests. Use
 `easypp test --report` to record the arguments and timeout for frozen grading.
+The native runner works without ReFrame. See [Testing with ReFrame](hpc.md#testing-with-reframe)
+to run the same tests through a cluster launcher or add MPI and performance checks.
 
 Use `--results` to save machine-readable outcomes for a grading script.
 
@@ -565,13 +599,19 @@ Use `--results` to save machine-readable outcomes for a grading script.
 easypp test --release --frozen expected-tests.json --results results.json
 ```
 
-Provide a fresh path for each run. A report with `status: "completed"` contains
+Provide a fresh path for each run. Easypp checks the directory before
+building and never overwrites a file created while tests run. Keep reports
+outside `build/` if you want to retain them across builds and cleanup.
+A report with `status: "completed"` contains
 the suite status and per-test outcomes, durations, exit codes or signals, and
 bounded failure output. Easypp writes it even when a test fails or times out.
 A report with `status: "error"` contains the failing phase (`setup`, `build`,
 or `run`) and its error message. If a test cannot launch or be supervised, the
 report also includes the results from the other tests and records that test as
 `"outcome": "error"`. Compiler diagnostics still appear in the terminal.
+If you interrupt a running suite, `interrupted` is true. Tests stopped by
+the runner have the outcome `interrupted`, and `not_run` counts those
+that never started.
 
 Use `--results feedback.md` for a report students can read or instructors can
 attach to feedback. It includes a summary, each test's outcome and duration,
@@ -612,9 +652,202 @@ by their selected programs. Use `build --libs` to build every library. Shared
 builds keep available libraries up to date for programs that load plugins at
 runtime.
 
+## Git and local source dependencies
+
+Declare source libraries in the project's `easypp.conf`. They work on their
+own or alongside Conan, vcpkg or Spack. No system installation is needed for
+these libraries.
+
+```toml
+[dependencies]
+battery = { git = "https://github.com/lattice-land/cuda-battery.git", tag = "v1.5.9" }
+cpp-peglib = { git = "https://github.com/ptal/cpp-peglib.git", rev = "245b59446d424b499b316ee77ec59de18443de23" }
+solver = { path = "../solver", files = ["include", "src"] }
+```
+
+* Use a credential-free HTTPS URL or a local Git repository such as
+  `git = "../repo"`. Specify a tag, a full 40-character commit ID in `rev`,
+  or both. With both, easypp checks that the tag resolves to that commit.
+  Tags can move between fresh checkouts. Pin `rev` for repeatable builds.
+* Use `path` for a working tree, including uncommitted changes. Relative
+  paths start at the project root. Add `path = "../cuda-battery"` to the
+  `battery` entry above to try local edits. It takes precedence over Git.
+  Remove the field to restore the Git version.
+* By default easypp copies visible top-level files and the `include/`,
+  `src/` and `source/` directories. Set `files` to select top-level files
+  and directories explicitly. Easypp also copies the library's top-level
+  `easypp.conf` when present. Selected trees must contain regular files and
+  directories only.
+
+Easypp builds these libraries using the usual `src/thirdparty` layout.
+It does not run upstream CMake or resolve nested `FetchContent` declarations.
+Only use sources you trust.
+
+```sh
+easypp deps install                 # optional, build also prepares sources
+easypp build --release --report
+easypp build --release --no-provision --frozen build/release/build-report.json
+```
+
+Easypp verifies and reuses copies under `src/thirdparty/.easypp/<name>/`
+without contacting Git again. An ordinary build refreshes changed declarations
+and local files. Reordering or repeating entries in `files` and changing the
+case of a hexadecimal commit ID keep the cached revision. Git tag names
+remain case-sensitive. To resolve a tag again, move its cached directory aside and
+run `easypp deps install`. Keep edits in the original working tree.
+`--no-provision` and `--frozen` fail if a copy is missing or stale.
+
+Easypp stages the entire dependency update before replacing any cached
+copies. If the process stops during replacement, the next build or
+`easypp deps install` restores the previous copies before resolving the
+current declarations. Recovery also works with `--no-provision`. If you
+changed the manifest, restore its previous version to rebuild the old
+graph offline. `easypp doctor` reports pending recovery without changing files.
+
+Build reports record each declaration, the resolved Git commit when applicable,
+and a SHA-256 digest of the copied tree. Batch submissions snapshot these
+copies so workers can build without access to the original checkouts.
+
+### Transitive source dependencies
+
+Easypp follows `[dependencies]` in the `easypp.conf` at the top of each
+source dependency, including libraries in `src/libs/` and `src/thirdparty/`.
+For example, an application can depend on a local parser.
+
+```toml
+# Application's easypp.conf
+[dependencies]
+parser = { path = "../parser" }
+```
+
+The parser declares its own dependency and compiler flags.
+
+```toml
+# ../parser/easypp.conf
+[dependencies]
+cpp-peglib = { git = "https://github.com/ptal/cpp-peglib.git", rev = "245b59446d424b499b316ee77ec59de18443de23" }
+
+[[compile]]
+path = "src"
+flags = ["-DPARSER_TRACE=1"]
+```
+
+`easypp build` prepares both libraries. Only the parser's sources under
+`src/` receive the flag. If a library only declares dependencies in another
+build system, list those dependencies in the application manifest.
+
+* Relative paths in a local library start at that library's directory.
+  Git manifests cannot select a local working tree. A library fetched over
+  HTTPS can request only other HTTPS repositories.
+* To use a working tree throughout the graph, declare the same name with
+  `path` in the application's `[dependencies]`. For example, add
+  `cpp-peglib = { path = "../cpp-peglib" }` to override the parser's pin.
+* Matching declarations share one copy. Otherwise easypp reports the two
+  conflicting chains for the same name. Align their declarations or use a
+  project path override. Cycles are errors.
+
+## Project environments
+
+Use the top level of `easypp.conf` for the default build. Add an environment
+when a laptop and a cluster need different providers for the same source.
+This example builds against zlib from Conan locally and Spack on a cluster.
+
+```toml
+[packages]
+conan = ["zlib/1.3.1"]
+
+[environment.hpc.packages]
+spack = ["zlib"]
+
+[environment.hpc.slurm]
+nodes = 2
+tasks_per_node = 4
+```
+
+```sh
+easypp build --release --report
+easypp build --environment hpc --release --report
+easypp run --environment local --backend local --release
+```
+
+Easypp selects an environment in this order.
+
+1. `--environment NAME` selects a profile. The reserved name `local` uses the
+   top-level defaults and skips module discovery.
+2. `EASYPP_ENVIRONMENT` selects a profile for the shell or site.
+3. On Linux, an active Slurm job, an initialized Lmod shell (an absolute
+   `LMOD_CMD`), or requesting Slurm selects `hpc` if it exists. This also
+   applies when `submit` detects a Slurm backend.
+4. Otherwise, Easypp uses the defaults. Installing Spack alone does not
+   activate a profile. Spack can also be the default provider.
+
+Other names such as `environment.aion` are opt-in. An unknown name or
+missing required provider fails the build. Use `--verbose` to see the
+selection. `--env FILE` loads variable assignments and `--backend` selects
+where a program runs. For a local run inside an allocation, specify both
+`--environment local` and `--backend local`.
+
+An environment inherits common sources, compile rules and project settings.
+Its optional `packages` table replaces the default native package list.
+An empty table requests no project packages. A library may supply its own
+matching package table. Easypp combines the selected library requirements
+with the project's list and checks for conflicts. Each build uses one native
+package manager. [Lmod and EasyBuild](hpc.md#hpc-module-environments) can
+prepare its compiler and modules before installation.
+
+`easypp deps add --environment hpc --spack zlib` edits the selected table.
+The first such entry starts a replacement list. For a named environment,
+build outputs (including firmware images) and generated package manifests
+live under `build/environment/NAME/`. Local builds keep the usual `build/`
+layout. When switching environments, a selective build drops entries from
+the previous environment in the project's `compile_commands.json`.
+The build report records the selection, and a frozen build checks it.
+Use `easypp clean --environment hpc` to remove that environment's builds,
+or `easypp clean --environment local` to keep the named environments.
+An unqualified `easypp clean` removes all of them.
+
 ## Dependency managers
 
-Easypp selects a dependency manager from the manifest at the project root.
+For a simple native build, choose one provider in `easypp.conf`.
+
+```toml
+[packages]
+conan = ["fmt/11.0.2", "zlib/1.3.1"]
+# Alternatively, replace the conan line with one of these
+# vcpkg = ["fmt", "zlib"]
+# spack = ["hdf5+mpi", "zlib"]
+```
+
+Easypp combines these lists with those in reachable source libraries.
+Repeated specifications install once. Conflicting versions or providers
+stop the build. Git and local sources still belong in `[dependencies]`.
+Use `easypp deps install` to prepare packages explicitly or let the first
+build install them. `--no-provision` checks the existing installation.
+
+To edit the list from the command line, choose the command for your
+provider. Each of the first three commands is for a separate native project.
+The [MXE setup](platforms.md#cross-compiling-for-windows-with-mxe) can
+coexist with any native provider.
+
+```sh
+easypp deps add --conan fmt/11.0.2 --release
+easypp deps add --vcpkg fmt
+easypp deps add --spack 'hdf5+mpi'
+easypp deps add --mxe zlib --target x86_64-w64-mingw32.static
+```
+
+These commands update `easypp.conf` after a successful install.
+Adding a new version of an existing package replaces that entry.
+Without a provider flag, `deps add` still edits `conanfile.txt`.
+
+Easypp writes generated manifests under `build/deps/`. Cleaning the build
+also removes that generated environment, including any generated Spack lock.
+Use a project manifest for advanced provider settings, vcpkg baselines or
+a committed Spack lock. A project `conan.lock` also applies to inline Conan
+requirements. Avoid declaring the same provider in both places.
+
+Without a package list, Easypp selects a dependency manager from the
+manifest at the project root.
 
 | Manifest | Manager |
 |---|---|
@@ -637,6 +870,11 @@ require an up-to-date installation. For managed libraries, Easypp reads
 the selected manager’s pkg-config files. Linux cross targets use
 packages from their sysroot.
 
+When environments inherit a project manifest, each keeps its own Conan
+metadata, vcpkg installation and installation records. Prepare an environment
+with `easypp deps install --environment lab` before using `--no-provision`
+there. The package managers can still reuse their shared caches.
+
 ### Conan
 
 With pkg-config and Clang installed, add a dependency from the project directory.
@@ -651,7 +889,7 @@ easypp deps add zlib/1.3.1 --release
 easypp build --release
 ```
 
-`deps add` writes the reference to the `[requires]` section of `conanfile.txt`
+This writes the reference to the `[requires]` section of `conanfile.txt`
 after a successful install. Adding another version of the same package replaces
 its reference. Check the manifest into version control. On a fresh checkout,
 `easypp build --release` installs the recorded dependencies before compiling.
@@ -686,15 +924,22 @@ Easypp installs into `build/vcpkg/` and selects Debug or Release pkg-config
 files from the same triplet installation. It defaults to the native Linux or
 macOS triplet. Use `VCPKG_DEFAULT_TRIPLET` to select a compatible triplet.
 
+If you prepared dependencies with Easypp before `4fc35fd`, run
+`easypp deps install` once per vcpkg environment before the next
+`--no-provision` build. This refreshes the installation record, which
+now has a separate filename from the generated `vcpkg.json`.
+
 ### Spack
 
 Put `spack` on PATH and commit `spack.yaml` together with `spack.lock` if
 you want to pin the resolved packages. Easypp uses the environment’s default
 view, `.spack-env/view`. Set `view: true` in the manifest to enable it.
-Spack supplies the same environment to Easypp’s Debug and Release builds.
+Spack supplies the same view to Debug and Release builds and to all project
+environments that inherit this manifest. For separate views and lockfiles,
+declare Spack packages in each environment's `packages` table.
 
-For vcpkg and Spack, edit the manifest to add or change a dependency.
-`easypp deps add name/version` uses Conan’s recipe syntax.
+For projects with a hand-written `vcpkg.json` or `spack.yaml`, edit that
+manifest directly to add or change a dependency.
 
 ## Installing a project
 
@@ -704,6 +949,9 @@ headers, development metadata, and runtime data. The system prefix is
 `include/`, and XDG data in `share/`.
 Use `--release` for an optimized build or `--linkage shared` to install
 shared libraries.
+Both native and exported CMake installs include libraries from `src/libs/`.
+They include a library from `src/thirdparty/` only when an installed program
+or library depends on it, directly or transitively.
 
 Regular header files in `src/libs/<name>/` keep their layout under
 `include/<name>/`, including for header-only libraries. A consumer can

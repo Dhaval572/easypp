@@ -26,13 +26,15 @@ submit the dependent tasks.
 
 | Command | Behaviour |
 | --- | --- |
-| `easypp run` | Run in the foreground. Use an existing Slurm allocation, request one for a configured `[slurm]` profile, or run locally. |
+| `easypp run` | Run in the foreground. Use an existing Slurm allocation, request one for a selected Slurm profile, or run locally. |
 | `easypp submit` | Select Slurm when a profile, allocation, `SLURM_CLUSTER_NAME`, `SLURM_CONF`, or an executable `sbatch` is present. Otherwise run locally in the background. |
 | `easypp submit --backend local` | Start a local job even when Slurm is configured. |
 | `easypp submit --backend slurm` | Require `sbatch` and submit using the [Slurm resource settings](hpc.md#slurm-batch-jobs). |
 
-Both commands accept `--backend local` and `--backend slurm`. A Slurm
-failure never triggers a local retry. Local execution bypasses the scheduler
+Both commands accept `--backend local` and `--backend slurm`. Slurm requires
+a native program in `src/bin`. An explicit Slurm request for a cross target
+or firmware fails before building. A Slurm failure never triggers a local
+retry. Local execution bypasses the scheduler
 and launches one program instance. It still needs the project's compiler,
 libraries and any explicitly configured Lmod modules. On a shared cluster,
 follow site policy on where computation may run.
@@ -50,7 +52,10 @@ This queues ten tasks with at most two running concurrently. Read
 `std::getenv("SLURM_ARRAY_TASK_ID")` from `<cstdlib>` returns the index as a
 string, or a null pointer outside an array. Lists and strides work too,
 as in `--array 0-6:2,9%2`. Use up to 100,000 distinct indices. The site
-may apply lower limits.
+may apply lower limits. Slurm workers check that their task index belongs
+to the submitted array, including its stride. On both backends, workers
+check the build and program arguments against the saved submission before
+starting work.
 
 Local jobs have IDs beginning with `local-`. Local concurrency is capped
 at the number of CPUs available to easypp. The array limit controls the
@@ -92,19 +97,46 @@ Before queueing, easypp saves the project in a private directory under
 bits in `files.json` and makes the saved files read-only. Workers check the
 tree against the submitted SHA-256 digest. For files of at least 1 MiB,
 they reuse a verified digest while the device, inode, size, mode and Linux
-change timestamp remain unchanged. Editing the original sources,
-changing `hpc.conf` or cleaning the checkout after submission leaves the
-queued inputs unchanged.
+change timestamp remain unchanged. When a submission reuses a stored
+input, easypp verifies it through the new snapshot link and saves the
+digest for workers. On a new build, easypp creates the workspace links
+in a private directory before verifying inputs. This accounts for the
+timestamp changes caused by linking. The workspace becomes available
+only after verification succeeds. One worker computes missing hashes
+while the others wait, then each checks the file metadata again.
+
+For arrays with at least 64 input files and directories combined, easypp
+also saves one 64-byte record in `tree.sha256`. It binds the submitted
+digest to the sorted paths, entry types and file metadata listed above,
+including modification times. Later tasks check these values and the
+workspace hard links before reusing verification. If the record is
+missing or differs, easypp checks the manifest again, including reading
+the small files. Archives always verify the contents independently.
+Reuse depends on trustworthy private records and a filesystem that
+reports changes through file metadata.
+
+Submission holds the project lock while it reads dependency declarations
+and snapshots the checkout. It releases the lock before contacting Slurm
+or starting a local worker. The snapshot includes `easypp.conf` and
+`easypp.lock` when present. Editing the checkout after submission
+leaves queued inputs unchanged. For projects with profiles, the submission
+records `project_environment` and pins it in the worker arguments. The
+environment contributes to the build key. Workers never write discovery
+results back into the snapshot.
 
 - The submission also keeps a read-only copy of the running easypp
-  executable. Identical workers share storage within the project. Its
+  executable. With two or more available CPUs, easypp can snapshot the
+  executable and project in parallel. Use `--jobs 1` for serial submission.
+  Identical workers share storage within the project. The executable's
   SHA-256 digest is recorded separately from the source digest and
   contributes to the build cache key. Slurm checks the worker with
   `sha256sum` before execution, including after a requeue.
 - The snapshot includes untracked and Git-ignored project files, data,
   generators, `.env`, an explicitly supplied `--env` file and any existing
   `run.slurm`. Avoid editing inputs while the initial copy is in progress.
-- It skips Git metadata, the top-level `build/`, `.cache/`, experiment
+- In `src/thirdparty/.easypp/`, only active source dependencies and their
+  transitive dependencies enter the snapshot. Old cached copies remain local.
+- It skips Git metadata, the top-level `build/`, `.cache/`, `.easypp-runtime/`, experiment
   history, `.easypp-slurm-*` staging paths, `.easypp.lock`,
   `compile_commands.json` and `slurm-*.out`. Project symlinks, special
   files and non-UTF-8 paths cause submission to fail.
@@ -132,7 +164,9 @@ copies, so rebuilding or cleaning it leaves saved launches intact.
 Before a local task starts or Slurm invokes `run.slurm`, easypp checks the
 launch files against the SHA-256 hashes in the plan. Slurm checks once per
 launch, even with many MPI ranks. Large files use the same verified hash
-cache as the inputs. A missing or changed file stops the launch. Keep the
+cache as the inputs. A missing or changed file stops the launch. Easypp also
+rejects extra files in the staged `bin/`, `lib/` and `gen/` directories
+because they can change which libraries and runtime data the program uses. Keep the
 plans and verification records private. These checks detect file changes
 and assume the records themselves are trustworthy.
 
@@ -148,9 +182,10 @@ arguments allows reuse across submissions. Before reusing a workspace,
 easypp checks for added or missing inputs and verifies that the files still
 link to the frozen snapshot. If the check fails, wait for workers to finish,
 run `easypp clean --unused` and resubmit. Keep generated files under `build/`.
-The cache key includes the
-snapshot digest, backend, easypp version, build arguments, toolchain
-environment and CPU identity. CUDA builds also check the visible GPU
+The cache key includes the snapshot digest, backend, easypp version,
+build arguments, toolchain environment and CPU identity. Keep `PATH` and
+`EASYBUILD_PREFIX` consistent across submissions. Changing either selects
+a separate workspace. CUDA builds also check the visible GPU
 and use separate workspaces when its identity is unavailable. The regular
 builder checks compiled dependencies on the first build for a submission.
 Changes to any snapshot inputs, including datasets, can trigger a new build.
@@ -175,13 +210,16 @@ totals as estimates while workers are creating or consolidating files.
 
 `clean --unused` removes idle, marked experiment build caches and frozen
 files with no remaining links from snapshots, launches or other directories.
+It covers all project environments and rejects `--environment` and `--target`.
 Preview it with `--dry-run`. Collection skips a busy history while a worker
 or submission holds a lock. A queued task can recreate its build directory
 from the frozen inputs. Ordinary `easypp clean` leaves experiments alone.
 
 On submission, easypp also checks for unused frozen files and build caches idle
 for about 30 days. It runs this cleanup at most once per day per user and
-project. Older caches without an easypp marker are left alone.
+project. Both cleanup modes can reclaim marked, unfinished build directories
+as soon as the history is idle, even if a worker was killed during setup.
+Directories without an easypp marker are left alone.
 
 Both cleanup modes preserve submissions, launch files, logs and results.
 Budget space for those files, manifests and directory entries as the number
@@ -271,8 +309,9 @@ authenticate the sender or encrypt the contents.
 Restoring an archive preserves log modification times, including fractions
 of a second for new archives. Older archives record only whole seconds.
 Use `easypp logs 123` for a single job or a preparation job, and
-`easypp logs 123_2` for task 2 of an array. A log may be unavailable
-until the job starts.
+`easypp logs 123_2` for task 2 of an array. If you enter the array ID
+alone, Easypp suggests a command for its first task. Slurm may create
+the log only when the job starts. Check `easypp status 123` while waiting.
 
 Slurm writes each new submission's logs under
 `.easypp-experiments/slurm-<name>/`. Even if two clusters assign the

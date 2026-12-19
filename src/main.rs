@@ -1,21 +1,14 @@
 mod cli;
 mod doctor;
-#[cfg(target_os = "linux")]
-mod experiment;
-mod export;
-#[cfg(target_os = "linux")]
-mod install;
 mod invocation_env;
-mod package;
 mod project_templates;
-mod report;
 mod template_catalog;
-mod testrun;
 mod tools;
 mod watch;
 
 use clap::{CommandFactory, Parser};
 use cli::{Actions, BuildArgs, Cli, DependencyAction, ProgramArgs, TestArgs};
+use easypp_build::report::{self, TargetKind};
 use easypp_build::{
     builder,
     project::{self, Generation, Project, Target},
@@ -26,13 +19,21 @@ use easypp_core::{
     options::Options,
     process, project_config, source, toolchain, ui,
 };
-use easypp_deps::{dependency, qt, system::SysDep};
+use easypp_deps::{
+    dependency::{self, sources},
+    qt,
+    system::SysDep,
+};
+#[cfg(target_os = "linux")]
+use easypp_experiments as experiment;
 #[cfg(target_os = "linux")]
 use easypp_hpc::{self as hpc, slurm};
+#[cfg(target_os = "linux")]
+use easypp_packaging::install;
 use easypp_platforms::{firmware, kernel};
-use report::TargetKind;
+use easypp_runner::{self as runner, testrun};
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::Duration;
 
 fn interrupt_handler(operation: &str) -> Result<impl Fn() -> bool, String> {
@@ -81,6 +82,9 @@ fn run() -> Result<ExitCode, String> {
         env,
         watch,
     } = Cli::parse_from(std::iter::once(executable).chain(args));
+    if let Err(error) = build.validate_targets(command.as_ref()) {
+        error.exit();
+    }
     if search || new_template.is_some() {
         if command.is_some() || watch {
             return Err("--search and --new are standalone commands".into());
@@ -88,7 +92,11 @@ fn run() -> Result<ExitCode, String> {
         if let Some(template) = new_template {
             let name = template_catalog::create(&template)?;
             ui::status("Created", &format!("project '{name}'"));
-            eprintln!("\n    cd {name} && easypp run\n");
+            if template.starts_with("packages/") && Path::new(&name).join("README.md").is_file() {
+                eprintln!("\n    See {name}/README.md for provider setup and build commands.\n");
+            } else {
+                eprintln!("\n    cd {name} && easypp run\n");
+            }
         } else {
             for name in template_catalog::search()? {
                 println!("{name}");
@@ -115,15 +123,30 @@ fn run() -> Result<ExitCode, String> {
         Actions::Clean {
             unused: true,
             dry_run,
-        } => return experiment::clean(dry_run),
+        } => {
+            if build.target.is_some() || build.environment.is_some() {
+                return Err(
+                    "clean --unused applies to the whole project. Omit --target and --environment."
+                        .into(),
+                );
+            }
+            return experiment::clean(dry_run);
+        }
         Actions::Submit {
             backend,
             array,
             program,
         } => {
-            let target = program.name.clone();
-            let args = build.batch_args(program)?;
-            let id = experiment::submit(backend, array, args, env, target)?;
+            let mut request = build.submission(backend, array, program, env)?;
+            if request.environment.is_none() {
+                let current = std::env::current_dir().map_err(|e| e.to_string())?;
+                request.environment = invocation_env::assignments(
+                    layout::find_root(&current).ok().as_deref(),
+                    request.env_file.as_deref(),
+                )?
+                .remove(project_config::ENVIRONMENT);
+            }
+            let id = experiment::submit(request)?;
             println!("{id}");
             return Ok(ExitCode::SUCCESS);
         }
@@ -158,7 +181,11 @@ fn run() -> Result<ExitCode, String> {
         Actions::Cancel { job } => return experiment::cancel(&job),
         _ => {}
     }
-    if !reapplied {
+    // A probe inherits the candidate module stack, including any changes to .env settings.
+    if !reapplied && !matches!(action, Actions::HpcProbe { .. }) {
+        if matches!(action, Actions::Watch) {
+            return watch::supervise(env.as_deref());
+        }
         invocation_env::apply(env.as_deref())?;
     }
     let mut results = match &action {
@@ -202,7 +229,12 @@ fn run_action(
         let current = std::env::current_dir().map_err(|e| e.to_string())?;
         let root = layout::find_root(&current).unwrap_or(current);
         let lock = layout::lock(&root)?;
-        install::uninstall(&root, &destination, &lock)?;
+        install::uninstall(
+            &root,
+            &destination,
+            &lock,
+            interrupt_handler("installation")?,
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Actions::Test(args) = &action
@@ -210,8 +242,19 @@ fn run_action(
     {
         let current = std::env::current_dir().map_err(|error| error.to_string())?;
         let root = layout::find_root(&current)?;
-        let mut names = project::test_names(&root, &Options::try_from(build)?)?;
+        let environment =
+            project_config::select_environment(&root, build.environment.as_deref(), false)?;
+        let mut opts = Options::try_from(build)?;
+        opts.environment = environment;
+        let mut names = project::test_names(&root, &opts)?;
         names.retain(|name| args.matches(name));
+        if let Some(checks) = args.reframe(&root, &opts)? {
+            names.extend(
+                checks
+                    .iter()
+                    .map(|file| file.strip_prefix(&root).unwrap().display().to_string()),
+            );
+        }
         if names.is_empty() {
             eprintln!("{}", args.no_matches());
         }
@@ -220,9 +263,9 @@ fn run_action(
         }
         return Ok(ExitCode::SUCCESS);
     }
+    let requested = build.environment.clone();
     let mut opts = Options::try_from(build)?;
     opts.explain = matches!(action, Actions::Build { explain: true, .. });
-    toolchain::validate_flags(&opts)?;
     #[cfg(not(target_os = "linux"))]
     if opts.cross.is_some()
         || opts.board.is_some()
@@ -240,27 +283,45 @@ fn run_action(
     if opts.shared {
         return Err("--linkage shared currently requires Linux".into());
     }
+    // Neither operation needs a working compiler or resolved dependencies.
+    // Keep the project lock so they cannot race a build.
+    let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
+    if matches!(action, Actions::Clean { .. } | Actions::Fmt { .. }) {
+        let root = layout::find_root(&invoked_from)?;
+        opts.lock_project(&root)?;
+        if let Actions::Fmt { check } = action {
+            return Ok(command_status(tools::format(&root, &opts, check)?));
+        }
+        std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
+        // An unqualified clean still clears every environment and works with a broken manifest.
+        if requested.is_some() {
+            opts.environment =
+                project_config::select_environment(&root, requested.as_deref(), false)?;
+        }
+        builder::clean(&opts)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    toolchain::validate_flags(&opts)?;
     #[cfg(target_os = "linux")]
     if let Actions::HpcProbe {
+        managed,
         link,
         headers,
         diagnose,
     } = &action
     {
-        let available = hpc::probe_headers(headers, *link, diagnose.as_deref())?;
+        if *managed {
+            let root = std::env::current_dir().map_err(|e| e.to_string())?;
+            opts.environment =
+                project_config::select_environment(&root, requested.as_deref(), false)?;
+            dependency::configure(&root, &opts, false)?;
+        }
+        let available = hpc::probe_headers(headers, *link, diagnose.as_deref(), opts.cache)?;
         println!(
             "{}",
             serde_json::to_string(&available).map_err(|error| error.to_string())?
         );
         return Ok(ExitCode::SUCCESS);
-    }
-    if opts.board.is_some()
-        && !matches!(
-            action,
-            Actions::Build { .. } | Actions::Run { .. } | Actions::Doctor { .. }
-        )
-    {
-        return Err("--board selects firmware for easypp build, run, or doctor".into());
     }
     #[cfg(target_os = "linux")]
     let destination = if let Actions::Install { prefix, .. } = &action {
@@ -289,9 +350,20 @@ fn run_action(
     }
 
     // Everything below works from the project root, with paths relative to it.
-    let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
     easypp_deps::system::validate_header_providers()?;
+    let select_environment = |opts: &mut Options, root: &Path, slurm| -> Result<(), String> {
+        opts.environment = project_config::select_environment(root, requested.as_deref(), slurm)?;
+        if opts.verbose
+            && let Some(name) = &opts.environment
+        {
+            ui::status("Environment", name);
+        }
+        Ok(())
+    };
     if let Actions::Doctor { explain } = action {
+        if let Ok(root) = layout::find_root(&invoked_from) {
+            select_environment(&mut opts, &root, false)?;
+        }
         let ok = match &opts.board {
             Some(board) => doctor::board(&invoked_from, board)?,
             None => doctor::run(&invoked_from, &opts, explain)?,
@@ -307,6 +379,61 @@ fn run_action(
     if selected_build && opts.board.is_some() {
         return Err("--board cannot be combined with --libs, --binaries, or --test".into());
     }
+    // Ranks with a prepared executable can launch without waiting for a writer.
+    #[cfg(target_os = "linux")]
+    if let Actions::Run { program: args, .. } = &action
+        && opts.cross.is_none()
+        && opts.board.is_none()
+        && root.join(BIN_DIR).is_dir()
+        && let Some(plan) = slurm::prepared(&root)?
+    {
+        return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
+    }
+
+    // Select the environment and backend from the same project state as the build.
+    opts.lock_project(&root)?;
+    #[cfg(target_os = "linux")]
+    let force_slurm = matches!(
+        action,
+        Actions::Run {
+            backend: Some(cli::Backend::Slurm),
+            ..
+        }
+    );
+    #[cfg(not(target_os = "linux"))]
+    let force_slurm = false;
+    if !matches!(action, Actions::Watch) {
+        select_environment(&mut opts, &root, force_slurm)?;
+    }
+    #[cfg(target_os = "linux")]
+    if let Actions::Run {
+        program: args,
+        backend,
+    } = &action
+    {
+        if opts.cross.is_some() || opts.board.is_some() || !root.join(BIN_DIR).is_dir() {
+            if force_slurm {
+                return Err(
+                    "--backend slurm requires a native user-space program in src/bin".into(),
+                );
+            }
+        } else if slurm::experiment_bundle(&root).is_some()
+            && let Some(plan) = slurm::prepared(&root)?
+        {
+            // A concurrent local task may have published the plan while we waited.
+            opts.release_project();
+            return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
+        } else if *backend != Some(cli::Backend::Local)
+            && let Some(status) = slurm::run(&root, force_slurm, &mut opts)?
+        {
+            return Ok(process::exit_code(status));
+        }
+    }
+
+    let reframe = match &action {
+        Actions::Test(args) => args.reframe(&root, &opts)?,
+        _ => None,
+    };
     let debug = matches!(action, Actions::Debug(_));
     let executables = match action {
         Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
@@ -315,7 +442,7 @@ fn run_action(
             name: None,
         },
         Actions::Test(_) => ExecutableSelection {
-            binaries: false,
+            binaries: reframe.as_ref().is_some_and(|files| !files.is_empty()),
             tests: true,
             name: None,
         },
@@ -377,24 +504,6 @@ fn run_action(
     } else {
         None
     };
-    #[cfg(target_os = "linux")]
-    if opts.cross.is_none()
-        && opts.board.is_none()
-        && root.join(BIN_DIR).is_dir()
-        && let Actions::Run {
-            program: args,
-            backend,
-        } = &action
-    {
-        if let Some(plan) = slurm::prepared(&root)? {
-            return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
-        }
-        if *backend != Some(cli::Backend::Local)
-            && let Some(status) = slurm::run(&root, backend.is_some())?
-        {
-            return Ok(exit_code(status));
-        }
-    }
     let firmware = cfg!(target_os = "linux")
         && opts.cross.is_none()
         && (opts.board.is_some() || root.join(firmware::SOURCE_DIR).is_dir())
@@ -443,56 +552,83 @@ fn run_action(
             | Actions::Install { .. }
     );
     let prepare_host = builds_project && expected.is_none() && opts.cross.is_none();
-    #[cfg(target_os = "linux")]
-    if prepare_host
-        && !matches!(action, Actions::Install { .. })
-        && let Some(executables) = &selection.userspace
-    {
-        hpc::resolve(&root, executables, opts.verbose, opts.provision)?;
+    // Reports and frozen builds need fresh detection, including HPC probes.
+    if write_report || expected.is_some() {
+        opts.cache = false;
     }
+    // Lmod discovery must see vendored headers before looking for providers.
+    if (builds_project
+        || matches!(
+            action,
+            Actions::Info | Actions::ExportCmake { .. } | Actions::Lint
+        ))
+        && selection.userspace.is_some()
+    {
+        let sources = project_config::Sources::new(&root)?;
+        if !sources.is_empty() {
+            let mode =
+                sources::Mode::for_build(builds_project && opts.provision && expected.is_none());
+            #[cfg(target_os = "linux")]
+            let mode = if slurm::experiment_bundle(&root).is_some() {
+                sources::Mode::Snapshot
+            } else {
+                mode
+            };
+            sources::prepare(&root, sources, mode)?;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let hpc_build = selection.userspace.as_ref().filter(|_| {
+        prepare_host
+            && (!matches!(action, Actions::Install { .. }) || opts.named_environment().is_some())
+            && opts.environment.as_deref() != Some("local")
+    });
+    #[cfg(target_os = "linux")]
+    let requirements = if hpc_build.is_some()
+        || (opts.named_environment().is_some()
+            && opts.cross.is_none()
+            && matches!(action, Actions::Deps { .. }))
+    {
+        hpc::replay(&root, &opts, hpc_build)?
+    } else {
+        Vec::new()
+    };
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 
-    if opts.cross.is_some() {
+    if let Some(target) = &opts.cross {
+        if target.mxe.is_some() && opts.shared {
+            return Err("MXE does not support --linkage shared for project libraries. Use the .shared target for MXE dependencies.".into());
+        }
         match action {
             Actions::Debug(_) => return Err("Cross-target debugging needs QEMU's remote debugger. Use easypp run or test with this target.".into()),
             Actions::ExportCmake { .. } => return Err("CMake export for cross targets requires a target toolchain file. Build this target with easypp.".into()),
+            Actions::Deps { .. } if target.mxe.is_some() => {},
             Actions::CudaArch { .. } | Actions::Deps { .. } => return Err("This command is unavailable for cross targets.".into()),
             _ => {}
         }
     }
 
-    let add_package = matches!(
-        action,
-        Actions::Deps {
-            action: DependencyAction::Add { .. }
-        }
-    );
-    dependency::configure(&root, &opts, add_package)?;
     if matches!(action, Actions::Watch) {
-        watch::run(&root, &mut opts);
+        opts.release_project();
+        watch::run(&root, &mut opts, requested.as_deref());
+        return Ok(ExitCode::SUCCESS);
     }
-    opts.lock_project(&root)?;
-    match action {
-        Actions::Deps { action } => {
-            let (references, args) = match action {
-                DependencyAction::Add {
-                    references,
-                    install,
-                } => (references, install.into_flags()),
-                DependencyAction::Install(install) => (Vec::new(), install.into_flags()),
-            };
-            dependency::install(&root, &opts, &references, &args)?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        Actions::Clean { .. } => {
-            builder::clean(&opts)?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        Actions::Fmt { check } => {
-            return Ok(command_status(tools::format(&root, &opts, check)?));
-        }
-        _ => {}
+    if let Actions::Deps { action } = action {
+        let (provider, references, args) = match action {
+            DependencyAction::Add {
+                provider,
+                references,
+                install,
+            } => (provider.selected(), references, install.into_flags()),
+            DependencyAction::Install(install) => (None, Vec::new(), install.into_flags()),
+        };
+        dependency::install(&root, &opts, provider, &references, &args)?;
+        return Ok(ExitCode::SUCCESS);
     }
+    if reframe.is_some() && process::executable_in_path("reframe").is_none() {
+        return Err("ReFrame was requested but reframe is missing from PATH. Load the ReFrame module, install reframe-hpc, or select --backend native.".into());
+    }
+    dependency::configure(&root, &opts, false)?;
 
     #[cfg(not(target_os = "linux"))]
     if full_build
@@ -506,15 +642,21 @@ fn run_action(
     if let Some(destination) = &destination {
         destination.recover_pending(opts.project_lock())?;
     }
-    if prepare_host && selection.userspace.is_some() {
+    let prepare_mxe = builds_project
+        && expected.is_none()
+        && opts
+            .cross
+            .as_ref()
+            .is_some_and(|target| target.mxe.is_some());
+    if (prepare_host || prepare_mxe) && selection.userspace.is_some() {
         dependency::ensure_installed(&root, &opts)?;
     }
-    // A package can change its flags without changing its version or the
-    // modification time of the directory containing its metadata.
-    if write_report || expected.is_some() {
-        opts.cache = false;
+    #[cfg(target_os = "linux")]
+    if !requirements.is_empty() {
+        hpc::discover(&root, &invoked_from, &requirements, &opts)?;
     }
     let generation = match action {
+        _ if expected.is_some() => Generation::Skip,
         _ if builds_project || matches!(action, Actions::Lint | Actions::KernelTest { .. }) => {
             Generation::Build
         }
@@ -586,11 +728,18 @@ fn run_action(
         }
         #[cfg(target_os = "linux")]
         Actions::Install { overwrite, .. } => {
-            install::run(&project, &opts, destination.as_ref().unwrap(), overwrite)?;
+            let programs: Vec<_> = project.bins.iter().collect();
+            let built = build_project(&project, &opts, &programs, builder::Libraries::All)?;
+            install::run(
+                &built,
+                destination.as_ref().unwrap(),
+                overwrite,
+                interrupt_handler("installation")?,
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Actions::ExportCmake { force } => {
-            let count = export::write(&project, force, opts.shared)?;
+            let count = easypp_packaging::export_cmake(&project, force, opts.shared)?;
             ui::status(
                 "Wrote",
                 &format!(
@@ -604,7 +753,14 @@ fn run_action(
             Ok(ExitCode::SUCCESS)
         }
         Actions::Lint => Ok(command_status(tools::lint(&project, &opts)?)),
-        Actions::Test(args) => run_tests(&project, &mut opts, &args, expected, results),
+        Actions::Test(args) => run_tests(
+            &project,
+            &mut opts,
+            &args,
+            reframe.as_deref(),
+            expected,
+            results,
+        ),
         Actions::CudaArch { architecture } => {
             let cuda = project
                 .cuda
@@ -636,7 +792,11 @@ fn build_project<'a>(
 ) -> Result<builder::BuildResult<'a>, String> {
     let result = builder::build(project, opts, targets, libraries)?;
     #[cfg(target_os = "linux")]
-    hpc::record(&project.root)?;
+    if opts.environment.as_deref() != Some("local")
+        && slurm::experiment_bundle(&project.root).is_none()
+    {
+        hpc::record(&project.root, opts.environment.as_deref())?;
+    }
     Ok(result)
 }
 
@@ -654,12 +814,16 @@ fn build_with_report(
         builder::Libraries::All
     };
     if let Some(expected) = expected {
-        report::check(expected, project, opts, targets, kind)?;
-        return builder::build(project, opts, targets, libraries).map(drop);
+        let inputs = report::check(expected, project, opts, targets, kind)?;
+        builder::build(project, opts, targets, libraries)?;
+        return inputs.recheck(kind, &project.root);
     }
+    let before = write_report
+        .then(|| kind.test_inputs(&project.root))
+        .transpose()?;
     build_project(project, opts, targets, libraries)?;
-    if write_report {
-        report::write(project, opts, targets, kind)?;
+    if let Some(inputs) = before {
+        report::write(project, opts, targets, kind, inputs)?;
     }
     Ok(())
 }
@@ -704,62 +868,6 @@ fn pick_target<'a>(
     }
 }
 
-/// Prefer lldb to match the clang toolchain, with gdb as a fallback.
-fn debug_bin(
-    root: &Path,
-    exe: &Path,
-    args: &ProgramArgs,
-    invoked_from: &Path,
-) -> Result<ExitCode, String> {
-    let mut command;
-    if process::in_path("lldb") {
-        command = Command::new("lldb");
-        command.arg("--");
-    } else if process::in_path("gdb") {
-        command = Command::new("gdb");
-        command.args(["-q", "--args"]);
-    } else {
-        return Err("no debugger found: install lldb (it comes with LLVM)".into());
-    };
-    ui::status("Debugging", &exe.display().to_string());
-    let exe = root.join(exe);
-    runtime_data(&mut command, root, &exe);
-    let status = command
-        .arg(exe)
-        .args(&args.args)
-        .current_dir(invoked_from)
-        // LeakSanitizer cannot run under a debugger (ptrace); abort on errors
-        // so the debugger stops at them.
-        .env("ASAN_OPTIONS", "abort_on_error=1:detect_leaks=0")
-        .env("UBSAN_OPTIONS", "abort_on_error=1:print_stacktrace=1")
-        .status()
-        .map_err(|e| format!("cannot start the debugger: {e}"))?;
-    Ok(exit_code(status))
-}
-
-/// Make generated shared data and the project's data/ available at runtime.
-fn runtime_data(command: &mut Command, root: &Path, exe: &Path) {
-    let generated = exe
-        .parent()
-        .and_then(Path::parent)
-        .map(|build| build.join("gen/share"));
-    let mut paths: Vec<_> = generated
-        .into_iter()
-        .chain(std::iter::once(root.join("data")))
-        .filter(|path| path.is_dir())
-        .collect();
-    if !paths.is_empty() {
-        paths.extend(std::env::split_paths(
-            &std::env::var_os("XDG_DATA_DIRS")
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| "/usr/local/share:/usr/share".into()),
-        ));
-        if let Ok(value) = std::env::join_paths(paths) {
-            command.env("XDG_DATA_DIRS", value);
-        }
-    }
-}
-
 fn run_bin(
     project: &Project,
     opts: &mut Options,
@@ -767,48 +875,28 @@ fn run_bin(
     invoked_from: &Path,
     debug: bool,
 ) -> Result<ExitCode, String> {
-    // A concurrent local worker may have finished while we waited on the build lock.
-    #[cfg(target_os = "linux")]
-    if !debug
-        && slurm::experiment_bundle(&project.root).is_some()
-        && let Some(plan) = slurm::prepared(&project.root)?
-    {
-        opts.release_project();
-        return launch_program(
-            &project.root,
-            &plan.executable,
-            plan.qml,
-            None,
-            args,
-            invoked_from,
-        );
-    }
     let target = pick_target(project, args.name.as_deref(), debug)?;
+    runner::Stage::prepare(project)?;
     let _built = build_project(project, opts, &[target], builder::Libraries::Required)?;
-    let exe = builder::exe_path(opts, target);
-    #[cfg(target_os = "linux")]
-    if !debug && let Some(bundle) = slurm::experiment_bundle(&project.root) {
-        experiment::record_build(&bundle, project, opts, target, &exe, &_built.work)?;
-    }
-    if debug {
-        opts.release_project();
-        return debug_bin(&project.root, &exe, args, invoked_from);
-    }
     let qml = target.build.system.iter().any(|dep| {
         matches!(dep, SysDep::Pkg(name)
             if name.starts_with("Qt6Qml") || name.starts_with("Qt6Quick"))
     });
     #[cfg(target_os = "linux")]
-    if opts.cross.is_none()
+    if !debug
+        && opts.cross.is_none()
         && slurm::save(
             &project.root,
-            &exe,
+            &builder::exe_path(opts, target),
             _built
                 .plan
                 .linked_libraries(&target.build)
                 .filter(|_| opts.shared),
             target.build.system.iter().any(SysDep::is_mpi),
             qml,
+            |bundle, hash| {
+                experiment::record_build(bundle, project, opts, target, hash, &_built.work)
+            },
         )?
     {
         if let Some(plan) = slurm::prepared(&project.root)? {
@@ -824,7 +912,12 @@ fn run_bin(
         }
         return Ok(ExitCode::SUCCESS);
     }
+    let stage = runner::Stage::new(project, opts)?;
+    let exe = stage.executable(opts, target)?;
     opts.release_project();
+    if debug {
+        return runner::debug(&project.root, &exe, &args.args, invoked_from);
+    }
     launch_program(
         &project.root,
         &exe,
@@ -849,10 +942,9 @@ fn launch_program(
     }
     ui::status("Running", &exe.display().to_string());
     let exe = root.join(exe);
-    let mut command = cross::command(target, &exe)?;
+    let mut command = runner::command(root, &exe, target)?;
     #[cfg(target_os = "linux")]
     slurm::prepare_command(root, &mut command)?;
-    runtime_data(&mut command, root, &exe);
     command.args(&args.args).current_dir(invoked_from);
     #[cfg(target_os = "linux")]
     if let Some(work) = slurm::experiment_work(root) {
@@ -866,22 +958,30 @@ fn launch_program(
         command.status()
     }
     .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-    Ok(exit_code(status))
+    Ok(process::exit_code(status))
 }
 
 fn run_tests(
     project: &Project,
     opts: &mut Options,
     args: &TestArgs,
+    reframe: Option<&[std::path::PathBuf]>,
     expected: Option<serde_json::Value>,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
-    let tests: Vec<&Target> = project
+    let mut targets: Vec<_> = project
         .tests
         .iter()
         .filter(|test| args.matches(&test.name))
         .collect();
-    if tests.is_empty() {
+    let project_checks = reframe.is_some_and(|files| !files.is_empty());
+    if targets.is_empty() && !project_checks {
+        if reframe.is_some() {
+            return Err(format!(
+                "{}. Add a test under src/tests or a ReFrame check under easypp/reframe.",
+                args.no_matches()
+            ));
+        }
         let message = args.no_matches();
         if args.filter.is_some()
             || expected.is_some()
@@ -897,30 +997,36 @@ fn run_tests(
     if let Some(file) = results {
         file.phase = testrun::Phase::Build;
     }
+    runner::Stage::prepare(project)?;
+    let test_count = targets.len();
+    if project_checks {
+        targets.extend(&project.bins);
+    }
     build_with_report(
         project,
         opts,
-        &tests,
+        &targets,
         TargetKind::Tests {
             args: &args.args,
             timeout: args.timeout,
+            reframe,
         },
         args.environment.report,
         expected,
     )?;
-    let (_stage, tests) = testrun::snapshot(project, opts, &tests)?;
+    let stage = runner::Stage::new(project, opts)?;
+    let tests = testrun::snapshot(stage, opts, &targets[..test_count])?;
     opts.release_project();
     if let Some(file) = results {
         file.phase = testrun::Phase::Run;
     }
-    let suite = testrun::run(
-        tests,
-        &args.args,
-        &project.root,
-        opts.jobs,
-        Duration::from_secs(args.timeout),
-        opts.cross.as_ref(),
-    )?;
+    let timeout = Duration::from_secs(args.timeout);
+    let interrupted = interrupt_handler("test")?;
+    let suite = if let Some(files) = reframe {
+        tests.reframe(&args.args, &project.root, timeout, files, interrupted)?
+    } else {
+        tests.run(&args.args, &project.root, opts, timeout, interrupted)
+    };
     if let Some(file) = results.take() {
         file.write_suite(&suite)?;
     }
@@ -932,13 +1038,6 @@ fn command_status(success: bool) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
-    }
-}
-
-fn exit_code(status: std::process::ExitStatus) -> ExitCode {
-    match status.code() {
-        Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
-        None => ExitCode::FAILURE,
     }
 }
 

@@ -1,0 +1,423 @@
+{
+  "metadata": {
+    "revision": "83ae25d4f81f2e18c20c112ef0a407ef58c70bf0",
+    "easypp_sha256": "5df3cac7ae14396b458d6c8287fe8bd20021f4c17ba388915dfe36a8816e0792",
+    "archive_sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
+    "lmod": "9.5.1",
+    "easybuild": "This is EasyBuild 5.4.2 (framework: 5.4.2, easyblocks: 5.4.2)",
+    "compiler": "clang version 23.1.7",
+    "make": "GNU Make 4.4.1",
+    "gcc": "gcc (GCC) 16.2.1 20260810",
+    "config_guess_sha256": "ec2577614252326f889df1de97b9a457c03a9a94811048563c211a44496d8ba3"
+  },
+  "samples": [
+    {
+      "block": 1,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 6707.328772,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.11
+    },
+    {
+      "block": 1,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 5685.472904,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.08
+    },
+    {
+      "block": 1,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 607.145109,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 1,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 117.534265,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 2,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 6838.901238,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.17
+    },
+    {
+      "block": 2,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 5826.005308,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.22
+    },
+    {
+      "block": 2,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 132.246333,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 2,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 629.329867,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 3,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 6872.662094,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.24
+    },
+    {
+      "block": 3,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 5711.493537,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.05
+    },
+    {
+      "block": 3,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 667.532888,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 3,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 127.004773,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 4,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 6923.617693,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.25
+    },
+    {
+      "block": 4,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 5828.602139,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.19
+    },
+    {
+      "block": 4,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 649.253968,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 4,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 108.291467,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 5,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 6828.454925,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.22
+    },
+    {
+      "block": 5,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 5757.777916,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.19
+    },
+    {
+      "block": 5,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 108.391483,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 5,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 577.940071,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 6,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 5779.980812,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.18
+    },
+    {
+      "block": 6,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 6781.965396,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.23
+    },
+    {
+      "block": 6,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 643.11089,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 6,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 121.226452,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 7,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 5797.260588,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.21
+    },
+    {
+      "block": 7,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 6749.723327,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.14
+    },
+    {
+      "block": 7,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 118.796907,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 7,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 622.004572,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 8,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 5856.823949,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.24
+    },
+    {
+      "block": 8,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 6663.245676,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.07
+    },
+    {
+      "block": 8,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 643.863968,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 8,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 131.542905,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 9,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 5936.551878,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.32
+    },
+    {
+      "block": 9,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 7020.292717,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.22
+    },
+    {
+      "block": 9,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 131.23221,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 9,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 677.696749,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 10,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 6977.953448,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.21
+    },
+    {
+      "block": 10,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 5872.965722,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 5.24
+    },
+    {
+      "block": 10,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 620.952605,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 10,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 152.46725,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 11,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 9237.522687,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 8.5
+    },
+    {
+      "block": 11,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 9733.872191,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 7.74
+    },
+    {
+      "block": 11,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 158.534236,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 11,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 645.523137,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 12,
+      "phase": "install",
+      "tool": "shell",
+      "ms": 8189.574743,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 7.46
+    },
+    {
+      "block": 12,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 10157.059327,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536",
+      "eb_build_s": 8.2
+    },
+    {
+      "block": 12,
+      "phase": "reuse",
+      "tool": "shell",
+      "ms": 160.436633,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    },
+    {
+      "block": 12,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 703.343702,
+      "output": "1.3.2 1.3.2 65536",
+      "direct": "1.3.2 1.4 65536"
+    }
+  ]
+}

@@ -76,6 +76,172 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### ReFrame inside a two-node allocation on December 19, 2026
+
+Aion job `16902551` ran Easypp from `096f42d` on `aion-[0243-0244]` with
+`toolchain/gompi/2023b`, ReFrame 4.7.4 and `SLURM_MPI_TYPE=pmix_v6`.
+We selected `test_runner = "reframe"` in the HPC environment and ran
+`easypp test --release --no-provision --report --results results-16902551.json`.
+The ReFrame partition used the local scheduler and the `srun` launcher inside
+the allocation. The [hybrid check](../tests/fixtures/mpi-openmp/easypp/reframe/hybrid.py)
+verified two MPI ranks and four OpenMP threads in total. The job exited
+successfully. With this scheduler the ReFrame job ID identifies the local
+process, so retain the Slurm allocation ID separately.
+
+We added a serial test to the same project. Job `16902733` on `5637d6f`
+exposed duplicate output because `srun` inherited both allocated tasks.
+Job `16902783` on `f9b4e84` repeated the mixed suite on the same two nodes.
+Both checks passed. We then passed a deliberate failure argument to the
+serial test alone. Its JSON result showed exit code 9 and exactly one copy
+of each stdout and stderr marker. The verification job completed in nine
+seconds.
+
+#### Module selection by target on December 19, 2026
+
+Aion job `16901877` ran the static binary from `58928ee` on `aion-0108`.
+The project had a C program using `<fftw3.h>` and an independent serial
+test. We ran `build --binaries`, `test`, then `build --binaries` again,
+each with `--release --no-provision --report`.
+
+The two program reports listed the same 102 modules. The passing test
+used 101, omitting only `numlib/FFTW/3.3.10-GCC-13.2.0`. The site had
+already loaded the pinned `toolchain/gompi/2023b`, so we checked
+`loaded_modules` in each report. The final build reused the executable
+without compiling or linking, and `easypp.lock` stayed byte-identical
+after the first build.
+
+#### Slurm replay and changing package providers on December 19, 2026
+
+Aion job `16901254` tested the static executable from `e4afd8d` on
+`aion-0243` and `aion-0244`. Four MPI ranks ran the
+[spectral example](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/hpc/mpi/hpc-spectral)
+with `run --release --no-provision -- 103 257 test.h5`. We pinned only
+`toolchain/gompi/2023b`. Easypp discovered FFTW, Szip, HDF5 and xxHash,
+compiled three files and linked once.
+
+After we changed only the Slurm time limit, the second run reused the
+executable and kept `easypp.lock` byte for byte. Both runs reported
+checksum `e065887e2736a630`. We then declared `vcpkg = ["fftw3"]` under
+`[environment.hpc.packages]`. As expected, the offline build requested
+`deps install --environment hpc --release` without replaying the old
+modules or overwriting the lockfile. We did not install vcpkg on Aion.
+
+#### Managed headers and Lmod discovery on December 19, 2026
+
+On Aion, job `16900917` tested the static executable from `27d7012`
+(SHA-256 `8d25c97aa1108221c49ab069a6e205d36badead9fd8efcdc2c9036663b39b04e`).
+The spectral project pinned only `toolchain/gompi/2023b`. With OpenMPI
+already loaded, setting `PKG_CONFIG_PATH=` in `.env` made MPI selection
+ambiguous. Easypp identified the loaded module, suggested checking the
+overridden paths and left no `easypp.lock`.
+
+With the site's initial package paths in `.env`, the same job ran
+`build --release --no-provision --report` twice. Easypp discovered FFTW,
+Szip, HDF5 and xxHash, then replayed them without changing the lockfile.
+Both reports matched on the selected environment, loaded modules and HPC
+metadata, including 105 modulefiles and 103 EasyBuild recipes.
+
+On the workstation, the Conan, vcpkg and Spack examples below ran with
+`LMOD_CMD=/usr/bin/false` and `--no-provision`. All three matched their
+earlier output without calling the Lmod catalog.
+
+#### Local and named environments on December 19, 2026
+
+We tested the Linux release executable built from `602b463` (SHA-256
+`1e492431ab15dac2a5af1b8d587f579ba8ab4b36f8fbc8c71dce0edcc5d018f4`).
+Temporary copies of the [package examples](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/packages)
+used root manifests for Conan (nlohmann_json 3.12.0), vcpkg (fmt 12.2.1)
+and Spack (zlib 1.3.2). Each `easypp.conf` contained just `[environment.lab]`.
+
+After a local install, `run --release --environment lab --no-provision`
+rejected all three unprepared environments. After `deps install --release
+--environment lab`, program output matched the local run byte for byte,
+including after `clean --environment local`. Each named build passed
+`--frozen` with its own report. The Spack runs shared the project's view.
+
+With the [CUDA fixture](../tests/fixtures/cuda), the local `sm_86` kernel
+wrote 42 on the workstation GPU. The separate `lab` build retained
+`-arch=sm_90` in the compilation database on frozen replay after local
+cleanup. We verified compilation only for `sm_90`.
+
+#### CUDA with MPI on Iris on December 19, 2026
+
+Job `6552224` ran the [fractal example](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/hpc/cuda/hpc-fractal)
+on `iris-196` with the static binary from `f4b3538`. We used the example's
+Slurm profile and pinned `toolchain/gompi/2023b` and `system/CUDA/12.6.0`
+under `[environment.hpc.lmod]`.
+
+```sh
+easypp submit --release --no-provision -- 321 241 smoke.ppm
+```
+
+Easypp selected `hpc`, detected `sm_70` and performed one CUDA device
+link. Two MPI ranks with four OpenMP threads in total shared one Volta
+GPU. Slurm recorded 17 seconds and exit code zero. The image matched
+the local `sm_86` run byte for byte, including the uneven split of 241
+rows between ranks. The PPM file's SHA-256 was
+`1d544c70c66bc92ac652e8fbfae038411307c43705a50fca507641ceec7c57d1`.
+
+#### Lmod replay on Aion on December 19, 2026
+
+Job `16899762` compared static builds `810aec7` (one module per load)
+and `f4b3538` (grouped loads) in one allocation on `aion-0008` and
+`aion-0018`. Each used its own checkout of the
+[spectral example](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/hpc/mpi/hpc-spectral)
+with the documented profile, the same EasyBuild prefix, GCC, four MPI
+ranks and two CPUs per rank. A monotonic timer covered
+`easypp run --release --no-provision -- 103 257 test.h5` from invocation
+through exit, excluding queue time and allocation startup.
+
+After one build per version, we ran four pairs, alternating which version
+ran first. No warm run compiled or linked. Times below are seconds.
+
+| Version | First run | Warm runs in order | Warm median | Lmod load requests per run |
+| --- | ---: | --- | ---: | ---: |
+| Individual | 17.516 | 15.810, 15.499, 15.346, 15.318 | 15.42 | 19 |
+| Grouped | 8.396 | 6.609, 6.500, 6.475, 6.468 | 6.49 | 5 |
+
+The grouped version issued one load request during preparation and one
+on each rank. Median warm elapsed time fell by 58% in this allocation.
+Both builds produced identical executable bytes. All ten runs reported
+the dataset checksum `e065887e2736a630`. The first run of each version
+is a single observation and may reflect filesystem cache effects.
+
+Job `16899771` started with only `toolchain/gompi/2023b` declared.
+Easypp recorded FFTW, Szip, HDF5 and xxHash in `easypp.lock` and replayed
+them in one load. Both build reports agreed on the loaded modules and
+HPC metadata, including 105 modulefiles and 103 installed recipes.
+Replay left both `easypp.conf` and `easypp.lock` unchanged.
+
+#### Project environments on Aion and Iris on December 19, 2026
+
+The static Linux build from `810aec7` ran the
+[HPC examples](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/hpc)
+with `easypp submit --release --no-provision`. Easypp selected the
+`hpc` environment in `easypp.conf` for Slurm. Iris job `6552209` ran Pi on four
+MPI ranks with `toolchain/gompi/2023b` and reported an absolute error
+of `1.10e-13`.
+
+On Aion, the batch login shell reset the exported `EASYBUILD_PREFIX`
+to the site default. Before the fix, job `16899584` could not find
+xxHash. The fixed worker restored the submitted prefix and loaded the
+existing EasyBuild installation without an environment file. Each run
+below used four MPI ranks on two nodes, wrote a 103 × 257 HDF5 checkpoint
+and reported the same dataset checksum, `e065887e2736a630`.
+
+| Aion job | Build key prefix | Compiler jobs | Executable links | Slurm elapsed |
+| --- | --- | ---: | ---: | ---: |
+| `16899622` | `7b4fbf857b1a` | 3 | 1 | 23 s |
+| `16899634` | `83e46e024f16` | 3 | 1 | 23 s |
+| `16899642` | `83e46e024f16` | 0 | 0 | 22 s |
+
+The second submission added a directory to `PATH` and selected a new
+workspace. The third kept that path, selected the same environment
+automatically and changed the output filename. `easypp status --builds`
+reported reuse across different node pairs. The build step fell from
+1.74 s to 0.01 s, while Slurm elapsed time fell from 23 s to 22 s.
+The latter includes module loading and MPI startup. These are individual runs.
+
 #### Archive and restore on December 17, 2026
 
 We ran the [offline benchmark](../tests/benchmarks/slurm-history.py) with
@@ -297,7 +463,7 @@ in the earlier test below applies only to the earlier implementation.
 
 The static Linux binary from `8b82dfb` had SHA-256
 `e3822b8ac7056f99cba949850ba4ba99a60da2f069a3281315096372f350c400`.
-Both projects selected `toolchain/gompi/2023b` in `hpc.conf` and GCC in
+Both projects selected `toolchain/gompi/2023b` in their project settings and GCC in
 `.env`. Each used `easypp submit --release --no-provision` with one node in
 the interactive partition, debug QoS and a three-minute limit.
 
@@ -326,7 +492,7 @@ per node and two CPUs per task in the interactive partition.
 | Aion | `16841522` | `aion-0130`, `aion-0140` | `pmix_v6` | CPUs 100–101 and 125–126 |
 
 To repeat the check, set `cpu_bind = "cores"` and the corresponding `mpi`
-value in `[slurm]`. From the allocation shell in the fixture directory, run
+value in `[environment.hpc.slurm]`. From the allocation shell in the fixture directory, run
 
 ```sh
 export CC=gcc CXX=g++

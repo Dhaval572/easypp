@@ -20,13 +20,13 @@ use crate::{
 };
 use easypp_core::{
     layout::{
-        BIN_DIR, BUILD_DIR, ExecutableSelection, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR,
+        BIN_DIR, ExecutableSelection, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR,
         THIRDPARTY_DIR, sorted_entries, walk,
     },
     options::Options,
     project_config,
     source::{Lang, executable_name, thirdparty_files},
-    ui,
+    toolchain, ui,
 };
 use easypp_deps::{
     codegen, dependency, gettext, grammar, qt,
@@ -173,6 +173,8 @@ pub struct Project {
     pub system_includes: Vec<PathBuf>,
     /// The compiler's implicit header search paths, needed by standalone preprocessors.
     pub(crate) compiler_include_dirs: Vec<PathBuf>,
+    /// Nested include directories per input, with whether to search locally too.
+    pub(crate) nested_include_dirs: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
     pub cmake_packages: BTreeMap<String, String>,
     pub generated: Generated,
     /// The code generators some component or catalog needs.
@@ -185,6 +187,38 @@ pub struct Project {
 impl Project {
     pub fn compile_options<'a>(&'a self, source: &'a Path) -> impl Iterator<Item = &'a String> {
         project_config::compile_options(&self.compile, source)
+    }
+
+    /// Compiler and linker response files used by the selected targets and
+    /// libraries. Keep missing paths so watch can notice their creation.
+    pub fn response_files<'a>(
+        &'a self,
+        opts: &Options,
+        targets: impl IntoIterator<Item = &'a Target>,
+    ) -> BTreeMap<PathBuf, Option<String>> {
+        let mut responses = if opts.cross.is_none() {
+            toolchain::host_response_files()
+        } else {
+            toolchain::response_files(
+                [Lang::C, Lang::Cpp]
+                    .into_iter()
+                    .flat_map(|lang| toolchain::driver(opts, lang).args()),
+            )
+        };
+        let components = self
+            .libs
+            .values()
+            .map(|lib| &lib.build)
+            .chain(targets.into_iter().map(|t| &t.build));
+        responses.extend(toolchain::response_files(components.flat_map(|build| {
+            build.cflags.iter().chain(&build.link_flags).chain(
+                build
+                    .sources
+                    .iter()
+                    .flat_map(|src| self.compile_options(src)),
+            )
+        })));
+        responses
     }
 
     /// Handwritten and generated inputs for a source component.
@@ -287,10 +321,10 @@ pub fn load_selected(
     };
     let project = discover(root, opts, cache.as_mut(), None, selection, generated)?;
     if let Some(cuda) = &project.cuda {
-        if let Some(cache) = cache.as_ref().filter(|_| !opts.shared) {
+        if let Some(cache) = &cache {
             cuda.restore(cache)?;
-        } else if (!opts.cache || opts.shared) && Path::new(BUILD_DIR).join("easypp.db").is_file() {
-            let database = Cache::open(Path::new(BUILD_DIR))?;
+        } else if !opts.cache && opts.cache_dir().join("easypp.db").is_file() {
+            let database = Cache::open(&opts.cache_dir())?;
             cuda.restore(&database)?;
         }
     }
@@ -353,8 +387,8 @@ fn discover(
     generated: Generated,
 ) -> Result<Project, String> {
     // Libraries.
-    let mut configuration = project_config::read(root)?;
-    let mut libs = BTreeMap::new();
+    let configuration = project_config::read_with_libraries(root, selection.userspace.is_some())?;
+    let mut libs = BTreeMap::<String, Library>::new();
     let mut inventory = HashMap::new();
     let mut system_includes = Vec::new();
     for (base, third_party) in [(LIBS_DIR, false), (THIRDPARTY_DIR, true)] {
@@ -365,7 +399,12 @@ fn discover(
         if third_party && base.is_dir() {
             system_includes.push(base.to_owned());
         }
-        for entry in sorted_entries(base) {
+        let entries = if third_party {
+            configuration.vendors(Path::new(""))
+        } else {
+            sorted_entries(base)
+        };
+        for entry in entries {
             if project_config::excluded(&configuration.exclude, &entry) {
                 continue;
             }
@@ -378,16 +417,15 @@ fn discover(
                 }
                 continue;
             }
-            configuration
-                .compile
-                .extend(project_config::library_compile_rules(root, &entry)?);
             if selection.userspace.is_none() {
                 continue;
             }
             let name = file_name(&entry);
             if third_party && libs.contains_key(&name) {
                 return Err(format!(
-                    "src/libs/{name} and src/thirdparty/{name} have the same name; rename one"
+                    "{} and {} have the same name; rename one",
+                    libs[&name].dir.display(),
+                    entry.display()
                 ));
             }
             let files = component_files(&entry, &generated, &configuration.exclude, Path::new(""));
@@ -539,6 +577,7 @@ fn discover(
     }
 
     discovery.save();
+    let nested_include_dirs = discovery.index.borrow().nested_include_dirs(root);
     if let Some(c) = cache
         && let Err(e) = c.save(&system, discovery.index.take())
     {
@@ -628,7 +667,7 @@ fn discover(
             if opts.cross.is_some() {
                 return Err("CUDA builds are not available for cross targets.".into());
             }
-            crate::cuda::Toolkit::discover()
+            crate::cuda::Toolkit::discover(opts)
         })
         .transpose()?;
     if let Some(cuda) = &cuda
@@ -649,6 +688,7 @@ fn discover(
         tests,
         system_includes,
         compiler_include_dirs: snapshot.include_dirs,
+        nested_include_dirs,
         cmake_packages: snapshot.cmake_packages,
         generated,
         tools,

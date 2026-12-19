@@ -49,13 +49,15 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
     }
     if let Some(target) = &opts.cross {
         ui::status("Target", &target.description());
-        match target.emulator() {
-            Ok(emulator) => {
-                ok &= tool(&emulator.to_string_lossy(), "Install QEMU user-mode tools.");
-            }
-            Err(e) => {
-                ui::error(&e);
-                ok = false;
+        if target.mxe.is_none() {
+            match target.emulator() {
+                Ok(emulator) => {
+                    ok &= tool(&emulator.to_string_lossy(), "Install QEMU user-mode tools.");
+                }
+                Err(e) => {
+                    ui::error(&e);
+                    ok = false;
+                }
             }
         }
     } else if let Some(debugger) = ["lldb", "gdb"]
@@ -99,6 +101,8 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
         std::env::set_current_dir(&root)
             .map_err(|e| format!("cannot enter {}: {e}", root.display()))?;
         let manager = dependency::configure(&root, opts, false)?;
+        let sources = easypp_core::project_config::Sources::new(&root)?;
+        dependency::sources::prepare(&root, sources, dependency::sources::Mode::Inspect)?;
         if manager == dependency::Kind::Conan && opts.cross.is_none() {
             ok &= check_conan(&root, opts);
         } else if manager != dependency::Kind::None {
@@ -366,13 +370,10 @@ fn check_conan(root: &Path, opts: &Options) -> bool {
         ui::error("Conan 2 is missing. Install Conan 2, pipx, or uv.");
         ok = false;
     }
-    if ready.is_ok() {
-        ui::status("Found", "Conan dependency metadata");
-    } else if ok {
-        ui::warn(&format!(
-            "Conan dependencies for {} need installation. easypp build will install them.",
-            opts.profile()
-        ));
+    match ready {
+        Ok(()) => ui::status("Found", "Conan dependency metadata"),
+        Err(error) if ok => ui::warn(&error),
+        Err(_) => {}
     }
     ok
 }

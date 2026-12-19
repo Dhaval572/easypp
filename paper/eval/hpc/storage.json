@@ -1,0 +1,567 @@
+{
+  "catalog": "2c3b92ab9e715a695cbdf93c5406b71ecc69b38a",
+  "easypp_sha256": "5df3cac7ae14396b458d6c8287fe8bd20021f4c17ba388915dfe36a8816e0792",
+  "rsync": "rsync  version 3.5.2-g41bbd895  protocol version 33",
+  "series": [
+    {
+      "policy": "live",
+      "dataset_mib": 0,
+      "samples": [
+        {
+          "submissions": 1,
+          "requests": 2,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 2,
+          "requests": 4,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 3,
+          "requests": 6,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 4,
+          "requests": 8,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 5,
+          "requests": 10,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 6,
+          "requests": 12,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 7,
+          "requests": 14,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 8,
+          "requests": 16,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        }
+      ]
+    },
+    {
+      "policy": "copy",
+      "dataset_mib": 0,
+      "samples": [
+        {
+          "submissions": 1,
+          "requests": 2,
+          "unique_bytes": 8884,
+          "files": 6,
+          "paths": 6,
+          "retained": true
+        },
+        {
+          "submissions": 2,
+          "requests": 4,
+          "unique_bytes": 17768,
+          "files": 12,
+          "paths": 12,
+          "retained": true
+        },
+        {
+          "submissions": 3,
+          "requests": 6,
+          "unique_bytes": 26652,
+          "files": 18,
+          "paths": 18,
+          "retained": true
+        },
+        {
+          "submissions": 4,
+          "requests": 8,
+          "unique_bytes": 35536,
+          "files": 24,
+          "paths": 24,
+          "retained": true
+        },
+        {
+          "submissions": 5,
+          "requests": 10,
+          "unique_bytes": 44420,
+          "files": 30,
+          "paths": 30,
+          "retained": true
+        },
+        {
+          "submissions": 6,
+          "requests": 12,
+          "unique_bytes": 53304,
+          "files": 36,
+          "paths": 36,
+          "retained": true
+        },
+        {
+          "submissions": 7,
+          "requests": 14,
+          "unique_bytes": 62188,
+          "files": 42,
+          "paths": 42,
+          "retained": true
+        },
+        {
+          "submissions": 8,
+          "requests": 16,
+          "unique_bytes": 71072,
+          "files": 48,
+          "paths": 48,
+          "retained": true
+        }
+      ]
+    },
+    {
+      "policy": "link",
+      "dataset_mib": 0,
+      "samples": [
+        {
+          "submissions": 1,
+          "requests": 2,
+          "unique_bytes": 8884,
+          "files": 6,
+          "paths": 6,
+          "retained": true
+        },
+        {
+          "submissions": 2,
+          "requests": 4,
+          "unique_bytes": 11924,
+          "files": 7,
+          "paths": 12,
+          "retained": true
+        },
+        {
+          "submissions": 3,
+          "requests": 6,
+          "unique_bytes": 14964,
+          "files": 8,
+          "paths": 18,
+          "retained": true
+        },
+        {
+          "submissions": 4,
+          "requests": 8,
+          "unique_bytes": 18004,
+          "files": 9,
+          "paths": 24,
+          "retained": true
+        },
+        {
+          "submissions": 5,
+          "requests": 10,
+          "unique_bytes": 21044,
+          "files": 10,
+          "paths": 30,
+          "retained": true
+        },
+        {
+          "submissions": 6,
+          "requests": 12,
+          "unique_bytes": 24084,
+          "files": 11,
+          "paths": 36,
+          "retained": true
+        },
+        {
+          "submissions": 7,
+          "requests": 14,
+          "unique_bytes": 27124,
+          "files": 12,
+          "paths": 42,
+          "retained": true
+        },
+        {
+          "submissions": 8,
+          "requests": 16,
+          "unique_bytes": 30164,
+          "files": 13,
+          "paths": 48,
+          "retained": true
+        }
+      ]
+    },
+    {
+      "policy": "easypp",
+      "dataset_mib": 0,
+      "samples": [
+        {
+          "submissions": 1,
+          "requests": 2,
+          "unique_bytes": 26561664,
+          "files": 11,
+          "paths": 18,
+          "retained": true
+        },
+        {
+          "submissions": 2,
+          "requests": 4,
+          "unique_bytes": 26566122,
+          "files": 14,
+          "paths": 28,
+          "retained": true
+        },
+        {
+          "submissions": 3,
+          "requests": 6,
+          "unique_bytes": 26570580,
+          "files": 17,
+          "paths": 38,
+          "retained": true
+        },
+        {
+          "submissions": 4,
+          "requests": 8,
+          "unique_bytes": 26575038,
+          "files": 20,
+          "paths": 48,
+          "retained": true
+        },
+        {
+          "submissions": 5,
+          "requests": 10,
+          "unique_bytes": 26579496,
+          "files": 23,
+          "paths": 58,
+          "retained": true
+        },
+        {
+          "submissions": 6,
+          "requests": 12,
+          "unique_bytes": 26583954,
+          "files": 26,
+          "paths": 68,
+          "retained": true
+        },
+        {
+          "submissions": 7,
+          "requests": 14,
+          "unique_bytes": 26588412,
+          "files": 29,
+          "paths": 78,
+          "retained": true
+        },
+        {
+          "submissions": 8,
+          "requests": 16,
+          "unique_bytes": 26592870,
+          "files": 32,
+          "paths": 88,
+          "retained": true
+        }
+      ]
+    },
+    {
+      "policy": "live",
+      "dataset_mib": 16,
+      "samples": [
+        {
+          "submissions": 1,
+          "requests": 2,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 2,
+          "requests": 4,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 3,
+          "requests": 6,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 4,
+          "requests": 8,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 5,
+          "requests": 10,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 6,
+          "requests": 12,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 7,
+          "requests": 14,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        },
+        {
+          "submissions": 8,
+          "requests": 16,
+          "unique_bytes": 0,
+          "files": 0,
+          "paths": 0,
+          "retained": false
+        }
+      ]
+    },
+    {
+      "policy": "copy",
+      "dataset_mib": 16,
+      "samples": [
+        {
+          "submissions": 1,
+          "requests": 2,
+          "unique_bytes": 16786100,
+          "files": 7,
+          "paths": 7,
+          "retained": true
+        },
+        {
+          "submissions": 2,
+          "requests": 4,
+          "unique_bytes": 33572200,
+          "files": 14,
+          "paths": 14,
+          "retained": true
+        },
+        {
+          "submissions": 3,
+          "requests": 6,
+          "unique_bytes": 50358300,
+          "files": 21,
+          "paths": 21,
+          "retained": true
+        },
+        {
+          "submissions": 4,
+          "requests": 8,
+          "unique_bytes": 67144400,
+          "files": 28,
+          "paths": 28,
+          "retained": true
+        },
+        {
+          "submissions": 5,
+          "requests": 10,
+          "unique_bytes": 83930500,
+          "files": 35,
+          "paths": 35,
+          "retained": true
+        },
+        {
+          "submissions": 6,
+          "requests": 12,
+          "unique_bytes": 100716600,
+          "files": 42,
+          "paths": 42,
+          "retained": true
+        },
+        {
+          "submissions": 7,
+          "requests": 14,
+          "unique_bytes": 117502700,
+          "files": 49,
+          "paths": 49,
+          "retained": true
+        },
+        {
+          "submissions": 8,
+          "requests": 16,
+          "unique_bytes": 134288800,
+          "files": 56,
+          "paths": 56,
+          "retained": true
+        }
+      ]
+    },
+    {
+      "policy": "link",
+      "dataset_mib": 16,
+      "samples": [
+        {
+          "submissions": 1,
+          "requests": 2,
+          "unique_bytes": 16786100,
+          "files": 7,
+          "paths": 7,
+          "retained": true
+        },
+        {
+          "submissions": 2,
+          "requests": 4,
+          "unique_bytes": 16789140,
+          "files": 8,
+          "paths": 14,
+          "retained": true
+        },
+        {
+          "submissions": 3,
+          "requests": 6,
+          "unique_bytes": 16792180,
+          "files": 9,
+          "paths": 21,
+          "retained": true
+        },
+        {
+          "submissions": 4,
+          "requests": 8,
+          "unique_bytes": 16795220,
+          "files": 10,
+          "paths": 28,
+          "retained": true
+        },
+        {
+          "submissions": 5,
+          "requests": 10,
+          "unique_bytes": 16798260,
+          "files": 11,
+          "paths": 35,
+          "retained": true
+        },
+        {
+          "submissions": 6,
+          "requests": 12,
+          "unique_bytes": 16801300,
+          "files": 12,
+          "paths": 42,
+          "retained": true
+        },
+        {
+          "submissions": 7,
+          "requests": 14,
+          "unique_bytes": 16804340,
+          "files": 13,
+          "paths": 49,
+          "retained": true
+        },
+        {
+          "submissions": 8,
+          "requests": 16,
+          "unique_bytes": 16807380,
+          "files": 14,
+          "paths": 56,
+          "retained": true
+        }
+      ]
+    },
+    {
+      "policy": "easypp",
+      "dataset_mib": 16,
+      "samples": [
+        {
+          "submissions": 1,
+          "requests": 2,
+          "unique_bytes": 43338986,
+          "files": 12,
+          "paths": 20,
+          "retained": true
+        },
+        {
+          "submissions": 2,
+          "requests": 4,
+          "unique_bytes": 43343550,
+          "files": 15,
+          "paths": 31,
+          "retained": true
+        },
+        {
+          "submissions": 3,
+          "requests": 6,
+          "unique_bytes": 43348114,
+          "files": 18,
+          "paths": 42,
+          "retained": true
+        },
+        {
+          "submissions": 4,
+          "requests": 8,
+          "unique_bytes": 43352678,
+          "files": 21,
+          "paths": 53,
+          "retained": true
+        },
+        {
+          "submissions": 5,
+          "requests": 10,
+          "unique_bytes": 43357242,
+          "files": 24,
+          "paths": 64,
+          "retained": true
+        },
+        {
+          "submissions": 6,
+          "requests": 12,
+          "unique_bytes": 43361806,
+          "files": 27,
+          "paths": 75,
+          "retained": true
+        },
+        {
+          "submissions": 7,
+          "requests": 14,
+          "unique_bytes": 43366370,
+          "files": 30,
+          "paths": 86,
+          "retained": true
+        },
+        {
+          "submissions": 8,
+          "requests": 16,
+          "unique_bytes": 43370934,
+          "files": 33,
+          "paths": 97,
+          "retained": true
+        }
+      ]
+    }
+  ]
+}

@@ -194,6 +194,43 @@ fn arm64_package_runs_from_the_staged_files() {
 }
 
 #[test]
+fn target_options_are_validated_across_the_subcommand_boundary() {
+    let p = Project::temporary("global-target-options");
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n");
+    let target = ["--target", "aarch64-linux-gnu"];
+    let sysroot = ["--sysroot", "."];
+    let list = ["test", "--list"];
+    for (before, after) in [(target, sysroot), (sysroot, target)] {
+        let out = p.ok(&[before, list, after].concat());
+        assert!(out.contains("check"), "{out}");
+    }
+    let board = ["--board", "mps2-an385"];
+    for (before, after) in [(target, board), (board, target)] {
+        let out = p.fails(&[before, list, after].concat());
+        assert!(out.contains("--board") && out.contains("--target"), "{out}");
+    }
+    for option in ["--sysroot", "--kernel-build"] {
+        assert!(
+            p.fails(&["test", "--list", option, "."])
+                .contains("--target")
+        );
+    }
+    for args in [
+        &["--board", "demo", "test", "--list"][..],
+        &["uninstall", "--board", "demo", "--prefix", "/nonexistent"],
+        &["clean", "--unused", "--dry-run", "--board", "demo"],
+    ] {
+        assert!(p.fails(args).contains("--board"));
+    }
+    let out = p.fails(&[target, ["clean", "--unused"]].concat());
+    assert!(
+        out.contains("--target") && out.contains("--unused"),
+        "{out}"
+    );
+    assert!(!p.exists("build"));
+}
+
+#[test]
 fn clean_rejects_board_selection_before_removing_outputs() {
     let p = Project::new("clean-board");
     p.write("build/debug/bin/host-program", "existing build");
@@ -278,6 +315,11 @@ if [ "$FAIL_KBUILD" = 1 ]; then
     exit 1
 fi
 [ ! -e "$stage/incomplete.o" ]
+printf '%s' "$stage" > kernel-stage
+if [ -f link-module ]; then
+    ln -sf sources/sample.c "$stage/sample.ko"
+    exit 0
+fi
 : >"$stage/sample.ko"
 printf 'built\n' >>"$stage/reused"
 cp "$stage/reused" kernel-build-calls
@@ -311,6 +353,18 @@ cp "$stage/reused" kernel-build-calls
         fs::read_to_string(p.dir.join("kernel-build-calls")).unwrap(),
         "built\nbuilt\n"
     );
+    let stage = PathBuf::from(fs::read_to_string(p.dir.join("kernel-stage")).unwrap());
+    for file in ["Kbuild", "sources/sample.c"] {
+        let path = stage.join(file);
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, "incomplete staged input").unwrap();
+        let recovered = build(false);
+        assert!(recovered.status.success(), "{}", text(&recovered));
+        assert_eq!(fs::read(path).unwrap(), original, "{file}");
+    }
+    p.write("link-module", "");
+    let linked = build(false);
+    assert!(!linked.status.success() && text(&linked).contains("Kbuild did not produce"));
 }
 
 #[test]
@@ -561,6 +615,7 @@ else:
 [[compile]]
 path = "src/firmware/demo/main.c"
 flags = ["-DAPP=main"]
+[environment.lab]
 "#,
         );
     let first = p.ok(&["run", "--board", "demo"]);
@@ -580,6 +635,16 @@ flags = ["-DAPP=main"]
         changed.contains("(library)") && changed.contains("Linking"),
         "{changed}"
     );
+
+    p.ok(&["build", "--environment", "lab"]);
+    let image = "build/environment/lab/firmware/demo/debug/firmware.elf";
+    assert!(p.exists(image));
+    let commands = fs::read_to_string(p.dir.join("compile_commands.json")).unwrap();
+    assert!(commands.contains("build/environment/lab/firmware/demo/"));
+    assert!(!commands.contains("build/firmware/"));
+    p.ok(&["clean", "--environment", "lab"]);
+    assert!(!p.exists(image));
+    assert!(p.exists("build/firmware/demo/debug/firmware.elf"));
 }
 
 #[test]
@@ -694,6 +759,41 @@ run = { command = ["test", "-s", "{rom}"] }
         "static_assert(__cplusplus == 202002L);\nint main() { for (;;) {} }\n",
     );
     p.ok(&["build", "--board", "gba"]);
+}
+
+#[test]
+fn firmware_runner_keeps_its_images_across_clean_and_returns_the_tool_status() {
+    if !have("clang") || !have("ld.lld") {
+        return;
+    }
+    let p = Project::temporary("firmware-clean");
+    p.write(
+        "src/firmware/demo/board.toml",
+        r#"toolchain = "clang"
+triple = "arm-none-eabi"
+startup = "external"
+linker_script = "cart.ld"
+outputs = [{ format = "copy", extension = "rom" }]
+run = { command = ["sh", "flash", "{elf}", "{rom}"] }
+"#,
+    )
+    .write(
+        "src/firmware/demo/cart.ld",
+        "ENTRY(main)\nSECTIONS { .text : { *(.text*) } }\n",
+    )
+    .write("src/firmware/demo/main.c", "int main(void) { return 1; }\n")
+    .write(
+        "flash",
+        "set -eu\n\"$EASYPP\" clean\ntest -s \"$1\"\ncmp \"$1\" \"$2\"\nexit 17\n",
+    );
+    let out = Command::new("timeout")
+        .args(["15", easypp(), "run", "--board", "demo"])
+        .env("EASYPP", easypp())
+        .current_dir(&p.dir)
+        .output()
+        .unwrap();
+    assert!(!p.exists("build"), "{}", text(&out));
+    assert_eq!(out.status.code(), Some(17), "{}", text(&out));
 }
 
 #[test]

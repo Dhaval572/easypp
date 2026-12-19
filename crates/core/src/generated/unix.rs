@@ -172,7 +172,7 @@ pub fn open_lockfile(path: &Path) -> io::Result<File> {
         OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::from_raw_mode(0o666),
     )?;
-    regular_file(fd, "expected a regular lock file")
+    regular_file(fd, "expected a regular lock file").map(|(file, _)| file)
 }
 
 pub fn create_directory(path: &Path) -> io::Result<()> {
@@ -188,6 +188,10 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 }
 
 pub fn open_regular(path: &Path) -> io::Result<File> {
+    open_regular_with_metadata(path).map(|(file, _)| file)
+}
+
+pub fn open_regular_with_metadata(path: &Path) -> io::Result<(File, std::fs::Metadata)> {
     let fd = open(
         path,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
@@ -200,6 +204,13 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
 /// Keep large history scans to a single open per file on recent Linux kernels.
 #[cfg(target_os = "linux")]
 pub fn open_generated(path: &Path) -> io::Result<File> {
+    open_generated_with_metadata(path).map(|(file, _)| file)
+}
+
+/// Return the metadata checked on the opened file so digest caches don't
+/// need to look up the path a second time.
+#[cfg(target_os = "linux")]
+pub fn open_generated_with_metadata(path: &Path) -> io::Result<(File, std::fs::Metadata)> {
     use rustix::fs::{CWD, ResolveFlags, openat2};
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let fd = match openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS) {
@@ -212,12 +223,13 @@ pub fn open_generated(path: &Path) -> io::Result<File> {
     regular_file(fd, "expected a regular generated file")
 }
 
-fn regular_file(fd: OwnedFd, error: &'static str) -> io::Result<File> {
+fn regular_file(fd: OwnedFd, error: &'static str) -> io::Result<(File, std::fs::Metadata)> {
     let file = File::from(fd);
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, error));
     }
-    Ok(file)
+    Ok((file, meta))
 }
 
 #[cfg(test)]

@@ -81,12 +81,24 @@ fn newly_visible_headers_change_optional_and_shadowed_includes() {
     for (include, added) in [
         ("#include \"value.h\"", "src/bin/value.h"),
         ("#include <value.h>", "first/value.h"),
+        ("#include <pkg/value.h>", "first/pkg/value.h"),
+        ("#include \"pkg/value.h\"", "src/bin/pkg/value.h"),
+        ("#include \"wrapper.h\"", "first/pkg/value.h"),
+        (
+            "#if __has_include(\"pkg/optional.h\")\n#include \"pkg/optional.h\"\n#else\n#define VALUE 11\n#endif",
+            "src/bin/pkg/optional.h",
+        ),
         (
             "#if __has_include(\"optional.h\")\n#include \"optional.h\"\n#else\n#define VALUE 11\n#endif",
             "src/bin/optional.h",
         ),
     ] {
         let p = Project::temporary("new-header");
+        // Adding a file here won't change the search root's timestamp.
+        p.write("first/pkg/placeholder.txt", "")
+            .write("src/bin/pkg/placeholder.txt", "")
+            .write("src/bin/wrapper.h", "#include <pkg/value.h>\n")
+            .write("fallback/pkg/value.h", "#define VALUE 11\n");
         p.write("fallback/value.h", "#define VALUE 11\n").write(
             "src/bin/app.c",
             &format!(
@@ -107,7 +119,11 @@ fn newly_visible_headers_change_optional_and_shadowed_includes() {
         assert!(run().contains("11\n"));
         if include.starts_with("#include") {
             p.write("src/bin/CMakeLists.txt", "# unrelated sibling\n");
-            assert!(!run().contains("Compiling"));
+            p.write("first/pkg/CMakeLists.txt", "# unrelated sibling\n");
+            p.write("fallback/pkg/CMakeLists.txt", "# unrelated sibling\n");
+            p.write("src/bin/pkg/CMakeLists.txt", "# unrelated sibling\n");
+            let unchanged = run();
+            assert!(!unchanged.contains("Compiling"), "{include}: {unchanged}");
         }
         p.write(added, "#define VALUE 42\n");
         let changed = run();
@@ -804,4 +820,105 @@ fn build_explains_real_rebuilds_without_exposing_flag_values() {
         "{changed}"
     );
     assert!(!build().contains("Rebuilding"));
+}
+
+#[test]
+fn replacing_the_compiler_during_a_build_invalidates_its_object() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("compiler-upgrade");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nint main(void){printf(\"value=%d\\n\",VALUE);}\n",
+    )
+    .write(
+        "tools/clang",
+        r#"#!/bin/sh
+clang -DVALUE=11 "$@" || exit 1
+case " $* " in
+    *" -c src/bin/app.c "*) mv tools/new tools/clang ;;
+esac
+"#,
+    )
+    .write("tools/new", "#!/bin/sh\nexec clang -DVALUE=42 \"$@\"\n");
+    for name in ["tools/clang", "tools/new"] {
+        fs::set_permissions(p.dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let run = || {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .args(["run", "--release"])
+            .env("CC", p.dir.join("tools/clang"))
+            .env("CCACHE_DISABLE", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    assert!(run().contains("value=11"));
+    assert!(!p.exists("tools/new"));
+    let rebuilt = run();
+    assert!(
+        rebuilt.contains("value=42") && rebuilt.contains("Compiling"),
+        "{rebuilt}"
+    );
+    assert!(!run().contains("Compiling"));
+}
+
+#[test]
+fn response_files_invalidate_compiles_links_and_frozen_reports() {
+    let p = Project::temporary("response-files");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nint main(void){printf(\"value=%d\\n\",VALUE);}\n",
+    )
+    .write("flags.rsp", "@'nested flags.rsp'\n")
+    .write("nested flags.rsp", "-DVALUE=11\n")
+    .write("link.rsp", "--build-id=sha1\n");
+    let invoke = |args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CFLAGS", "@flags.rsp")
+            .env("LDFLAGS", "-Wl,@link.rsp")
+            .env("CCACHE_DISABLE", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = || {
+        let out = invoke(&["run", "--release"]);
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    assert!(run().contains("value=11"));
+    assert!(!run().contains("Compiling"));
+    p.write("nested flags.rsp", "-DVALUE=42\n");
+    let changed = run();
+    assert!(changed.contains("value=42"), "{changed}");
+    assert!(!run().contains("Compiling"));
+    p.write("link.rsp", "--build-id=none\n");
+    let relink = run();
+    assert!(
+        relink.contains("Linking") && !relink.contains("Compiling"),
+        "{relink}"
+    );
+    assert!(!run().contains("Linking"));
+    let out = invoke(&["build", "--release", "--report"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let report = "build/release/build-report.json";
+    assert!(
+        !fs::read_to_string(p.dir.join(report))
+            .unwrap()
+            .contains("-DVALUE=")
+    );
+    let frozen = || invoke(&["build", "--release", "--frozen", report]);
+    assert!(frozen().status.success());
+    p.write("nested flags.rsp", "-DVALUE=73\n");
+    let changed = frozen();
+    assert!(
+        !changed.status.success() && text(&changed).contains("response_files"),
+        "{}",
+        text(&changed)
+    );
+    p.remove("flags.rsp");
+    assert!(!invoke(&["build", "--release"]).status.success());
 }

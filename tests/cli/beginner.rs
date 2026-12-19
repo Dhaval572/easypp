@@ -30,7 +30,16 @@ fn help_exposes_nested_commands_and_command_specific_options() {
     let dependencies = p.ok(&["deps", "--help"]);
     assert!(dependencies.contains("add") && dependencies.contains("install"));
     let add = p.ok(&["help", "deps", "add"]);
-    assert!(add.contains("<NAME/VERSION>") && add.contains("--build-missing"));
+    for argument in [
+        "<PACKAGE>",
+        "--conan",
+        "--vcpkg",
+        "--spack",
+        "--mxe",
+        "--build-missing",
+    ] {
+        assert!(add.contains(argument), "missing {argument} in {add}");
+    }
     assert!(p.ok(&["test", "--help"]).contains("--timeout"));
     assert!(!p.ok(&["run", "--help"]).contains("--timeout"));
     assert!(p.fails(&["build", "-j0"]).contains("0"));

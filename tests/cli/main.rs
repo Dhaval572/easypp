@@ -26,6 +26,7 @@ mod install;
 mod libraries;
 mod modules;
 mod platforms;
+mod reframe;
 mod reports;
 mod schema;
 mod slurm;

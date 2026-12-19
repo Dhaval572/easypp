@@ -87,6 +87,32 @@ fn frozen_build_detects_flag_changes_in_cached_package_metadata() {
 }
 
 #[test]
+fn test_results_survive_pruning_before_the_tests_run() {
+    let p = Project::temporary("results-pruning");
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n");
+    fs::create_dir_all(p.dir.join("build/release/tests")).unwrap();
+    let report = "build/release/tests/results.json";
+    p.ok(&["test", "--release", "--results", report]);
+    let results = read_json(p.dir.join(report));
+    assert_eq!(results["passed"], true);
+}
+
+#[test]
+fn test_results_never_replace_a_file_created_during_the_run() {
+    let p = Project::temporary("results-race");
+    p.write(
+        "src/tests/check.c",
+        "#include <stdio.h>\nint main(void) { FILE *f = fopen(\"results.json\", \"w\"); if (!f) return 1; fputs(\"keep\", f); return fclose(f); }\n",
+    );
+    let out = p.fails(&["test", "--release", "--results", "results.json"]);
+    assert!(out.contains("cannot write test results"), "{out}");
+    assert_eq!(
+        fs::read_to_string(p.dir.join("results.json")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
 fn test_result_directory_must_be_writable_before_building() {
     let p = Project::new("results-parent");
     let output = p.fails(&["test", "--results", "missing/results.json"]);
@@ -222,7 +248,6 @@ fn frozen_build_checks_a_relocated_report_before_compiling() {
         moved.dir.join("expected.json"),
     )
     .unwrap();
-    moved.write("hpc.conf", "[lmod]\nmodules = [\"../invalid-module\"]\n");
     let frozen = || {
         command(&moved)
             .current_dir(moved.dir.join("src/bin"))
@@ -233,10 +258,6 @@ fn frozen_build_checks_a_relocated_report_before_compiling() {
     };
     let output = frozen();
     assert!(output.status.success(), "{}", text(&output));
-    assert_eq!(
-        fs::read_to_string(moved.dir.join("hpc.conf")).unwrap(),
-        "[lmod]\nmodules = [\"../invalid-module\"]\n"
-    );
 
     moved.write(source, "#include <frozenfixture.h>\nint main() { # }\n");
     moved.write(pc, &package("1.2.4"));
@@ -278,8 +299,7 @@ fn frozen_tests_check_the_test_build_before_execution() {
     p.ok(&["build", "--release", "--report"]);
     assert!(!p.exists(test_report));
     p.ok(&["test", "check", "--release", "--report"]);
-    let report: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join(test_report)).unwrap()).unwrap();
+    let report = read_json(p.dir.join(test_report));
     assert_eq!(report["tests"].as_array().unwrap().len(), 1);
     assert_eq!(report["tests"][0]["name"], "check");
     assert_eq!(
@@ -318,6 +338,72 @@ fn frozen_tests_check_the_test_build_before_execution() {
     let output = p.ok(&["test", "check", "--release", "--frozen", test_report]);
     assert!(output.contains("1 passed; 0 failed"), "{output}");
     assert!(p.exists("test-ran"));
+}
+
+#[test]
+fn test_reports_require_a_complete_listing_of_visible_fixtures() {
+    use std::os::unix::fs::symlink;
+    let p = Project::temporary("incomplete-fixtures");
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n");
+    symlink("missing", p.dir.join("src/tests/.hidden")).unwrap();
+    p.ok(&["test", "--release", "--report"]);
+    let report = "build/release/test-build-report.json";
+    let saved = fs::read(p.dir.join(report)).unwrap();
+    symlink("missing", p.dir.join("src/tests/fixture.txt")).unwrap();
+    for args in [&["--report"][..], &["--frozen", report]] {
+        let log = p.fails(&[&["test", "--release"][..], args].concat());
+        assert!(log.contains("src/tests/fixture.txt"), "{log}");
+        assert!(!log.contains("running 1 test"), "{log}");
+        assert_eq!(fs::read(p.dir.join(report)).unwrap(), saved);
+    }
+}
+
+#[test]
+fn reported_and_frozen_tests_reject_edits_during_compilation() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("test-input-changed");
+    p.write(
+        "src/tests/check.c",
+        "#include <stdio.h>\nint main(void) { return !fopen(\"test-ran\", \"w\"); }\n",
+    )
+    .write("src/tests/fixture.txt", "original")
+    .write(
+        "tools/clang",
+        r#"#!/bin/sh
+clang "$@" || exit 1
+case " $* " in
+    *" -c src/tests/check.c "*) if test -f edit; then echo changed > src/tests/fixture.txt; fi ;;
+esac
+"#,
+    );
+    let compiler = p.dir.join("tools/clang");
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CC", &compiler)
+            .env("CCACHE_DISABLE", "1")
+            .args(["test", "--release"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let report = "build/release/test-build-report.json";
+    let first = run(&["--report"]);
+    assert!(first.status.success(), "{}", text(&first));
+    p.remove("test-ran");
+    fs::copy(p.dir.join(report), p.dir.join("expected.json")).unwrap();
+    p.write("edit", "");
+    for args in [&["--frozen", "expected.json"][..], &["--report"]] {
+        p.ok(&["clean"]);
+        p.write("src/tests/fixture.txt", "original");
+        let output = run(args);
+        let log = text(&output);
+        assert!(log.contains("Compiling"), "{log}");
+        assert!(!output.status.success(), "{log}");
+        assert!(log.contains("src/tests/fixture.txt"), "{log}");
+        assert!(!p.exists("test-ran") && !p.exists(report));
+    }
 }
 
 #[test]
@@ -398,8 +484,7 @@ fn test_results_record_setup_and_build_errors() {
         let output = p.fails(args);
         assert!(output.contains(message), "{output}");
         assert!(!output.contains("running 1 test"), "{output}");
-        let report: serde_json::Value =
-            serde_json::from_slice(&fs::read(p.dir.join(path)).unwrap()).unwrap();
+        let report = read_json(p.dir.join(path));
         assert_eq!(report["status"], "error");
         assert_eq!(report["passed"], false);
         assert_eq!(report["error"]["phase"], phase);

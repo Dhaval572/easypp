@@ -1,5 +1,5 @@
 //! CUDA toolkit discovery for native builds.
-use easypp_core::{layout::BUILD_DIR, process, source::Lang, ui};
+use easypp_core::{options::Options, process, source::Lang, ui};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,11 +19,12 @@ pub struct Toolkit {
     pub nvcc: PathBuf,
     pub include: PathBuf,
     pub lib: PathBuf,
+    cache_dir: PathBuf,
     architecture: OnceLock<String>,
 }
 
 impl Toolkit {
-    pub fn discover() -> Result<Self, String> {
+    pub fn discover(opts: &Options) -> Result<Self, String> {
         let nvcc = process::find_in_path("nvcc")
             .ok_or("CUDA sources require nvcc from the NVIDIA CUDA Toolkit on PATH. Install the toolkit or add its bin directory to PATH.")?;
         let root = nvcc
@@ -48,8 +49,14 @@ impl Toolkit {
             nvcc,
             include,
             lib,
+            cache_dir: opts.cache_dir(),
             architecture: OnceLock::new(),
         })
+    }
+
+    fn architecture_cache(&self) -> Result<crate::cache::Cache, String> {
+        crate::cache::Cache::open(&self.cache_dir)
+            .map_err(|e| format!("cannot open the project database for CUDA configuration: {e}"))
     }
 
     pub(crate) fn restore(&self, cache: &crate::cache::Cache) -> Result<(), String> {
@@ -100,7 +107,7 @@ impl Toolkit {
         if self.architecture.get().is_some() {
             return Ok(());
         }
-        let cache = architecture_cache()?;
+        let cache = self.architecture_cache()?;
         self.restore(&cache)?;
         if self.architecture.get().is_some() {
             return Ok(());
@@ -113,7 +120,7 @@ impl Toolkit {
     }
 
     pub fn reconfigure(&self, requested: Option<&str>) -> Result<(), String> {
-        let cache = architecture_cache()?;
+        let cache = self.architecture_cache()?;
         let (chosen, _) = self.select_architecture(requested)?;
         save_architecture(&cache, &chosen, false)
     }
@@ -164,11 +171,6 @@ impl Toolkit {
         }
         Ok(codes)
     }
-}
-
-fn architecture_cache() -> Result<crate::cache::Cache, String> {
-    crate::cache::Cache::open(Path::new(BUILD_DIR))
-        .map_err(|e| format!("cannot open the project database for CUDA configuration: {e}"))
 }
 
 fn save_architecture(

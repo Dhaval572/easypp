@@ -1,9 +1,8 @@
 //! Run compiler and generator processes and collect their diagnostics.
 
-use super::{prune_outputs, record_outputs, run_command};
+use super::{Invocation, Keep, prune_outputs, run_command};
 use crate::{hints, project::Project};
 use easypp_core::{generated, options::Options, parallel, ui};
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -78,9 +77,9 @@ impl<'a> JobRunner<'a> {
 
     fn execute(&self, job: Job) -> Result<bool, String> {
         if job.track_auxiliary {
-            prune_outputs(job.output.parent().unwrap(), &HashSet::new());
+            prune_outputs(job.output.parent().unwrap(), Keep::Nothing);
         }
-        let started = std::time::SystemTime::now();
+        let invocation = Invocation::start(&job.cmd);
         let out = run_command(
             &job.output,
             &job.additional_outputs,
@@ -112,7 +111,7 @@ impl<'a> JobRunner<'a> {
         if job.track_auxiliary {
             record_auxiliary(&job.output, &job.additional_outputs)?;
         }
-        record_outputs(&job.output, &job.additional_outputs, &job.cmd, started)?;
+        invocation.record(&job.output, &job.additional_outputs)?;
         Ok(true)
     }
 

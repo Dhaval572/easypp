@@ -87,6 +87,9 @@ outputs = ["bin"]
 output. `run = { command = [...] }` runs any program, such as a flasher or
 debug probe. Use `{elf}` for the executable and the extension of each
 declared output as its placeholder. Without `run`, the board is build-only.
+Easypp gives the runner private copies of the images under `.easypp-runtime/`.
+They remain available until the command exits, even across a concurrent
+rebuild or `easypp clean`. Easypp returns the command's exit code.
 
 Each output can specify the format passed to `objcopy -O` and the extension
 used for the file. The shorthands `"bin"` and `"hex"` select `binary` and
@@ -244,6 +247,37 @@ Pass `--program NAME` to build a statically linked `src/bin` program and run
 it in the guest after loading the modules. Its exit status contributes to the
 test result. See the [kernel dice example](https://github.com/tcanabrava/easypp-examples/tree/main/systems/linux/kernel-dice/README.md)
 for a project with a kernel module, a C++ library, and a client.
+
+## Cross-compiling for Windows with MXE
+
+On Linux, point `MXE_ROOT` at a trusted [MXE checkout](https://mxe.cc/)
+with its build prerequisites installed. Choose recipes for the exact target
+in `easypp.conf`. Quote the target name so the dot stays part of the name.
+
+```toml
+[target."x86_64-w64-mingw32.static".packages]
+mxe = ["zlib"]
+```
+
+```sh
+export MXE_ROOT="$HOME/Projects/mxe"
+easypp deps install --target x86_64-w64-mingw32.static
+easypp build --release --target x86_64-w64-mingw32.static
+```
+
+The install step is optional. A build checks the target's `installed/`
+markers and runs MXE's Makefile for missing recipes. A first build may
+compile the entire MinGW toolchain. Projects using the same MXE checkout
+share the resulting SDK, which survives `easypp clean`. Use
+`--no-provision` to require existing packages. To use a prepared SDK
+without running Make, put its `usr/bin` on PATH instead of setting
+`MXE_ROOT`, or pass the target directory as `--sysroot`.
+
+The MXE targets select their own GCC, G++ and pkg-config programs. Choose
+`i686` or `x86_64` and the `.static` or `.shared` variant. The latter
+requires distributing the relevant DLLs. Project libraries remain static.
+Run the resulting `.exe` on Windows or with Wine. Qt and KDE code generation
+remain unavailable for cross builds.
 
 ## Cross-compiling for Linux in QEMU
 

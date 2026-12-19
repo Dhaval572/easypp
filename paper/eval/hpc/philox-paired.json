@@ -1,0 +1,374 @@
+{
+  "metadata": {
+    "revision": "94bb5779c4eca15c6da387224b4757d5988ea8c8",
+    "easypp_sha256": "1790f6e5f7236a17aa9e3329983bd1e4ea8d787600d4d9e528d9858a7676a0d5",
+    "archive_sha256": "c96b9240953197387977244858d624c81bef15d74c5badd77a07c8d29cb30a8e",
+    "lmod": "9.5.1",
+    "easybuild": "This is EasyBuild 5.4.2 (framework: 5.4.2, easyblocks: 5.4.2)",
+    "compiler": "clang version 23.1.7",
+    "make": "GNU Make 4.4.1",
+    "baseline_sha256": "5df3cac7ae14396b458d6c8287fe8bd20021f4c17ba388915dfe36a8816e0792"
+  },
+  "samples": [
+    {
+      "block": 1,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2670.698048,
+      "output": "51381/65536"
+    },
+    {
+      "block": 1,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 2950.277208,
+      "output": "51381/65536"
+    },
+    {
+      "block": 1,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1329.863137,
+      "unchanged_ms": 100.216135,
+      "output": "51381/65536"
+    },
+    {
+      "block": 1,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1620.651321,
+      "unchanged_ms": 468.570881,
+      "output": "51381/65536"
+    },
+    {
+      "block": 2,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2614.48678,
+      "output": "51381/65536"
+    },
+    {
+      "block": 2,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 2951.369992,
+      "output": "51381/65536"
+    },
+    {
+      "block": 2,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1815.516526,
+      "unchanged_ms": 408.642329,
+      "output": "51381/65536"
+    },
+    {
+      "block": 2,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1481.575451,
+      "unchanged_ms": 92.354165,
+      "output": "51381/65536"
+    },
+    {
+      "block": 3,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 3105.558023,
+      "output": "51381/65536"
+    },
+    {
+      "block": 3,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 3399.64673,
+      "output": "51381/65536"
+    },
+    {
+      "block": 3,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1486.868011,
+      "unchanged_ms": 93.28019,
+      "output": "51381/65536"
+    },
+    {
+      "block": 3,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1834.905541,
+      "unchanged_ms": 436.071923,
+      "output": "51381/65536"
+    },
+    {
+      "block": 4,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2981.005806,
+      "output": "51381/65536"
+    },
+    {
+      "block": 4,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 3378.551435,
+      "output": "51381/65536"
+    },
+    {
+      "block": 4,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1553.976842,
+      "unchanged_ms": 81.679944,
+      "output": "51381/65536"
+    },
+    {
+      "block": 4,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1772.332117,
+      "unchanged_ms": 431.881695,
+      "output": "51381/65536"
+    },
+    {
+      "block": 5,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2946.612121,
+      "output": "51381/65536"
+    },
+    {
+      "block": 5,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 3279.574253,
+      "output": "51381/65536"
+    },
+    {
+      "block": 5,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1770.680163,
+      "unchanged_ms": 424.79054,
+      "output": "51381/65536"
+    },
+    {
+      "block": 5,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1502.755931,
+      "unchanged_ms": 111.249246,
+      "output": "51381/65536"
+    },
+    {
+      "block": 6,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 3450.359639,
+      "output": "51381/65536"
+    },
+    {
+      "block": 6,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 2927.538696,
+      "output": "51381/65536"
+    },
+    {
+      "block": 6,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1495.534568,
+      "unchanged_ms": 91.545184,
+      "output": "51381/65536"
+    },
+    {
+      "block": 6,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1768.481565,
+      "unchanged_ms": 397.379518,
+      "output": "51381/65536"
+    },
+    {
+      "block": 7,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 3418.893535,
+      "output": "51381/65536"
+    },
+    {
+      "block": 7,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 3104.397678,
+      "output": "51381/65536"
+    },
+    {
+      "block": 7,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1903.801642,
+      "unchanged_ms": 410.667507,
+      "output": "51381/65536"
+    },
+    {
+      "block": 7,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1476.131882,
+      "unchanged_ms": 87.796195,
+      "output": "51381/65536"
+    },
+    {
+      "block": 8,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 3462.204963,
+      "output": "51381/65536"
+    },
+    {
+      "block": 8,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 3022.429484,
+      "output": "51381/65536"
+    },
+    {
+      "block": 8,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1541.755262,
+      "unchanged_ms": 83.426885,
+      "output": "51381/65536"
+    },
+    {
+      "block": 8,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1840.011895,
+      "unchanged_ms": 435.803075,
+      "output": "51381/65536"
+    },
+    {
+      "block": 9,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 3396.838042,
+      "output": "51381/65536"
+    },
+    {
+      "block": 9,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 3163.506755,
+      "output": "51381/65536"
+    },
+    {
+      "block": 9,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1873.587475,
+      "unchanged_ms": 426.386751,
+      "output": "51381/65536"
+    },
+    {
+      "block": 9,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1574.903073,
+      "unchanged_ms": 76.369564,
+      "output": "51381/65536"
+    },
+    {
+      "block": 10,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 3146.814373,
+      "output": "51381/65536"
+    },
+    {
+      "block": 10,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 3333.95165,
+      "output": "51381/65536"
+    },
+    {
+      "block": 10,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1548.590384,
+      "unchanged_ms": 103.417856,
+      "output": "51381/65536"
+    },
+    {
+      "block": 10,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1829.242814,
+      "unchanged_ms": 442.287758,
+      "output": "51381/65536"
+    },
+    {
+      "block": 11,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 3481.981352,
+      "output": "51381/65536"
+    },
+    {
+      "block": 11,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 3128.581349,
+      "output": "51381/65536"
+    },
+    {
+      "block": 11,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1871.965015,
+      "unchanged_ms": 407.149043,
+      "output": "51381/65536"
+    },
+    {
+      "block": 11,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1553.33722,
+      "unchanged_ms": 83.280066,
+      "output": "51381/65536"
+    },
+    {
+      "block": 12,
+      "phase": "install",
+      "tool": "baseline",
+      "ms": 3426.596423,
+      "output": "51381/65536"
+    },
+    {
+      "block": 12,
+      "phase": "install",
+      "tool": "pinned",
+      "ms": 3130.549521,
+      "output": "51381/65536"
+    },
+    {
+      "block": 12,
+      "phase": "reuse",
+      "tool": "baseline",
+      "ms": 1840.188528,
+      "unchanged_ms": 373.285867,
+      "output": "51381/65536"
+    },
+    {
+      "block": 12,
+      "phase": "reuse",
+      "tool": "pinned",
+      "ms": 1508.873794,
+      "unchanged_ms": 93.89419,
+      "output": "51381/65536"
+    }
+  ]
+}

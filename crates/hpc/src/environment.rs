@@ -45,7 +45,18 @@ impl Environment {
         command
     }
 
-    pub fn apply(
+    pub fn use_first(self, lmod: &OsStr, path: &Path) -> Result<Self, String> {
+        // A later entry still needs to move ahead of site packages with the same name.
+        if self
+            .get("MODULEPATH")
+            .is_some_and(|paths| env::split_paths(paths).next().as_deref() == Some(path))
+        {
+            return Ok(self);
+        }
+        self.apply(lmod, [OsStr::new("use"), path.as_os_str()], false)
+    }
+
+    fn apply(
         &self,
         lmod: &OsStr,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
@@ -126,17 +137,24 @@ impl Environment {
         })
     }
 
-    pub fn load(&self, lmod: &OsStr, name: &str, quiet: bool) -> Result<Self, String> {
-        let next = self.apply(lmod, ["load", name], quiet)?;
-        if !next.loaded().any(|item| item == name) {
-            return Err(format!("{name} is not active after Lmod load"));
+    pub fn load(&self, lmod: &OsStr, names: &[&str], quiet: bool) -> Result<Self, String> {
+        let args = std::iter::once("load").chain(names.iter().copied());
+        let next = self.apply(lmod, args, quiet)?;
+        for &name in names {
+            if !next.loaded().any(|item| item == name) {
+                return Err(format!("{name} is not active after Lmod load"));
+            }
         }
         Ok(next)
     }
 
-    pub fn reexec(&self) -> Result<(), String> {
+    pub fn reexec(&self, from: impl AsRef<Path>) -> Result<(), String> {
         let program = env::current_exe().map_err(|e| format!("cannot locate easypp: {e}"))?;
-        let error = self.command(program).args(env::args_os().skip(1)).exec();
+        let error = self
+            .command(program)
+            .current_dir(from)
+            .args(env::args_os().skip(1))
+            .exec();
         Err(format!("cannot prepare the HPC environment: {error}"))
     }
 }

@@ -1,7 +1,9 @@
 pub mod cluster;
 
 use crate::{options::Options, process, source::Lang};
+use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::LazyLock;
 
@@ -24,13 +26,14 @@ static FLAGS: LazyLock<Result<[Vec<String>; 4], String>> = LazyLock::new(|| {
     ])
 });
 
+#[derive(Debug)]
 pub struct Compiler {
     program: String,
     args: Vec<String>,
 }
 
 impl Compiler {
-    fn new(program: &str) -> Self {
+    pub(crate) fn new(program: &str) -> Self {
         Self {
             program: program.into(),
             args: Vec::new(),
@@ -170,9 +173,9 @@ pub fn cross_driver(lang: Lang) -> &'static Compiler {
     }
 }
 
-pub fn driver(opts: &Options, lang: Lang) -> &'static Compiler {
-    if opts.cross.is_some() {
-        cross_driver(lang)
+pub fn driver(opts: &Options, lang: Lang) -> &Compiler {
+    if let Some(target) = &opts.cross {
+        target.driver(lang)
     } else {
         host(lang)
     }
@@ -265,11 +268,109 @@ pub const ENVIRONMENT_VARIABLES: &[&str] = &[
     "LDFLAGS",
 ];
 
+pub const SEARCH_PATHS: &[&str] = &[
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "LIBRARY_PATH",
+    "PKG_CONFIG_PATH",
+    "PKG_CONFIG_LIBDIR",
+    "COMPILER_PATH",
+];
+
+/// Record missing or redirected directories. Discovery drops missing paths
+/// and keeps only canonical names, so watching its results alone misses both.
+pub fn resolved_search_paths() -> &'static BTreeMap<&'static str, Vec<Option<PathBuf>>> {
+    static PATHS: LazyLock<BTreeMap<&str, Vec<Option<PathBuf>>>> = LazyLock::new(|| {
+        let mut paths = BTreeMap::new();
+        for &name in SEARCH_PATHS {
+            let Some(value) = std::env::var_os(name) else {
+                continue;
+            };
+            let mut changed = false;
+            let resolved = std::env::split_paths(&value)
+                .map(|path| {
+                    let target = std::fs::canonicalize(&path).ok().filter(|p| p.is_dir());
+                    changed |= target.as_ref() != Some(&path);
+                    target
+                })
+                .collect();
+            if changed {
+                paths.insert(name, resolved);
+            }
+        }
+        paths
+    });
+    &PATHS
+}
+
+/// Drivers and linkers expand @files without mentioning them in depfiles.
+/// Hash their contents, including nested references, without recording flags.
+pub fn response_files(
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+) -> BTreeMap<PathBuf, Option<String>> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    fn collect(arg: &str, pending: &mut Vec<PathBuf>) {
+        let mut add = |value: &str| {
+            if let Some(path) = value.strip_prefix('@').filter(|p| !p.is_empty()) {
+                pending.push(PathBuf::from(path));
+            }
+        };
+        if let Some(flags) = arg.strip_prefix("-Wl,") {
+            flags.split(',').for_each(add);
+        } else {
+            add(arg);
+        }
+    }
+
+    let mut pending = Vec::new();
+    for arg in args {
+        if let Some(value) = arg.as_ref().to_str() {
+            collect(value, &mut pending);
+        }
+    }
+    let mut files = BTreeMap::new();
+    while let Some(path) = pending.pop() {
+        if files.contains_key(&path) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        let digest = crate::generated::open_regular(&path)
+            .and_then(|mut file| file.read_to_end(&mut bytes))
+            .ok()
+            .map(|_| format!("{:x}", Sha256::digest(&bytes)));
+        if digest.is_some()
+            && bytes.contains(&b'@')
+            && let Some(nested) = shlex::split(&String::from_utf8_lossy(&bytes))
+        {
+            for arg in nested {
+                collect(&arg, &mut pending);
+            }
+        }
+        files.insert(path, digest);
+    }
+    files
+}
+
+pub fn host_response_files() -> BTreeMap<PathBuf, Option<String>> {
+    let drivers = [Lang::C, Lang::Cpp]
+        .into_iter()
+        .flat_map(|lang| host(lang).args());
+    let flags = FLAGS.as_ref().ok().into_iter().flatten().flatten();
+    response_files(drivers.chain(flags))
+}
+
 pub fn environment_identity() -> &'static str {
     static IDENTITY: LazyLock<String> = LazyLock::new(|| {
         let mut parts = Vec::new();
-        for variable in ENVIRONMENT_VARIABLES {
-            parts.push(format!("{variable}={:?}", std::env::var_os(variable)));
+        for &variable in ENVIRONMENT_VARIABLES {
+            let mut entry = format!("{variable}={:?}", std::env::var_os(variable));
+            if let Some(paths) = resolved_search_paths().get(variable) {
+                entry.push_str(&format!(" -> {paths:?}"));
+            }
+            parts.push(entry);
         }
         if let Some(cluster) = cluster::identity() {
             parts.push(format!("HPC={cluster}"));

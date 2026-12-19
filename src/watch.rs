@@ -11,17 +11,70 @@
 //! needs no platform-specific API and is cheap for projects this size.
 
 use easypp_build::{builder, project};
-use easypp_core::{layout::walk_all, options::Options, project_config, ui};
+use easypp_core::{layout::walk_all, options::Options, process, project_config, ui};
+use easypp_deps::dependency::{self, sources};
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 const INTERVAL: Duration = Duration::from_millis(500);
 
 type Listing = Vec<(PathBuf, Option<SystemTime>, u64)>;
 
-/// Runs until interrupted (Ctrl+C).
-pub fn run(root: &Path, opts: &mut Options) -> ! {
+/// Toolchain discovery caches process-wide settings. Start each profile from
+/// the original shell so dropping an assignment also removes its effect.
+pub fn supervise(explicit: Option<&Path>) -> Result<ExitCode, String> {
+    let current = std::env::current_dir().map_err(|e| e.to_string())?;
+    let root = easypp_core::layout::find_root(&current)?;
+    let default = root.join(".env");
+    let stamps = || [Some(default.as_path()), explicit].map(process::file_stamp);
+    let mut first = true;
+    loop {
+        let before = stamps();
+        let mut worker = match crate::invocation_env::watch_command(&root, explicit) {
+            Ok(mut command) => Some(
+                command
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("cannot start watch: {e}"))?,
+            ),
+            Err(error) if !first => {
+                ui::error(&error);
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        while stamps() == before {
+            if let Some(child) = &mut worker
+                && let Some(status) = child.try_wait().map_err(|e| e.to_string())?
+            {
+                // A valid assignment may still contain invalid compiler flags.
+                if first || status.code() != Some(1) {
+                    return Ok(process::exit_code(status));
+                }
+                ui::status("Waiting", "edit the environment files to retry");
+                worker = None;
+            }
+            std::thread::sleep(INTERVAL);
+        }
+        if let Some(mut child) = worker {
+            // wait closes stdin first. Finish any active refresh before starting another.
+            child.wait().map_err(|e| e.to_string())?;
+        }
+        first = false;
+    }
+}
+
+pub fn run(root: &Path, opts: &mut Options, requested: Option<&str>) {
+    // EOF also stops us if an editor terminates the supervisor.
+    let (shutdown, stopped) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read(&mut [0]);
+        let _ = shutdown.send(());
+    });
     ui::status(
         "Watching",
         &format!("{}/src (Ctrl+C to stop)", root.display()),
@@ -32,39 +85,58 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
         let mut now = listing(Path::new("src"));
         for path in inputs
             .iter()
-            .map(PathBuf::as_path)
-            .chain([Path::new(project_config::FILE)])
+            .cloned()
+            .chain([PathBuf::from(project_config::FILE)])
+            .chain(dependency::watch_inputs(root, opts))
+            .chain(easypp_deps::system::watched_packages(opts.cross.as_ref()))
         {
-            if let Ok(meta) = path.metadata() {
-                now.push((path.to_path_buf(), meta.modified().ok(), meta.len()));
+            if let Ok((meta, changed)) = process::input_metadata(&path) {
+                now.push((path, Some(changed), meta.len()));
             }
         }
         if last.as_ref() != Some(&now) {
             match opts.lock_project(root) {
                 Ok(()) => {
-                    regenerate(root, opts, last.is_none(), &mut inputs);
+                    if let Err(e) = project_config::select_environment(root, requested, false)
+                        .and_then(|name| {
+                            opts.environment = name;
+                            regenerate(root, opts, last.is_none(), &mut inputs)
+                        })
+                    {
+                        ui::error(&e);
+                    }
                     opts.release_project();
                 }
                 Err(e) => ui::error(&e),
             }
             last = Some(now);
         }
-        std::thread::sleep(INTERVAL);
+        if stopped.recv_timeout(INTERVAL).is_ok() {
+            return;
+        }
     }
 }
 
-fn regenerate(root: &Path, opts: &Options, first: bool, inputs: &mut BTreeSet<PathBuf>) {
-    // A broken state (say, a library cycle being edited) is reported, and the
-    // watch goes on; the next save will try again.
-    let project = match project::load_selected(
+fn regenerate(
+    root: &Path,
+    opts: &Options,
+    first: bool,
+    inputs: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    dependency::configure(root, opts, false)?;
+    // Do not mix new compile rules with an old copy of a source dependency.
+    sources::prepare(
+        root,
+        project_config::Sources::new(root)?,
+        sources::Mode::Check,
+    )?;
+    let project = project::load_selected(
         root,
         opts,
         &project::BuildSelection::USERSPACE,
         project::Generation::Watch(inputs),
-    ) {
-        Ok(project) => project,
-        Err(e) => return ui::error(&e),
-    };
+    )?;
+    inputs.extend(project.response_files(opts, project.targets()).into_keys());
     for binding in project.codegen_inputs().flat_map(|inputs| &inputs.soap) {
         let files =
             std::iter::once(binding.path()).chain(binding.imports().iter().map(PathBuf::as_path));
@@ -79,22 +151,22 @@ fn regenerate(root: &Path, opts: &Options, first: bool, inputs: &mut BTreeSet<Pa
     if let Err(e) = plan.generate() {
         ui::error(&e);
     }
-    match plan.write_compile_commands() {
-        Ok(Some(entries)) => ui::status(
+    match plan.write_compile_commands()? {
+        Some(entries) => ui::status(
             if first { "Wrote" } else { "Updated" },
             &format!("{} ({entries} files)", builder::COMPILE_DB),
         ),
-        Ok(None) if first => ui::status("Up to date", builder::COMPILE_DB),
-        Ok(None) => {}
-        Err(e) => ui::error(&e),
+        None if first => ui::status("Up to date", builder::COMPILE_DB),
+        None => {}
     }
+    Ok(())
 }
 
 /// Every file under `dir` with its modification time and size, sorted.
 fn listing(dir: &Path) -> Listing {
     let mut files = Vec::new();
     walk_all(dir, |path, meta| {
-        files.push((path, meta.modified().ok(), meta.len()));
+        files.push((path, process::input_time(&meta).ok(), meta.len()));
     });
     files
 }

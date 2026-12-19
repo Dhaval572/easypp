@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand, value_parser};
+use clap::{Args, CommandFactory, Parser, Subcommand, error::ErrorKind, value_parser};
 use easypp_core::{cross, options::Options};
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
@@ -31,12 +31,15 @@ pub struct Cli {
 
 #[derive(Args)]
 pub struct BuildArgs {
+    /// Select a named project environment or use local for the defaults.
+    #[arg(long, global = true, value_name = "NAME")]
+    pub environment: Option<String>,
     /// Select the optimized Release profile. Debug is the default.
     #[arg(short, long, global = true)]
     release: bool,
     /// Set the number of parallel build and test jobs (default: available CPUs).
     #[arg(short, long, global = true, value_name = "N")]
-    jobs: Option<NonZeroUsize>,
+    pub(crate) jobs: Option<NonZeroUsize>,
     /// Print compiler and linker commands.
     #[arg(short, long, global = true)]
     verbose: bool,
@@ -45,7 +48,7 @@ pub struct BuildArgs {
     no_cache: bool,
     /// Use installed dependencies and modules without provisioning packages or EasyBuild modules.
     #[arg(long, global = true)]
-    no_provision: bool,
+    pub(crate) no_provision: bool,
     /// Disable AddressSanitizer and UBSan in Debug builds.
     #[arg(long, global = true)]
     no_sanitize: bool,
@@ -58,15 +61,53 @@ pub struct BuildArgs {
     #[arg(long, global = true, value_name = "TRIPLE")]
     pub(crate) target: Option<String>,
     /// Override the automatically detected target SDK and QEMU runtime root.
-    #[arg(long, global = true, requires = "target", value_name = "DIR")]
+    #[arg(long, global = true, value_name = "DIR")]
     sysroot: Option<PathBuf>,
     /// Configured build tree for the target Linux kernel.
-    #[arg(long, global = true, requires = "target", value_name = "DIR")]
+    #[arg(long, global = true, value_name = "DIR")]
     kernel_build: Option<PathBuf>,
     /// Select a bare-metal firmware board: a built-in board such as mps2-an385,
     /// or one defined in src/firmware/<board>/board.toml.
-    #[arg(long, global = true, conflicts_with = "target", value_name = "BOARD")]
+    #[arg(long, global = true, value_name = "BOARD")]
     board: Option<String>,
+}
+
+impl BuildArgs {
+    // Clap checks argument relationships separately on each side of the
+    // subcommand. Validate global flags once their values have been merged.
+    pub fn validate_targets(&self, action: Option<&Actions>) -> Result<(), clap::Error> {
+        if self.target.is_none() {
+            for (name, value) in [
+                ("--sysroot", &self.sysroot),
+                ("--kernel-build", &self.kernel_build),
+            ] {
+                if value.is_some() {
+                    return Err(Cli::command().error(
+                        ErrorKind::MissingRequiredArgument,
+                        format!("{name} requires --target <TRIPLE>"),
+                    ));
+                }
+            }
+        }
+        if self.board.is_some() {
+            if self.target.is_some() {
+                return Err(Cli::command().error(
+                    ErrorKind::ArgumentConflict,
+                    "--board cannot be used with --target",
+                ));
+            }
+            if !matches!(
+                action,
+                Some(Actions::Build { .. } | Actions::Run { .. } | Actions::Doctor { .. })
+            ) {
+                return Err(Cli::command().error(
+                    ErrorKind::ArgumentConflict,
+                    "--board selects firmware for easypp build, run, or doctor",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -79,7 +120,14 @@ enum Linkage {
 impl BuildArgs {
     // Reconstruct from parsed values so flags before the subcommand and
     // arguments containing "submit" or "--" survive the batch boundary.
-    pub fn batch_args(self, program: ProgramArgs) -> Result<Vec<OsString>, String> {
+    pub fn submission(
+        self,
+        backend: Option<Backend>,
+        array: Option<String>,
+        program: ProgramArgs,
+        env_file: Option<PathBuf>,
+    ) -> Result<easypp_experiments::Submission, String> {
+        use easypp_experiments::{Backend as Runner, Submission};
         if self.target.is_some() || self.board.is_some() {
             return Err("submit supports native user-space executables only".into());
         }
@@ -101,10 +149,23 @@ impl BuildArgs {
         if matches!(self.linkage, Linkage::Shared) {
             args.extend(["--linkage".into(), "shared".into()]);
         }
-        args.extend(program.name.map(OsString::from));
+        args.extend(program.name.iter().map(OsString::from));
         args.push("--".into());
         args.extend(program.args);
-        Ok(args)
+        Ok(Submission {
+            environment: self.environment,
+            backend: match backend {
+                None => Runner::Auto,
+                Some(Backend::Local) => Runner::Local,
+                Some(Backend::Slurm) => Runner::Slurm,
+            },
+            array,
+            target: program.name,
+            jobs: self.jobs,
+            provision: !self.no_provision,
+            args,
+            env_file,
+        })
     }
 }
 
@@ -144,6 +205,8 @@ impl TryFrom<BuildArgs> for Options {
 pub enum Actions {
     #[command(hide = true)]
     HpcProbe {
+        #[arg(long)]
+        managed: bool,
         #[arg(long)]
         link: bool,
         #[arg(long)]
@@ -199,7 +262,7 @@ pub enum Actions {
     /// Build and run an executable from src/bin.
     #[command(after_help = "Example: easypp run hello -- --greeting Alice")]
     Run {
-        /// Select the execution backend. Defaults to local outside Slurm unless hpc.conf requests it.
+        /// Select the execution backend. Defaults to local outside Slurm unless the project requests it.
         #[cfg(target_os = "linux")]
         #[arg(long)]
         backend: Option<Backend>,
@@ -356,14 +419,17 @@ pub struct ProgramArgs {
 
 #[derive(Args)]
 pub struct TestArgs {
+    /// Override the selected environment's test runner.
+    #[arg(long, value_parser = ["native", "reframe"])]
+    pub backend: Option<String>,
     #[command(flatten)]
     pub environment: ReportArgs,
-    /// Select only test executables whose names contain this text.
+    /// Select matching test executables and skip project ReFrame checks.
     pub filter: Option<String>,
-    /// List matching test executables without building.
+    /// List matching executables and ReFrame check paths without building.
     #[arg(long, conflicts_with_all = ["report", "frozen", "timeout", "results", "args"])]
     pub list: bool,
-    /// Time limit per test, in seconds.
+    /// Time limit per test executable in seconds. ReFrame checks set their own.
     #[arg(long, default_value_t = 60, value_name = "SECS", value_parser = value_parser!(u64).range(1..))]
     pub timeout: u64,
     /// Write test outcomes to a new file. Use .md for Markdown or .json for JSON.
@@ -375,6 +441,46 @@ pub struct TestArgs {
 }
 
 impl TestArgs {
+    /// None selects the native runner. A filtered invocation runs only portable tests.
+    pub fn reframe(
+        &self,
+        root: &std::path::Path,
+        opts: &Options,
+    ) -> Result<Option<Vec<PathBuf>>, String> {
+        use easypp_core::{layout, project_config};
+        let enabled = match (&self.backend, opts.named_environment()) {
+            (Some(backend), _) => backend == "reframe",
+            (None, Some(name)) => {
+                project_config::read(root)?
+                    .environment
+                    .get(name)
+                    .and_then(|profile| profile.test_runner)
+                    == Some(project_config::TestRunner::Reframe)
+            }
+            _ => false,
+        };
+        if !enabled {
+            return Ok(None);
+        }
+        if opts.cross.is_some() || opts.board.is_some() {
+            return Err(
+                "ReFrame requires a native host build. Use --backend native for cross targets."
+                    .into(),
+            );
+        }
+        let mut checks = Vec::new();
+        let dir = root.join("easypp/reframe");
+        if self.filter.is_none() && dir.is_dir() {
+            for path in layout::walk_checked(&dir) {
+                let path = path.map_err(|e| format!("cannot list ReFrame checks: {e}"))?;
+                if path.extension().is_some_and(|ext| ext == "py") {
+                    checks.push(path);
+                }
+            }
+        }
+        Ok(Some(checks))
+    }
+
     pub fn matches(&self, name: &str) -> bool {
         self.filter
             .as_deref()
@@ -401,18 +507,53 @@ pub struct ReportArgs {
 
 #[derive(Subcommand)]
 pub enum DependencyAction {
-    /// Add or update Conan package references and install them.
-    #[command(after_help = "Example: easypp deps add zlib/1.3.1 --release")]
+    /// Add packages to easypp.conf with a provider flag, or to conanfile.txt by default.
+    #[command(
+        after_help = "Examples\n  easypp deps add zlib/1.3.1 --release\n  easypp deps add --vcpkg fmt\n  easypp deps add --mxe zlib --target x86_64-w64-mingw32.static"
+    )]
     Add {
-        /// Conan package references, such as zlib/1.3.1.
-        #[arg(required = true, value_name = "NAME/VERSION")]
+        #[command(flatten)]
+        provider: PackageProvider,
+        /// Provider-specific package specifications, such as zlib/1.3.1 for Conan.
+        #[arg(required = true, value_name = "PACKAGE")]
         references: Vec<String>,
         #[command(flatten)]
         install: ConanArgs,
     },
-    /// Install dependencies recorded in the selected manager’s manifest.
+    /// Install source dependencies from easypp.conf and any selected package manifest.
     #[command(after_help = "Example: easypp deps install --release")]
     Install(ConanArgs),
+}
+
+#[derive(Args)]
+#[group(multiple = false)]
+pub struct PackageProvider {
+    /// Record Conan references such as fmt/11.0.2.
+    #[arg(long)]
+    conan: bool,
+    /// Record vcpkg port names such as fmt.
+    #[arg(long)]
+    vcpkg: bool,
+    /// Record Spack specs such as hdf5+mpi.
+    #[arg(long)]
+    spack: bool,
+    /// Record MXE recipe names for the selected --target.
+    #[arg(long)]
+    mxe: bool,
+}
+
+impl PackageProvider {
+    pub fn selected(&self) -> Option<easypp_core::project_config::DependencyManagerKind> {
+        use easypp_core::project_config::DependencyManagerKind::*;
+        [
+            (self.conan, Conan),
+            (self.vcpkg, Vcpkg),
+            (self.spack, Spack),
+            (self.mxe, Mxe),
+        ]
+        .into_iter()
+        .find_map(|(on, provider)| on.then_some(provider))
+    }
 }
 
 #[derive(Args)]

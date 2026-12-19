@@ -1,6 +1,22 @@
 use super::support::*;
 
 #[test]
+fn explicit_slurm_never_falls_back_to_cross_or_firmware_runners() {
+    let p = Project::temporary("slurm-target");
+    let reject = |options: &[&str]| {
+        let out = p.fails(&[&["run", "--backend", "slurm"][..], options].concat());
+        assert!(out.contains("--backend slurm requires a native"), "{out}");
+        assert!(!p.exists("build"));
+    };
+    p.write("src/bin/demo.c", "int main(void) { return 0; }\n");
+    p.write("src/firmware/demo/main.c", "void main(void) {}\n");
+    reject(&["--target", "aarch64-linux-gnu", "--sysroot", "."]);
+    reject(&["--board", "demo"]);
+    p.remove("src/bin");
+    reject(&[]);
+}
+
+#[test]
 fn slurm_limits_explicit_job_counts_even_without_a_cpu_request() {
     let p = Project::temporary("slurm-cpu");
     p.write("src/bin/check.c", "int main(void) { return 0; }\n");
@@ -116,6 +132,7 @@ fi
 test "$SLURM_GPU_BIND" = closest
 test "$SLURM_CPU_BIND" = cores
 test "$SLURM_GPUS_PER_TASK" = 1
+if [ "$tasks" -eq 1 ]; then test "$SLURM_MPI_TYPE" = none; fi
 printf '%s\n' "$OMP_NUM_THREADS" >> openmp-threads
 printf '%s\n' "${OMP_THREAD_LIMIT-}" >> thread-limit
 rank=0
@@ -180,6 +197,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
             command
                 .env("SLURM_JOB_ID", "123")
                 .env("SLURM_PTY_PORT", "12345")
+                .env("SLURM_MPI_TYPE", "pmix")
                 .env("PMI_RANK", "0")
                 .env("SLURM_NTASKS", "4")
                 .env("SLURM_CPUS_PER_TASK", "2");
@@ -191,10 +209,10 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     let local = run(false, &serial);
     assert!(local.status.success(), "{}", text(&local));
     assert!(!p.exists("run.slurm"));
-    p.remove("hpc.conf");
+    p.remove("easypp.lock");
     p.remove("build");
-    let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 2\ngpus_per_task = 1\ngpu_bind = \"closest\"\ncpu_bind = \"cores\"\nmpi = \"pmix_v6\"\naccount = \"science\"\nmemory = \"8G\"\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
-    p.write("hpc.conf", profile);
+    let profile = "[environment.hpc.slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 2\ngpus_per_task = 1\ngpu_bind = \"closest\"\ncpu_bind = \"cores\"\nmpi = \"pmix_v6\"\naccount = \"science\"\nmemory = \"8G\"\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
+    p.write("easypp.conf", profile);
     p.write("slow-prepare", "");
     let first = run(true, &serial);
     p.remove("slow-prepare");
@@ -215,7 +233,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     assert_eq!(String::from_utf8_lossy(&second.stdout), "0\n1\n2\n3\n");
     let second = text(&second);
     assert!(
-        second.contains("Slurm resources from hpc.conf (2 node(s), 4 task(s), 3 CPU(s) per task)"),
+        second.contains("Slurm resources (2 node(s), 4 task(s), 3 CPU(s) per task)"),
         "{second}"
     );
     assert!(second.contains("edited-launcher"), "{second}");
@@ -232,8 +250,13 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     );
     assert_eq!(fs::read_to_string(p.dir.join("run.slurm")).unwrap(), edited);
     assert_eq!(
-        fs::read_to_string(p.dir.join("hpc.conf")).unwrap(),
-        format!("{profile}\n[lmod]\nmodules = [\"mpi/OpenMPI/1\"]\n")
+        fs::read_to_string(p.dir.join("easypp.conf")).unwrap(),
+        profile
+    );
+    assert!(
+        fs::read_to_string(p.dir.join("easypp.lock"))
+            .unwrap()
+            .contains("mpi/OpenMPI/1")
     );
     assert_eq!(
         fs::read_to_string(p.dir.join("salloc-options")).unwrap(),
@@ -257,15 +280,17 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
         fs::read_to_string(p.dir.join("thread-limit")).unwrap(),
         "2\n3\n"
     );
-    let recorded = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
-    p.write("hpc.conf", &recorded.replace("pmix_v6", "pmix_v99"));
+    let recorded = fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    p.write("easypp.conf", &recorded.replace("pmix_v6", "pmix_v99"));
     let unavailable = run(true, &["run", "--release", "parallel"]);
     assert!(
-        !unavailable.status.success() && text(&unavailable).contains("pmix_v99"),
+        !unavailable.status.success()
+            && text(&unavailable).contains("pmix_v99")
+            && text(&unavailable).contains("[environment.hpc.slurm]"),
         "{}",
         text(&unavailable)
     );
-    p.write("hpc.conf", &recorded);
+    p.write("easypp.conf", &recorded);
 
     p.write("src/bin/probe.c", "#error failed build\n");
     let failure = run(true, &serial);
@@ -283,10 +308,10 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
         &format!(r#"
 set -eu
 cp "$EASYPP_SLURM_PLAN" saved-plan.json
-sha256sum build/shared/release/bin/parallel build/shared/release/lib/libparallel.so > expected-hashes
-cp /bin/false build/shared/release/bin/parallel
-: > build/shared/release/lib/libparallel.so
-export LD_LIBRARY_PATH="$PWD/build/shared/release/lib:${{LD_LIBRARY_PATH-}}"
+sha256sum build/environment/hpc/shared/release/bin/parallel build/environment/hpc/shared/release/lib/libparallel.so > expected-hashes
+cp /bin/false build/environment/hpc/shared/release/bin/parallel
+: > build/environment/hpc/shared/release/lib/libparallel.so
+export LD_LIBRARY_PATH="$PWD/build/environment/hpc/shared/release/lib:${{LD_LIBRARY_PATH-}}"
 {launcher}"#),
     );
     let isolated = run(
@@ -324,8 +349,8 @@ fn submit_passes_resources_and_literal_program_arguments_to_sbatch() {
         "#error must not compile on login node\n",
     );
     p.write(
-        "hpc.conf",
-        "[slurm]\nnodes = 2\ntasks_per_node = 3\ncpus_per_task = 4\nmemory = \"8G\"\n",
+        "easypp.conf",
+        "[environment.hpc.slurm]\nnodes = 2\ntasks_per_node = 3\ncpus_per_task = 4\nmemory = \"8G\"\n",
     );
     p.write(
         "tools/sbatch",
@@ -403,7 +428,7 @@ echo '123;test-cluster'
     let single = output_dir(&options, "slurm-%j.out");
     assert_eq!(
         fs::read_to_string(p.dir.join("src/arguments")).unwrap(),
-        "--easypp-worker\n--release\n--no-provision\n--jobs\n3\n--linkage\nshared\nsubmit\n--\ntwo words\n$(touch injected)\n--release\n\n"
+        "--easypp-worker\n--environment\nhpc\n--release\n--no-provision\n--jobs\n3\n--linkage\nshared\nsubmit\n--\ntwo words\n$(touch injected)\n--release\n\n"
     );
     assert!(!p.exists("src/injected") && !p.exists("build"));
     let array = Command::new(easypp())
@@ -425,6 +450,53 @@ echo '123;test-cluster'
     assert!(execute.contains("--dependency=afterok:123\n"));
     assert!(execute.contains("--kill-on-invalid-dep=yes\n"));
     assert!(!execute.contains("slurm-%j.out"));
+
+    let dir = p.dir.join(preparation);
+    let reject = |dir: &Path, index: &str, args: &[&str], reason: &str| {
+        let out = Command::new(dir.join("easypp"))
+            .current_dir(dir)
+            .env("PATH", p.dir.join("tools"))
+            .env("SLURM_ARRAY_TASK_ID", index)
+            .env_remove("SLURM_RESTART_COUNT")
+            .env_remove("SLURM_JOB_ID")
+            .arg("--easypp-worker")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && text(&out).contains(reason),
+            "{}",
+            text(&out)
+        );
+    };
+    reject(&p.dir.join(single), "1", &["--build-only"], "only arrays");
+    for index in ["2", "11", "03"] {
+        reject(&dir, index, &["--"], "SLURM_ARRAY_TASK_ID");
+    }
+    assert!(!dir.join("2.json").exists());
+    assert!(!dir.join("11.json").exists());
+    assert!(!dir.join("3.json").exists());
+    reject(&dir, "3", &["--", "unexpected"], "arguments differ");
+    reject(&dir, "5", &["--release", "--"], "arguments differ");
+    for index in ["3", "5"] {
+        assert!(!dir.join(format!("{index}.work")).exists());
+        let record = fs::read(dir.join(format!("{index}.json"))).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&record).unwrap()["state"],
+            "FAILED"
+        );
+    }
+    // A failed initial verification must leave no workspace for a later task.
+    fs::write(dir.join("source/extra"), "unexpected").unwrap();
+    reject(
+        &dir,
+        "7",
+        &["--environment", "hpc", "--"],
+        "SHA-256 verification",
+    );
+    let builds = dir.parent().unwrap().join("builds");
+    assert!(!builds.exists() || fs::read_dir(builds).unwrap().next().is_none());
+    assert!(!dir.join("7.work").exists());
 }
 
 #[test]

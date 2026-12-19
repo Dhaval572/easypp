@@ -19,23 +19,11 @@ fn fresh_checkouts_reuse_host_discovery_with_the_same_toolchain() {
     fs::set_permissions(shared.dir.join("clang"), fs::Permissions::from_mode(0o755)).unwrap();
     let log = shared.dir.join("probe.log");
     let run = |project: &Project, args: &[&str]| {
-        let out = Command::new(easypp())
+        let out = shared
+            .cached_toolchain()
             .current_dir(&project.dir)
-            .env("XDG_CACHE_HOME", shared.dir.join("cache"))
-            .env("CC", shared.dir.join("clang"))
             .env("REAL_CLANG", &compiler)
             .env("HOST_PROBES", &log)
-            .env_remove("CPPFLAGS")
-            .env_remove("CFLAGS")
-            .env_remove("CXXFLAGS")
-            .env_remove("LDFLAGS")
-            .env_remove("CPATH")
-            .env_remove("C_INCLUDE_PATH")
-            .env_remove("CPLUS_INCLUDE_PATH")
-            .env_remove("LIBRARY_PATH")
-            .env_remove("PKG_CONFIG_PATH")
-            .env("PKG_CONFIG_LIBDIR", shared.dir.join("pc"))
-            .env_remove("COMPILER_PATH")
             .args(["info", "--release"])
             .args(args)
             .output()

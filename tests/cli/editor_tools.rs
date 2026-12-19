@@ -1,6 +1,100 @@
 use super::support::*;
 
 #[test]
+fn watch_reloads_environment_files_and_restores_inherited_flags() {
+    let p = Project::temporary("watch-env");
+    p.write("src/bin/check.c", "int main(void) { return 0; }\n")
+        .write(".env", "CFLAGS=-DFROM_PROJECT\n")
+        .write("profile.env", "CFLAGS=-DFROM_PROFILE\n");
+    let mut command = Command::new(easypp());
+    command
+        .current_dir(p.dir.join("src/bin"))
+        .env("CFLAGS", "-DFROM_SHELL")
+        .args(["--env", "../../profile.env"]);
+    let mut watch = Watch::start(&p, command);
+    let db = || fs::read_to_string(p.dir.join("compile_commands.json")).unwrap_or_default();
+    watch.until(|_| db().contains("-DFROM_PROFILE"));
+    let previous = db();
+    p.write("profile.env", "CFLAGS='unfinished\n");
+    watch.until(|log| log.contains("unterminated quoted value"));
+    assert_eq!(db(), previous);
+    p.write("profile.env", "CFLAGS=-DNAME='unfinished\n");
+    watch.until(|log| log.contains("invalid quoting in CFLAGS") && log.contains("Waiting"));
+    assert_eq!(db(), previous);
+    p.write("profile.env", "# inherit the project profile\n");
+    watch.until(|_| db().contains("-DFROM_PROJECT"));
+    p.remove(".env");
+    watch.until(|_| db().contains("-DFROM_SHELL"));
+    p.write(".env", "CFLAGS=-DFROM_NEW_PROJECT\n");
+    watch.until(|_| db().contains("-DFROM_NEW_PROJECT"));
+}
+
+#[test]
+fn watch_refreshes_external_pkg_config_flags_and_search_order() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("watch-sdk");
+    let package = |value| {
+        format!(
+            "Name: watchsdk\nDescription: fixture\nVersion: 1\nCflags: -I\"{}/sdk/include\" -DSDK_VERSION={value}\n",
+            p.dir.display()
+        )
+    };
+    p.write(
+        "src/bin/check.c",
+        "#include <watchsdk.h>\nint main(void) { return 0; }\n",
+    )
+    .write("sdk/include/watchsdk.h", "")
+    .write("base/watchsdk.pc", &package(11));
+    let mut command = Command::new(easypp());
+    command
+        .env("PKG_CONFIG_LIBDIR", p.dir.join("base"))
+        .env("PKG_CONFIG_PATH", p.dir.join("overlay"));
+    let mut watch = Watch::start(&p, command);
+    let has = |version| {
+        fs::read_to_string(p.dir.join("compile_commands.json"))
+            .is_ok_and(|db| db.contains(&format!("-DSDK_VERSION={version}")))
+    };
+    watch.until(|_| has(11));
+    p.write("base/watchsdk.pc", &package(22));
+    watch.until(|_| has(22));
+    p.write("overlay/watchsdk.pc", &package(33));
+    watch.until(|_| has(33));
+    p.remove("overlay/watchsdk.pc");
+    watch.until(|_| has(22));
+}
+
+#[test]
+fn watch_rediscovers_libraries_from_nested_response_files() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("watch-response");
+    p.write("src/bin/main.c", "#include HEADER\nint main(void) { return 0; }\n")
+        .write("src/libs/left/value.h", "#include <rspdemo.h>\n")
+        .write("src/libs/right/value.h", "int value(void);\n")
+        .write("sdk/include/rspdemo.h", "")
+        .write("sdk/pkgconfig/rspdemo.pc", "Name: rspdemo\nDescription: fixture\nVersion: 1\nCflags: -I${pcfiledir}/../include -DUSES_LEFT\n")
+        .write("flags.rsp", "@nested.rsp\n")
+        .write("nested.rsp", "-DHEADER='<left/value.h>'\n");
+    let mut command = Command::new(easypp());
+    command
+        .env("PKG_CONFIG_PATH", p.dir.join("sdk/pkgconfig"))
+        .env("CFLAGS", "@flags.rsp");
+    let mut watch = Watch::start(&p, command);
+    let uses_left = |expected| {
+        fs::read_to_string(p.dir.join("compile_commands.json"))
+            .is_ok_and(|db| db.contains("-DUSES_LEFT") == expected)
+    };
+    watch.until(|_| uses_left(true));
+    p.write("nested.rsp", "-DHEADER='<right/value.h>'\n");
+    watch.until(|_| uses_left(false));
+    p.write("nested.rsp", "-DHEADER='<left/value.h>'\n");
+    watch.until(|_| uses_left(true));
+}
+
+#[test]
 fn fmt_check_reports_and_fmt_fixes() {
     if !have("clang-format") {
         return;
@@ -16,6 +110,25 @@ fn fmt_check_reports_and_fmt_fixes() {
     p.ok(&["fmt", "--check"]);
     let code = fs::read_to_string(p.dir.join("src/bin/hello.cpp")).unwrap();
     assert!(code.contains("if (true) {"), "{code}");
+
+    p.write(".clang-format", "UnknownEasyppOption: true\n");
+    let error = p.fails(&["fmt", "--check"]);
+    assert!(error.contains("UnknownEasyppOption"), "{error}");
+}
+
+#[test]
+fn lint_reports_tool_failures_even_without_source_warnings() {
+    if !have("clang-tidy") {
+        return;
+    }
+    let p = Project::temporary("lint-config");
+    p.write("src/bin/hello.cpp", "int main() { return 0; }\n");
+    p.write(".clang-tidy", "Checks: '-*'\n");
+    let error = p.fails(&["lint"]);
+    assert!(
+        error.contains("no checks enabled") && !error.contains("no warnings"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -40,6 +153,51 @@ fn generated_project_files_replace_links_without_overwriting_their_targets() {
     for name in ["compile_commands.json", "CMakeLists.txt"] {
         assert!(fs::symlink_metadata(p.dir.join(name)).unwrap().is_file());
     }
+}
+
+#[test]
+fn cmake_export_keeps_distinct_pkg_config_names() {
+    if !["pkg-config", "cmake", "ninja"].into_iter().all(have) {
+        return;
+    }
+    let p = Project::temporary("cmake-pkg-names");
+    for (name, header) in [
+        ("fixture-api", "first"),
+        ("fixture_api", "second"),
+        ("fixture++-1.0", "third"),
+    ] {
+        p.write(&format!("sdk/{header}/{header}.h"), "")
+            .write(&format!("pc/{name}.pc"), &format!(
+                "Name: {name}\nDescription: fixture\nVersion: 1\nCflags: -I${{pcfiledir}}/../sdk/{header}\n"
+            ));
+    }
+    p.write(
+        "src/bin/check.c",
+        "#include <first.h>\n#include <second.h>\n#include <third.h>\nint main(void) { return 0; }\n",
+    );
+    let run = |program: &str, args: &[&str]| {
+        let out = Command::new(program)
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", p.dir.join("pc"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{program} {args:?}: {}", text(&out));
+    };
+    run(easypp(), &["export-cmake"]);
+    run(
+        "cmake",
+        &[
+            "-S",
+            ".",
+            "-B",
+            "out",
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+        ],
+    );
+    run("cmake", &["--build", "out"]);
 }
 
 #[test]

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 description = "Environment modules and Slurm launchers for easypp"
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 easypp-core.workspace = true
 easypp-deps.workspace = true
 rustix = { workspace = true, features = ["process"] }
@@ -14,5 +14,4 @@ serde_json.workspace = true
 sha2 = "0.10"
 tempfile = "3"
 toml = "1"
-toml_edit = "0.25"
 regex = "1"

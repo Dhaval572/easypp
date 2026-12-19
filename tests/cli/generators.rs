@@ -1,10 +1,5 @@
-use super::support::{Project, easypp, have, text};
-use std::{
-    fs,
-    process::Command,
-    thread,
-    time::{Duration, Instant},
-};
+use super::support::{Project, Watch, easypp, have, text};
+use std::{fs, process::Command};
 
 #[test]
 fn builds_when_easypp_is_a_file_in_the_project_root() {
@@ -626,29 +621,10 @@ else:
     (Path(sys.argv[3]) / "data.txt").write_text(Path("data/input").read_text())
 "#,
     );
-    let log_path = project.dir.join("watch.log");
-    let mut watch = Command::new(easypp())
-        .current_dir(&project.dir)
-        .args(["watch", "--release"])
-        .stderr(fs::File::create(&log_path).unwrap())
-        .spawn()
-        .unwrap();
-    let wait = |condition: &dyn Fn() -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while !condition() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(25));
-        }
-        condition()
-    };
-    let reported_missing = wait(&|| {
-        fs::read_to_string(&log_path).is_ok_and(|log| log.contains("missing input data/input"))
-    });
+    let mut watch = Watch::start(&project, Command::new(easypp()));
+    watch.until(|log| log.contains("missing input data/input"));
     project.write("data/input", "created");
-    let generated = wait(&|| project.exists("build/release/gen/project/src/bin/demo.cpp/data.txt"));
-    let _ = watch.kill();
-    watch.wait().unwrap();
-    let log = fs::read_to_string(log_path).unwrap();
-    assert!(reported_missing && generated, "{log}");
+    watch.until(|_| project.exists("build/release/gen/project/src/bin/demo.cpp/data.txt"));
 }
 
 #[test]

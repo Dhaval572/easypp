@@ -113,6 +113,14 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
             "src/thirdparty/vendor/include/vendor/vendor.hpp",
             "inline constexpr int vendor_offset = 1;\n",
         )
+        .write(
+            "src/thirdparty/vendor/vendor.cpp",
+            "int vendor() { return 1; }\n",
+        )
+        .write(
+            "src/thirdparty/unused/unused.cpp",
+            "int unused() { return 2; }\n",
+        )
         .write("src/libs/base/base.hpp", "int base();\n")
         .write("src/libs/base/base.cpp", "int base() { return 42; }\n")
         .write(
@@ -120,6 +128,12 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
             "#include \"answer.hpp\"\n#include <base/base.hpp>\nint answer() { return base(); }\n",
         );
     for (linkage, ext) in [("static", "a"), ("shared", "so")] {
+        let check_install = |prefix: &Path| {
+            assert!(prefix.join(format!("lib/libbase.{ext}")).is_file());
+            assert!(prefix.join(format!("lib/libvendor.{ext}")).is_file());
+            assert!(!prefix.join(format!("lib/libunused.{ext}")).exists());
+            check_library_consumers(prefix, "imagekit", &["answer", "base"], Some("0.1.7"));
+        };
         let native_prefix = project.dir.join("initial native prefix");
         let output = Command::new(easypp())
             .args(["install", "--release", "--linkage", linkage, "--prefix"])
@@ -133,8 +147,7 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
             .dir
             .join(format!("relocated native {linkage} prefix"));
         fs::rename(&native_prefix, &relocated).unwrap();
-        assert!(relocated.join(format!("lib/libbase.{ext}")).is_file());
-        check_library_consumers(&relocated, "imagekit", &["answer", "base"], Some("0.1.7"));
+        check_install(&relocated);
 
         if have("cmake") && have("ninja") {
             project.ok(&["export-cmake", "--force", "--linkage", linkage]);
@@ -167,9 +180,79 @@ fn exported_and_native_installs_use_one_namespace_for_all_libraries() {
                 .dir
                 .join(format!("relocated cmake {linkage} prefix"));
             fs::rename(&cmake_prefix, &relocated).unwrap();
-            assert!(relocated.join(format!("lib/libbase.{ext}")).is_file());
-            check_library_consumers(&relocated, "imagekit", &["answer", "base"], Some("0.1.7"));
+            check_install(&relocated);
         }
+    }
+}
+
+#[test]
+fn openmp_c_library_builds_and_exports_to_c_only_consumers() {
+    if !["cmake", "ninja", "gcc", "g++"].into_iter().all(have) {
+        return;
+    }
+    let project = Project::temporary("openmp-c");
+    project
+        .write(
+            "src/libs/parallel/threads.h",
+            "#include <omp.h>\n#ifndef _OPENMP\n#error Missing OpenMP flags\n#endif\nint threads(void);\n",
+        )
+        .write(
+            "src/libs/parallel/threads.c",
+            "#include \"threads.h\"\nint threads(void) { return omp_get_max_threads(); }\n",
+        )
+        .write(
+            "client/main.c",
+            "#include <parallel/threads.h>\nint main(void) { return threads() < 1; }\n",
+        )
+        .write(
+            "client/CMakeLists.txt",
+            r#"cmake_minimum_required(VERSION 3.25)
+project(client LANGUAGES C)
+find_package(p CONFIG REQUIRED)
+add_executable(client main.c)
+target_link_libraries(client PRIVATE p::parallel)
+"#,
+        );
+    let dir = &project.dir;
+    let configure = |source: &str, build: &str, option: &str| {
+        let args = [
+            "-S",
+            source,
+            "-B",
+            build,
+            "-G",
+            "Ninja",
+            "-DCMAKE_C_COMPILER=gcc",
+            "-DCMAKE_BUILD_TYPE=Release",
+            option,
+        ];
+        run_cmake(dir, &args);
+        run_cmake(dir, &["--build", build]);
+    };
+    project.ok(&["export-cmake"]);
+    configure(".", "out", "-DCMAKE_CXX_COMPILER=g++");
+    run_cmake(dir, &["--install", "out", "--prefix", "exported"]);
+
+    let install = Command::new(easypp())
+        .current_dir(dir)
+        .env_remove("DESTDIR")
+        .env("CC", "gcc")
+        .args(["install", "--release", "--prefix"])
+        .arg(dir.join("native"))
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{}", text(&install));
+
+    for prefix in ["exported", "native"] {
+        let build = format!("consumer-{prefix}");
+        let path = format!("-DCMAKE_PREFIX_PATH={}", dir.join(prefix).display());
+        configure("client", &build, &path);
+        assert!(
+            Command::new(dir.join(build).join("client"))
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 }
 

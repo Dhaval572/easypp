@@ -55,7 +55,7 @@ int main(int argc, char **argv){printf("%s/%d\n",argv[1],argc);return 7;}"#,
 #[test]
 fn local_array_cancellation_and_backend_override() {
     let p = Project::temporary("local-array");
-    p.write("hpc.conf", "[slurm]\nnodes = 2\n");
+    p.write("easypp.conf", "[environment.hpc.slurm]\nnodes = 2\n");
     p.write(
         "src/bin/check.c",
         r#"#include <unistd.h>
@@ -70,7 +70,15 @@ int main(void){
     );
     let id = submit(
         &p,
-        &["--release", "--backend", "local", "--array", "0-4:2%1"],
+        &[
+            "--release",
+            "--backend",
+            "local",
+            "--environment",
+            "hpc",
+            "--array",
+            "0-4:2%1",
+        ],
     );
     let first = format!("{id}_0");
     let last = format!("{id}_4");
@@ -104,8 +112,8 @@ fn slurm_errors_never_fall_back_to_local_execution() {
         );
     };
     missing(&["submit", "--backend", "slurm"]);
-    p.write("hpc.conf", "[slurm]\nnodes=1\n");
-    missing(&["submit"]);
+    p.write("easypp.conf", "[environment.hpc.slurm]\nnodes=1\n");
+    missing(&["submit", "--environment", "hpc"]);
     assert!(!p.exists("build"));
     p.ok(&["run", "--backend", "local", "--release"]);
 }
@@ -127,6 +135,7 @@ int main(void){
     );
     p.write("data/input", "A");
     p.write("build/stale", "ignore");
+    p.write(".easypp-runtime/bin/app", "local run");
     p.write("settings", "FROM_FILE=before\n");
     let id = submit(
         &p,
@@ -142,6 +151,7 @@ int main(void){
     );
     let dir = p.dir.join(".easypp-experiments").join(&id);
     assert!(!dir.join("source/build").exists());
+    assert!(!dir.join("source/.easypp-runtime").exists());
     assert!(
         dir.join("source/data/input")
             .metadata()
@@ -226,6 +236,29 @@ fn broken_source_links_fail_before_queueing() {
 }
 
 #[test]
+fn worker_snapshot_failure_never_publishes_a_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::temporary("snapshot-worker");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    let id = submit(&p, &["--backend", "local", "--release", "--jobs", "1"]);
+    wait(&p, &id, "COMPLETED");
+    wait_for_idle(&p);
+    let history = p.dir.join(".easypp-experiments");
+    let worker = history.join(&id).join("easypp");
+    fs::set_permissions(worker, fs::Permissions::from_mode(0o400)).unwrap();
+    for jobs in ["2", "1"] {
+        let error = p.fails(&["submit", "--backend", "local", "--release", "--jobs", jobs]);
+        assert!(error.contains("invalid experiment object"), "{error}");
+    }
+    let jobs = fs::read_dir(history)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().as_encoded_bytes().starts_with(b"local-"))
+        .count();
+    assert_eq!(jobs, 1);
+}
+
+#[test]
 fn provenance_tracks_actual_build_and_source_changes() {
     let p = Project::temporary("provenance");
     p.write("src/bin/check.c", "int main(void){return 0;}");
@@ -259,9 +292,14 @@ fn provenance_tracks_actual_build_and_source_changes() {
             task["build"]["compilers"]["c"]["version"].is_string(),
             "{task}"
         );
+        let key = task["execution"]["build_key"].as_str().unwrap();
+        let staged = Path::new(data[0]["directory"].as_str().unwrap())
+            .join("launches")
+            .join(key)
+            .join("bin/check");
         assert_eq!(
-            task["build"]["executable_sha256"].as_str().unwrap().len(),
-            64
+            task["build"]["executable_sha256"],
+            easypp_core::generated::digest(&staged).unwrap()
         );
         job["sha256"].clone()
     };
@@ -279,10 +317,15 @@ fn provenance_tracks_actual_build_and_source_changes() {
 fn slurm_accounting_separates_repeated_job_ids_by_cluster() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("cluster-history");
+    p.write(
+        "easypp.conf",
+        "[environment.hpc.slurm]\nnodes = 3\ncpus_per_task = 6\n",
+    );
     p.write("src/bin/check.c", "int main(void){return 0;}");
     p.write(
         "tools/sbatch",
         r#"#!/bin/sh
+case "$*" in *--cpus-per-task=6*) ;; *) exit 5 ;; esac
 case "$*" in *--array=*) id=51 ;; *) id=50 ;; esac
 if [ "$SITE" = iris ]; then echo "$id;iris"; else echo "$id"; fi
 "#,
@@ -338,6 +381,7 @@ echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
         assert_eq!(task["usage"]["steps"]["0"]["max_rss"], rss);
         assert_eq!(job["preparation"]["execution"]["usage"]["cluster"], cluster);
         assert_eq!(job["submission"]["build_cluster"], cluster);
+        assert_eq!(job["submission"]["project_environment"], "hpc");
     }
     // A login node may only return accounting for its own cluster.
     p.write("tools/sacct", "#!/bin/sh\necho '51_0|FAILED|1:0|20|0||1|easypp|aion'\necho '51_0.0|FAILED|1:0|20|0|21K|1|easypp|aion'\n");
@@ -532,8 +576,7 @@ fn automatic_local_selection_and_interrupted_worker_history() {
     // Older submitters could be killed after publishing job.json but before
     // creating worker.log. Other submissions must still be readable.
     let history = p.dir.join(".easypp-experiments");
-    let mut job: serde_json::Value =
-        serde_json::from_slice(&fs::read(history.join(&id).join("job.json")).unwrap()).unwrap();
+    let mut job = read_json(history.join(&id).join("job.json"));
     job["id"] = "local-unstarted".into();
     p.write(
         ".easypp-experiments/local-unstarted/job.json",
@@ -662,6 +705,31 @@ int main(void) {
 }
 
 #[test]
+fn concurrent_local_tasks_plan_generators_only_once() {
+    if !have("python3") {
+        return;
+    }
+    let p = Project::temporary("batch-generator");
+    p.write("src/bin/check.c", "int main(void) { return 0; }");
+    // An untracked plan runs on every discovery. Only the worker building
+    // the shared launch plan should discover this project.
+    p.write(
+        "easypp/generate.py",
+        r#"from pathlib import Path
+Path("build/planned").touch(exist_ok=False)
+print("[]")
+"#,
+    );
+    let id = submit(&p, &["--backend", "local", "--array", "0-3%4", "--release"]);
+    for i in 0..4 {
+        wait(&p, &format!("{id}_{i}"), "COMPLETED");
+    }
+    let builds = cache_dirs(&p.dir.join(".easypp-experiments"));
+    assert_eq!(builds.len(), 1);
+    assert!(builds[0].join("build/planned").is_file());
+}
+
+#[test]
 fn arrays_share_inputs_and_builds_but_keep_private_output() {
     use std::os::unix::fs::MetadataExt;
     let p = Project::temporary("batch-sharing");
@@ -678,6 +746,9 @@ int main(void) {
 }"#,
     );
     p.write("data/input", "A");
+    for i in 0..64 {
+        p.write(&format!("data/part-{i}"), &i.to_string());
+    }
     let id = submit(&p, &["--backend", "local", "--array", "0-2%2", "--release"]);
     let dir = p.dir.join(".easypp-experiments").join(&id);
     let input = fs::metadata(dir.join("source/data/input")).unwrap();
@@ -700,6 +771,7 @@ int main(void) {
         );
         assert!(!work.join("build").exists());
     }
+    assert_eq!(fs::metadata(dir.join("tree.sha256")).unwrap().len(), 64);
     let launch = fs::read_dir(dir.join("launches"))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
@@ -818,7 +890,9 @@ echo "123;$SITE"
             assert_eq!(content, fs::read_to_string(log).unwrap());
             contents.push(content);
         } else {
-            p.fails(&args);
+            let missing = p.fails(&args);
+            assert!(missing.contains("easypp status 123"), "{missing}");
+            assert!(!missing.contains("old log"));
             // A job queued by an older binary still writes to the checkout.
             let mut legacy = row["submission"].clone();
             legacy.as_object_mut().unwrap().remove("submission_logs");
@@ -896,7 +970,14 @@ fn slurm_groups_finished_ranges_without_touching_live_tasks_or_older_jobs() {
     assert!(!dir.join("1.json").exists());
     assert!(dir.join("256.json").is_file() && dir.join("257.json").is_file());
     assert!(dir.join("600.json").is_file());
-    assert_eq!(first, history());
+    // The live task can cross a second boundary between status calls.
+    let mut again = history();
+    let live = &first[0]["tasks"][3];
+    assert_eq!(live["id"], "89_257");
+    let elapsed = &mut again[0]["tasks"][3]["elapsed_seconds"];
+    assert!(elapsed.as_u64().unwrap() >= live["elapsed_seconds"].as_u64().unwrap());
+    *elapsed = live["elapsed_seconds"].clone();
+    assert_eq!(first, again);
     let single: serde_json::Value =
         serde_json::from_slice(&run(&["status", "89_5", "--json"])).unwrap();
     assert_eq!(single[0]["tasks"][0], first[0]["tasks"][1]);
@@ -952,6 +1033,8 @@ done
 cp "$1" "$2/script-$array"
 printf '%s\0' "${@:2}" > "$2/args-$array"
 export SLURM_CLUSTER_NAME=one SLURM_CPUS_PER_TASK=1 LMOD_CMD=/bin/true
+# A site's login shell can replace the exported EasyBuild prefix.
+export EASYBUILD_PREFIX="$PWD/site-default"
 if [[ $array == no ]]; then
     SLURM_JOB_ID=101 bash "$@" >"${output//%j/101}" 2>&1
     echo 101
@@ -977,7 +1060,12 @@ fi
     p.write(
         "tools/srun",
         r#"#!/bin/bash
-if [[ $1 == --mpi=list ]]; then echo pmix; exit; fi
+if [[ $1 == --mpi=list ]]; then
+    echo "$EASYBUILD_PREFIX" >> "${0%/*}/prefixes"
+    echo "$SLURM_JOB_ID" >> "${0%/*}/mpi-queries"
+    echo pmix
+    exit
+fi
 while [[ $1 == --* ]]; do shift; done
 exec "$@"
 "#,
@@ -1008,6 +1096,7 @@ exec "$@"
         .env("PATH", &path)
         .env_remove("SLURM_RESTART_COUNT")
         .env("TEST_EASYPP", easypp())
+        .env("EASYBUILD_PREFIX", p.dir.join("tools/my stack"))
         .args(["submit", "--release", "--array", "0-2"])
         .output()
         .unwrap();
@@ -1020,6 +1109,22 @@ exec "$@"
         log("102_0")
     );
     assert_eq!(result.stdout, b"102\n");
+    let array = p.fails(&["logs", "102"]);
+    assert!(array.contains("easypp logs 102_0"), "{array}");
+    for id in ["101_0", "102_3"] {
+        assert!(p.fails(&["logs", id]).contains("unknown task"));
+    }
+    // Only the two builds need to choose a plugin for dependency discovery.
+    // Tasks 102 and 103 reuse the serial launch plan.
+    assert_eq!(
+        fs::read_to_string(p.dir.join("tools/mpi-queries")).unwrap(),
+        "101\n104\n"
+    );
+    let prefix = p.dir.join("tools/my stack");
+    assert_eq!(
+        fs::read_to_string(p.dir.join("tools/prefixes")).unwrap(),
+        format!("{0}\n{0}\n", prefix.display())
+    );
     assert!(p.ok(&["logs"]).contains("simulation 2"));
     assert!(log("101").contains("Compiling src/"));
     assert!(!log("101").contains("simulation"));
@@ -1115,8 +1220,7 @@ exec "$@"
     interrupted["finished"] = serde_json::Value::Null;
     interrupted["exit"] = serde_json::Value::Null;
     let path_group = dir.join("tasks-0.json");
-    let mut group: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path_group).unwrap()).unwrap();
+    let mut group = read_json(&path_group);
     group["1"] = interrupted;
     fs::write(&path_group, group.to_string()).unwrap();
     assert!(
@@ -1158,7 +1262,7 @@ exec "$@"
     assert_eq!(prior["execution"]["state"], "INTERRUPTED");
     assert_eq!(current["execution"]["state"], "COMPLETED");
     assert_eq!(current["execution"]["restart_count"], 1);
-    let after: serde_json::Value = serde_json::from_slice(&fs::read(&path_group).unwrap()).unwrap();
+    let after = read_json(&path_group);
     assert_eq!(after["0"], group["0"]);
     assert_eq!(after["2"], group["2"]);
     assert_eq!(after["1"], current["execution"]);
@@ -1272,23 +1376,46 @@ fn experiment_build_work_distinguishes_compiling_reusing_and_relinking() {
         "src/bin/check.c",
         "#include <answer/answer.h>\nint main(void){return answer()!=42;}",
     );
-    let run = || {
-        let id = submit(&p, &["--backend", "local", "--release"]);
+    let start = || submit(&p, &["--backend", "local", "--release"]);
+    let work = |id: String| {
         wait(&p, &id, "COMPLETED");
-        wait_for_idle(&p);
         let report: serde_json::Value =
             serde_json::from_slice(&p.run(&["status", &id, "--json"]).stdout).unwrap();
         report[0]["tasks"][0]["build"]["work"].clone()
     };
-    let first = run();
+    let first = work(start());
+    wait_for_idle(&p);
     assert_eq!(first["compiler_jobs"], 2);
     assert_eq!(first["archives"], 1);
     assert_eq!(first["executable_links"], 1);
-    let cached = run();
+
+    // Queue two independent submissions behind a writer. Only the first
+    // worker to acquire the lock should need to restore the executable.
+    let history = p.dir.join(".easypp-experiments");
+    let cache = cache_dirs(&history).pop().unwrap();
+    let writer = fs::File::open(&cache).unwrap();
+    writer.lock().unwrap();
+    fs::remove_file(cache.join("build/release/bin/check")).unwrap();
+    let jobs = [start(), start()];
+    let since = Instant::now();
+    for id in &jobs {
+        let log = history.join(id).join("main.out");
+        while !fs::read_to_string(&log).is_ok_and(|s| s.contains("Waiting")) {
+            assert!(
+                since.elapsed() < Duration::from_secs(30),
+                "{}",
+                p.ok(&["logs", id])
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert!(p.ok(&["clean", "--unused"]).contains("busy"));
+    drop(writer);
+    let mut results = jobs.map(work);
+    results.sort_by_key(|r| r["executable_links"].as_u64().unwrap());
+    let [cached, relink] = results;
     assert!(cached.as_object().unwrap().values().all(|n| n == 0));
-    let builds = cache_dirs(&p.dir.join(".easypp-experiments"));
-    fs::remove_file(builds[0].join("build/release/bin/check")).unwrap();
-    let relink = run();
+    assert_eq!(cache_dirs(&history), [cache]);
     assert_eq!(relink["compiler_jobs"], 0);
     assert_eq!(relink["archives"], 0);
     assert_eq!(relink["executable_links"], 1);
@@ -1335,8 +1462,7 @@ fn submissions_share_frozen_executables_and_libraries_but_never_build_outputs() 
     let first = run("one");
     let second = run("two");
     for (bundle, links) in [(&first, 1), (&second, 0)] {
-        let report: serde_json::Value =
-            serde_json::from_slice(&fs::read(bundle.join("build.json")).unwrap()).unwrap();
+        let report = read_json(bundle.join("build.json"));
         assert_eq!(report["work"]["shared_library_links"], links);
     }
     let build = cache_dirs(&history)
@@ -1367,6 +1493,25 @@ fn submissions_share_frozen_executables_and_libraries_but_never_build_outputs() 
             .unwrap()
             .success()
     );
+}
+
+#[test]
+fn first_workspace_link_is_included_in_large_input_verification() {
+    use std::os::unix::fs::MetadataExt;
+    let p = Project::temporary("batch-initial-link");
+    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("data/input", &"x".repeat(1024 * 1024));
+    fs::copy(p.dir.join("data/input"), p.dir.join("data/duplicate")).unwrap();
+    let id = submit(&p, &["--backend", "local", "--release"]);
+    wait(&p, &id, "COMPLETED");
+    let dir = p.dir.join(".easypp-experiments").join(id);
+    let stamps = read_json(dir.join("verified.json"));
+    let meta = dir.join("source/data/input").metadata().unwrap();
+    let stamp = &stamps["data/input"][0];
+    assert_eq!(stamps["data/duplicate"][0], *stamp);
+    assert_eq!(stamp[1], meta.ino());
+    assert_eq!(stamp[3], meta.ctime());
+    assert_eq!(stamp[4], meta.ctime_nsec());
 }
 
 #[test]
@@ -1495,6 +1640,13 @@ int main(void) {
     fs::hard_link(&orphan, cache.join("last-copy")).unwrap();
     p.write("build/preserve", "do not clean ordinary builds");
     p.fails(&["clean", "--dry-run"]);
+    for args in [
+        &["clean", "--unused", "--environment", "local"][..],
+        &["--environment", "hpc", "clean", "--unused", "--dry-run"],
+    ] {
+        assert!(p.fails(args).contains("--environment"));
+        assert!(cache.exists() && orphan.exists());
+    }
     assert!(
         p.ok(&["clean", "--unused", "--dry-run"])
             .contains("Would remove 1 build cache and 1 unreferenced file")
@@ -1668,4 +1820,75 @@ int main(void) {
         data[0]["tasks"][1]["build"],
         original[0]["tasks"][1]["build"]
     );
+}
+
+#[test]
+fn local_source_dependencies_are_frozen_before_submission() {
+    let p = Project::temporary("frozen-source");
+    p.write(
+        "src/bin/check.c",
+        "#include <result.h>\nint main(void) { return RESULT != 42; }\n",
+    )
+    .write("../library/include/result.h", "#include <nested.h>\n")
+    .write(
+        "../library/easypp.conf",
+        "[dependencies]\nnested = {path='../nested'}\n",
+    )
+    .write("../nested/include/nested.h", "#define RESULT 42\n")
+    .write("easypp.conf", "[dependencies]\nlib = {path='../library'}\n");
+    assert!(
+        p.fails(&["submit", "--backend", "local", "--no-provision"])
+            .contains("deps install")
+    );
+    let id = submit(&p, &["--backend", "local", "--release"]);
+    p.remove("../library");
+    p.remove("../nested");
+    wait(&p, &id, "COMPLETED");
+    assert!(p.exists(&format!(
+        ".easypp-experiments/{id}/source/src/thirdparty/.easypp/lib/include/result.h"
+    )));
+}
+
+#[test]
+fn submissions_skip_retired_source_dependencies_and_their_changes() {
+    let p = Project::temporary("retired-source");
+    p.write(
+        "src/bin/check.c",
+        "#include <current.h>\nint main(void){return VALUE != 42;}\n",
+    )
+    .write("../retired/include/old.h", "/* private */\n")
+    .write("../current/include/current.h", "#define VALUE 42\n")
+    .write(
+        "../current/src/thirdparty/.easypp/old/include/old.h",
+        "/* private */\n",
+    )
+    .write("easypp.conf", "[dependencies]\nold={path='../retired'}\n");
+    p.ok(&["deps", "install"]);
+    let retired = "src/thirdparty/.easypp/old/include/old.h";
+    assert!(p.exists(retired));
+    p.write(
+        "easypp.conf",
+        "[dependencies]\ncurrent={path='../current'}\n",
+    );
+    let run = || {
+        let id = submit(&p, &["--backend", "local", "--release"]);
+        wait(&p, &id, "COMPLETED");
+        let dir = format!(".easypp-experiments/{id}");
+        assert!(!p.exists(&format!("{dir}/source/{retired}")));
+        assert!(!p.exists(&format!(
+            "{dir}/source/src/thirdparty/.easypp/current/{retired}"
+        )));
+        fs::read(p.dir.join(dir).join("files.json")).unwrap()
+    };
+    let before = run();
+    p.write(retired, "/* modified while unused */\n");
+    assert_eq!(before, run());
+    p.write("easypp.conf", "")
+        .write("src/bin/check.c", "int main(void){return 0;}\n");
+    let id = submit(&p, &["--backend", "local", "--release"]);
+    wait(&p, &id, "COMPLETED");
+    assert!(!p.exists(&format!(
+        ".easypp-experiments/{id}/source/src/thirdparty/.easypp"
+    )));
+    assert!(p.exists(retired));
 }

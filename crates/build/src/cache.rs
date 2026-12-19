@@ -21,7 +21,7 @@ use easypp_deps::system::{Answers, Snapshot, System};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
@@ -100,6 +100,37 @@ pub struct IncludeIndex {
 }
 
 impl IncludeIndex {
+    /// Adding `pkg/value.h` updates `pkg`, not the include root. Reuse the
+    /// discovery scan so warm builds need neither a tree walk nor source reads.
+    pub(crate) fn nested_include_dirs(
+        &self,
+        root: &Path,
+    ) -> HashMap<PathBuf, Vec<(PathBuf, bool)>> {
+        let mut dirs = HashMap::new();
+        for key in &self.seen {
+            let Some((_, _, tokens)) = self.entries.get(key) else {
+                continue;
+            };
+            let mut parents = Vec::new();
+            for token in tokens {
+                let (name, quoted) = easypp_core::source::include_target(token);
+                if let Some(parent) = Path::new(name).parent()
+                    && !parent.as_os_str().is_empty()
+                    && parent.is_relative()
+                {
+                    parents.push((parent.to_owned(), quoted));
+                }
+            }
+            if !parents.is_empty() {
+                parents.sort_unstable();
+                parents.dedup();
+                let path = Path::new(key);
+                dirs.insert(path.strip_prefix(root).unwrap_or(path).to_owned(), parents);
+            }
+        }
+        dirs
+    }
+
     /// The includes of `path`, from the index if the file is unchanged.
     pub fn includes(
         &mut self,
@@ -134,10 +165,21 @@ impl IncludeIndex {
     }
 }
 
+// A child spawned by another thread can hold a copy of the descriptor
+// until exec. Release the lock when the database closes even in that window.
+struct CacheLock(File);
+
+impl Drop for CacheLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Cache {
     conn: Connection,
     _db: Database,
-    _lock: File,
+    // Drop after both the connection and the database.
+    _lock: CacheLock,
     /// The stored snapshot and its fingerprint, as loaded.
     stored: Option<(u64, Snapshot)>,
     answers: Answers,
@@ -176,8 +218,11 @@ impl Cache {
                 lock_path.display()
             ));
         }
-        lock.try_lock()
-            .map_err(|_| "another easypp is using this project's cache".to_string())?;
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => "another easypp is using this project's cache".into(),
+            fs::TryLockError::Error(e) => format!("cannot lock {}: {e}", lock_path.display()),
+        })?;
+        let lock = CacheLock(lock);
 
         for name in ["easypp.db", "easypp.db-wal", "easypp.db-shm"] {
             match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -206,7 +251,7 @@ impl Cache {
     }
 
     #[cfg(unix)]
-    fn open_db(path: &Path, lock: File) -> Result<Cache, (String, File)> {
+    fn open_db(path: &Path, lock: CacheLock) -> Result<Cache, (String, CacheLock)> {
         let db = match block_on(turso::Builder::new_local(&path.to_string_lossy()).build()) {
             Ok(db) => db,
             Err(e) => return Err((db_err(e), lock)),
@@ -452,6 +497,22 @@ mod tests {
     use easypp_deps::system::{Package, SysDep};
 
     #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "opens a Turso database on the host filesystem")]
+    fn a_duplicate_descriptor_does_not_keep_a_closed_cache_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        // Model another thread spawning a child between fork and exec.
+        let inherited = cache._lock.0.try_clone().unwrap();
+        assert!(Cache::open(dir.path()).is_err());
+        drop(cache);
+        let reopened = Cache::open(dir.path()).unwrap();
+        drop(inherited);
+        assert!(Cache::open(dir.path()).is_err());
+        drop(reopened);
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore = "opens a Turso database on the host filesystem")]
     fn damaged_records_are_misses_even_if_the_json_still_parses() {
         let dir = tempfile::tempdir().unwrap();
@@ -525,6 +586,7 @@ mod tests {
             lib_dirs: vec!["/nonexistent/lib".into()],
             default_lib_dirs: vec!["/nonexistent/lib".into()],
             pc_dirs: vec!["/nonexistent/pc".into()],
+            target_tools: vec!["/nonexistent/cross-pkg-config".into()],
             packages: vec![Package {
                 name: "it's".into(),
                 include_dirs: vec!["/x/y".into()],

@@ -7,6 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use walkdir::{DirEntry, WalkDir};
 
+pub const RUNTIME_DIR: &str = ".easypp-runtime";
 pub const BUILD_DIR: &str = "build";
 pub const FIRMWARE_DIR: &str = "src/firmware";
 pub const KERNEL_DIR: &str = "src/kernel-module";
@@ -131,6 +132,10 @@ pub fn find_root(start: &Path) -> Result<PathBuf, String> {
         .into())
 }
 
+fn is_hidden(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
+}
+
 /// Direct children of `dir`, sorted, skipping hidden entries. Empty if `dir` is missing.
 pub fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     let Ok(read) = fs::read_dir(dir) else {
@@ -138,21 +143,36 @@ pub fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     };
     let mut entries: Vec<PathBuf> = read
         .filter_map(|e| e.ok())
-        .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
+        .filter(|e| !is_hidden(&e.file_name()))
         .map(|e| e.path())
         .collect();
     entries.sort();
     entries
 }
 
-// Follow source aliases, skipping cycles only on the current ancestry chain.
-fn files(dir: &Path, hidden: bool) -> impl Iterator<Item = DirEntry> + use<> {
+// Follow source aliases, detecting cycles only on the current ancestry chain.
+fn entries(dir: &Path, hidden: bool) -> impl Iterator<Item = walkdir::Result<DirEntry>> + use<> {
     WalkDir::new(dir)
         .min_depth(1)
         .follow_links(true)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(move |e| hidden || !e.file_name().as_encoded_bytes().starts_with(b"."))
+        .filter_entry(move |e| hidden || !is_hidden(e.file_name()))
+}
+
+/// Return visible non-directory entries, preserving traversal errors for
+/// callers that need a complete record of the tree.
+pub fn walk_checked(dir: &Path) -> impl Iterator<Item = std::io::Result<PathBuf>> + use<> {
+    entries(dir, false).filter_map(|entry| match entry {
+        Ok(entry) => (!entry.file_type().is_dir()).then(|| Ok(entry.into_path())),
+        // WalkDir resolves symlinks before filter_entry sees their names.
+        Err(e) if e.path().and_then(Path::file_name).is_some_and(is_hidden) => None,
+        Err(e) => Some(Err(std::io::Error::other(e))),
+    })
+}
+
+fn files(dir: &Path, hidden: bool) -> impl Iterator<Item = DirEntry> + use<> {
+    entries(dir, hidden)
         .flatten()
         .filter(|e| e.file_type().is_file())
 }

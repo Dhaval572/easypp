@@ -1,8 +1,8 @@
 //! Discovers installed dependencies and plans framework code generation.
 
+pub use easypp_provision::{conan, dependency};
+
 pub mod codegen;
-pub mod conan;
-pub mod dependency;
 pub mod gettext;
 pub mod glib;
 pub mod grammar;

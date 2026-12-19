@@ -623,20 +623,19 @@ dependencies = [
  "easypp-build",
  "easypp-core",
  "easypp-deps",
+ "easypp-experiments",
  "easypp-hpc",
+ "easypp-packaging",
  "easypp-platforms",
+ "easypp-runner",
  "include_dir",
- "libc",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
- "tar",
  "tempfile",
  "tera",
  "toml",
- "windows-sys 0.61.2",
- "zstd",
 ]
 
 [[package]]
@@ -673,10 +672,29 @@ name = "easypp-deps"
 version = "0.1.0"
 dependencies = [
  "easypp-core",
+ "easypp-provision",
  "quick-xml",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "easypp-experiments"
+version = "0.1.0"
+dependencies = [
+ "easypp-build",
+ "easypp-core",
+ "easypp-hpc",
+ "easypp-provision",
+ "libc",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "zstd",
 ]
 
 [[package]]
@@ -692,7 +710,20 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
- "toml_edit",
+]
+
+[[package]]
+name = "easypp-packaging"
+version = "0.1.0"
+dependencies = [
+ "easypp-build",
+ "easypp-core",
+ "easypp-deps",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
@@ -704,6 +735,31 @@ dependencies = [
  "serde",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "easypp-provision"
+version = "0.1.0"
+dependencies = [
+ "easypp-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml_edit",
+]
+
+[[package]]
+name = "easypp-runner"
+version = "0.1.0"
+dependencies = [
+ "easypp-build",
+ "easypp-core",
+ "easypp-deps",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

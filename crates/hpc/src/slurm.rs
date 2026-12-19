@@ -2,7 +2,7 @@
 use crate::config::{Config, Profile};
 use crate::hpc::replay_stack;
 use crate::{objects, progress};
-use easypp_core::{generated, ui};
+use easypp_core::{generated, options::Options, ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
@@ -29,6 +29,14 @@ const JOB: &str = "EASYPP_SLURM_LAUNCHED";
 const ALLOCATING: &str = "EASYPP_SLURM_ALLOCATING";
 const MPI_TYPE: &str = "EASYPP_SLURM_MPI_TYPE";
 const EASYBUILD_PREFIX: &str = "EASYPP_SLURM_EASYBUILD_PREFIX";
+
+// Site login scripts may set their own default before the worker starts.
+fn preserve_easybuild_prefix(command: &mut Command) {
+    command.env_remove(EASYBUILD_PREFIX);
+    if let Some(prefix) = env::var_os("EASYBUILD_PREFIX").filter(|prefix| !prefix.is_empty()) {
+        command.env(EASYBUILD_PREFIX, prefix);
+    }
+}
 
 impl Profile {
     fn resources(&self, command: &mut Command) -> Result<(), String> {
@@ -58,7 +66,7 @@ impl Profile {
         ui::status(
             "Allocating",
             &format!(
-                "Slurm resources from hpc.conf ({} node(s), {tasks} task(s), {} CPU(s) per task)",
+                "Slurm resources ({} node(s), {tasks} task(s), {} CPU(s) per task)",
                 self.nodes, self.cpus_per_task
             ),
         );
@@ -89,8 +97,9 @@ pub struct Prepared {
 
 impl Prepared {
     fn read(path: &Path) -> Result<Self, String> {
-        let data = fs::read(path).map_err(|e| format!("cannot read the Slurm launch plan: {e}"))?;
-        serde_json::from_slice(&data).map_err(|e| format!("invalid Slurm launch plan: {e}"))
+        let data = generated::read_text(path)
+            .map_err(|e| format!("cannot read the Slurm launch plan: {e}"))?;
+        serde_json::from_str(&data).map_err(|e| format!("invalid Slurm launch plan: {e}"))
     }
 
     fn verify(&self, staging: &Path) -> Result<(), String> {
@@ -98,12 +107,13 @@ impl Prepared {
             .executable
             .strip_prefix(staging)
             .map_err(|_| "executable outside the launch directory")?;
-        let mut verified = objects::Verified::load(staging);
+        let mut verified = objects::Verified::load(staging, staging);
         self.verify_files(staging, exe, |file, relative| {
             verified.digest(file, relative).map(|(hash, _)| hash)
-        })?;
+        })
+        .map_err(|e| e.to_string())?;
         verified
-            .save(staging)
+            .save()
             .map_err(|e| format!("cannot record verified launch files: {e}"))
     }
 
@@ -112,22 +122,41 @@ impl Prepared {
         staging: &Path,
         exe: &Path,
         mut digest: impl FnMut(&Path, &Path) -> io::Result<String>,
-    ) -> Result<(), String> {
+    ) -> io::Result<()> {
         if exe.parent() != Some(Path::new("bin")) || !self.sha256.contains_key(exe) {
-            return Err("untracked executable in launch plan".into());
+            return Err(io::Error::other("untracked executable in launch plan"));
         }
-        for (relative, expected) in &self.sha256 {
-            let file = staging.join(relative);
-            if !relative
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-                || !digest(&file, relative).is_ok_and(|hash| hash == *expected)
-            {
-                return Err(format!(
-                    "launch file failed SHA-256 verification: {}",
-                    file.display()
-                ));
+        // The loader and XDG search these directories. An extra file can
+        // change the program even if every recorded hash still matches.
+        let mut pending = vec![PathBuf::new()];
+        let mut seen = 0;
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(staging.join(&dir))? {
+                let entry = entry?;
+                let relative = dir.join(entry.file_name());
+                if dir.as_os_str().is_empty()
+                    && !matches!(relative.to_str(), Some("bin" | "lib" | "gen"))
+                {
+                    continue;
+                }
+                if entry.file_type()?.is_dir() {
+                    pending.push(relative);
+                    continue;
+                }
+                let expected = self.sha256.get(&relative).ok_or_else(|| {
+                    io::Error::other(format!("untracked launch file: {}", relative.display()))
+                })?;
+                if !digest(&entry.path(), &relative).is_ok_and(|hash| hash == *expected) {
+                    return Err(io::Error::other(format!(
+                        "launch file failed SHA-256 verification: {}",
+                        entry.path().display()
+                    )));
+                }
+                seen += 1;
             }
+        }
+        if seen != self.sha256.len() {
+            return Err(io::Error::other("missing file in launch directory"));
         }
         Ok(())
     }
@@ -136,8 +165,7 @@ impl Prepared {
 /// Archived plans retain the absolute path from the compute node. Only
 /// read files under the supplied directory, ignoring the old digest cache.
 pub fn verify_archived_launch(staging: &Path, expected: &str) -> io::Result<()> {
-    let file = generated::open_generated(&staging.join(PLAN_FILE))?;
-    let plan: Prepared = serde_json::from_reader(io::BufReader::new(file))?;
+    let plan = Prepared::read(&staging.join(PLAN_FILE)).map_err(io::Error::other)?;
     let name = plan
         .executable
         .file_name()
@@ -151,7 +179,6 @@ pub fn verify_archived_launch(staging: &Path, expected: &str) -> io::Result<()> 
     plan.verify_files(staging, &exe, |path, _| {
         generated::digest_file(generated::open_generated(path)?)
     })
-    .map_err(io::Error::other)
 }
 
 // Freeze under the build lock. Never link to mutable linker outputs.
@@ -171,20 +198,23 @@ fn snapshot(
             snapshot(base, staging, store, &entry?.path(), hashes)?;
         }
     } else if meta.is_file() {
-        fs::create_dir_all(dest.parent().unwrap())?;
-        // A cancelled preparer can leave read-only files without a published plan.
-        if dest.try_exists()? {
-            fs::remove_file(&dest)?;
-        }
+        generated::ensure_directory(dest.parent().unwrap())?;
         let hash = if let Some(store) = store {
+            // A cancelled preparer can leave read-only files without a published plan.
+            if let Err(error) = generated::remove_file(&dest)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(error);
+            }
             objects::freeze(store, source, &dest)?.0
         } else {
-            fs::copy(source, &dest)?;
-            fs::set_permissions(
-                &dest,
-                fs::Permissions::from_mode(meta.permissions().mode() & 0o500),
-            )?;
-            generated::digest(&dest)?
+            let (mut input, meta) = generated::open_generated_with_metadata(source)?;
+            let mut output = generated::create_output(&dest)?;
+            io::copy(&mut input, &mut output)?;
+            output.set_permissions(fs::Permissions::from_mode(
+                meta.permissions().mode() & 0o500,
+            ))?;
+            generated::digest_file(generated::open_generated(&dest)?)?
         };
         hashes.insert(relative.to_owned(), hash);
     } else {
@@ -194,6 +224,50 @@ fn snapshot(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn test_plan(staging: &Path, sha256: BTreeMap<PathBuf, String>) -> Prepared {
+    Prepared {
+        executable: staging.join("bin/run"),
+        sha256,
+        qml: false,
+        mpi: false,
+        modules: vec![],
+        module_path: None,
+    }
+}
+
+#[test]
+fn launch_rejects_untracked_runtime_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path();
+    let executable = staging.join("bin/run");
+    fs::create_dir(staging.join("bin")).unwrap();
+    fs::write(&executable, "program").unwrap();
+    let hash = generated::digest(&executable).unwrap();
+    let plan = test_plan(staging, BTreeMap::from([("bin/run".into(), hash.clone())]));
+    fs::write(staging.join(PLAN_FILE), serde_json::to_vec(&plan).unwrap()).unwrap();
+    plan.verify(staging).unwrap();
+    for extra in ["lib/stale.so", "gen/share/translations/stale.mo"] {
+        let file = staging.join(extra);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "left over").unwrap();
+        assert!(plan.verify(staging).unwrap_err().contains(extra));
+        assert!(verify_archived_launch(staging, &hash).is_err());
+        fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn launch_plan_rejects_a_symlink_to_another_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("record.json");
+    let path = dir.path().join(PLAN_FILE);
+    let plan = test_plan(dir.path(), BTreeMap::new());
+    fs::write(&record, serde_json::to_vec(&plan).unwrap()).unwrap();
+    std::os::unix::fs::symlink(&record, &path).unwrap();
+    assert!(Prepared::read(&path).is_err());
 }
 
 #[test]
@@ -211,14 +285,7 @@ fn shared_runtime_data_is_verified_again_after_replacement() {
         let staging = dir.path().join(name);
         let mut sha256 = BTreeMap::new();
         snapshot(&base, &staging, Some(&store), &base, &mut sha256).unwrap();
-        let plan = Prepared {
-            executable: staging.join("bin/run"),
-            sha256,
-            qml: false,
-            mpi: false,
-            modules: vec![],
-            module_path: None,
-        };
+        let plan = test_plan(&staging, sha256);
         plan.verify(&staging).unwrap();
         (staging, plan)
     };
@@ -240,6 +307,21 @@ fn shared_runtime_data_is_verified_again_after_replacement() {
             .contains("gen/share/large.dat")
     );
     second.verify(&b).unwrap();
+    // Even an identical file with a cached digest must stay inside the bundle.
+    let moved = dir.path().join("moved");
+    fs::rename(b.join("gen"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, b.join("gen")).unwrap();
+    assert!(second.verify(&b).is_err());
+    assert!(
+        snapshot(
+            &base,
+            &b,
+            Some(&store),
+            &base.join(data),
+            &mut BTreeMap::new()
+        )
+        .is_err()
+    );
 }
 
 pub fn save(
@@ -248,6 +330,7 @@ pub fn save(
     libraries: impl Iterator<Item = PathBuf>,
     mpi: bool,
     qml: bool,
+    record_build: impl FnOnce(&Path, &str) -> Result<(), String>,
 ) -> Result<bool, String> {
     let Some(path) = plan_path(root, "prepare")?.or_else(|| local_plan(root)) else {
         return Ok(false);
@@ -270,8 +353,15 @@ pub fn save(
         snapshot(base, staging, store.as_deref(), &file, &mut sha256)
             .map_err(|e| format!("cannot stage {} for Slurm: {e}", file.display()))?;
     }
+    let relative = executable.strip_prefix(base).unwrap();
+    if store.is_some() {
+        // Publish provenance before the plan makes this bundle available
+        // to other tasks. Use the digest of the copy they will run.
+        let hash = sha256.get(relative).ok_or("missing staged executable")?;
+        record_build(staging, hash)?;
+    }
     let plan = Prepared {
-        executable: staging.join(executable.strip_prefix(base).unwrap()),
+        executable: staging.join(relative),
         sha256,
         qml,
         mpi,
@@ -418,7 +508,7 @@ fn plan_path(root: &Path, phase: &str) -> Result<Option<PathBuf>, String> {
 
 // Query Slurm without creating a job step. Some versions list PMIx versions
 // on a separate line on stderr, alongside the unversioned plugin.
-fn mpi_plugin(configured: Option<&str>) -> Result<String, String> {
+fn mpi_plugin(configured: Option<&str>, environment: Option<&str>) -> Result<String, String> {
     let output = Command::new("srun")
         .arg("--mpi=list")
         .env_remove("SLURM_MPI_TYPE")
@@ -439,7 +529,15 @@ fn mpi_plugin(configured: Option<&str>) -> Result<String, String> {
     let requested = configured.filter(|v| *v != "auto").or(inherited
         .as_deref()
         .filter(|v| !v.is_empty() && *v != "auto"));
-    choose_plugin(requested, &listing)
+    choose_plugin(requested, &listing).map_err(|error| {
+        let setting = match environment {
+            Some(name) if name != "local" => {
+                format!("mpi under [environment.{name}.slurm] in easypp.conf")
+            }
+            _ => "SLURM_MPI_TYPE".to_owned(),
+        };
+        format!("{error} Choose a plugin from srun --mpi=list and set {setting}.")
+    })
 }
 
 fn choose_plugin(requested: Option<&str>, listing: &str) -> Result<String, String> {
@@ -452,10 +550,14 @@ fn choose_plugin(requested: Option<&str>, listing: &str) -> Result<String, Strin
     };
     let plugin = match requested {
         Some(name) if !matches!(name, "none" | "list") && available(name) => name,
-        Some(name) => return Err(format!("Slurm MPI plugin {name} is unavailable for MPI launch. Check srun --mpi=list and [slurm] mpi.")),
+        Some(name) => {
+            return Err(format!(
+                "Slurm MPI plugin {name} is unavailable for MPI launch."
+            ));
+        }
         None if available("pmix") => "pmix",
         None if available("pmi2") => "pmi2",
-        None => return Err("Slurm lists neither pmix nor pmi2. Choose a plugin from srun --mpi=list in [slurm] mpi.".into()),
+        None => return Err("Slurm lists neither pmix nor pmi2.".into()),
     };
     Ok(plugin.to_owned())
 }
@@ -492,19 +594,22 @@ fn in_task_step() -> bool {
         && (env::var_os("PMIX_RANK").is_some() || env::var_os("PMI_RANK").is_some())
 }
 
-pub fn configured(root: &Path) -> Result<bool, String> {
-    Ok(job_id().is_some() || Config::read(root)?.is_some_and(|c| c.slurm.is_some()))
+pub fn configured(root: &Path, environment: Option<&str>) -> Result<bool, String> {
+    Ok(job_id().is_some() || Config::read(root, environment)?.slurm.is_some())
 }
 
-pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
+/// Release the project lock before waiting for a child that must build here.
+/// A local build keeps the lock it used to select its environment.
+pub fn run(root: &Path, force: bool, opts: &mut Options) -> Result<Option<ExitStatus>, String> {
     let Some(job) = job_id() else {
         if env::var_os(ALLOCATING).is_some() {
             return Err("salloc started easypp without a Slurm job ID".into());
         }
-        if let Some(profile) = Config::read(root)?
-            .and_then(|config| config.slurm)
+        if let Some(profile) = Config::read(root, opts.environment.as_deref())?
+            .slurm
             .or_else(|| force.then(Profile::default))
         {
+            opts.release_project();
             return profile.allocate(&current_program()?).map(Some);
         }
         return Ok(None);
@@ -514,9 +619,11 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         return Ok(None);
     }
 
-    let profile = Config::read(root)?
-        .and_then(|config| config.slurm)
+    let profile = Config::read(root, opts.environment.as_deref())?
+        .slurm
         .unwrap_or_default();
+    opts.release_project();
+    let environment = opts.environment.as_deref();
     let program = current_program()?;
     let temporary;
     let bundle = experiment_bundle(root);
@@ -532,8 +639,9 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
     };
     let plan_path = staging.join(PLAN_FILE);
     let cpus = cpus_per_task();
-    // Serial targets need no MPI plugin. Defer errors until we know the target.
-    let mpi_type = mpi_plugin(profile.mpi.as_deref());
+    // New builds need the plugin for MPI discovery. Array tasks reusing a
+    // serial plan can skip srun --mpi=list entirely.
+    let mpi_type = std::cell::LazyCell::new(|| mpi_plugin(profile.mpi.as_deref(), environment));
     {
         // Only a new execution class needs a build. Release the lock before
         // launching so independently scheduled array tasks can overlap.
@@ -568,9 +676,12 @@ pub fn run(root: &Path, force: bool) -> Result<Option<ExitStatus>, String> {
         .min(cpus);
     // Use srun's environment interface so existing and edited launchers
     // receive the same defaults and can override them with explicit flags.
-    if plan.mpi {
-        launch.env("SLURM_MPI_TYPE", mpi_type?);
-    }
+    let plugin = if plan.mpi {
+        mpi_type.as_deref().map_err(Clone::clone)?
+    } else {
+        "none"
+    };
+    launch.env("SLURM_MPI_TYPE", plugin);
     if let Some(binding) = profile.cpu_bind {
         launch.env("SLURM_CPU_BIND", binding);
     }
@@ -622,11 +733,8 @@ fn prepare_step(
         .env(MPI_TYPE, mpi_type.as_deref().unwrap_or("none"))
         .env_remove("PMI_RANK")
         .env_remove("PMIX_RANK")
-        .env_remove(EASYBUILD_PREFIX)
         .env_remove("BASH_ENV");
-    if let Some(prefix) = env::var_os("EASYBUILD_PREFIX").filter(|prefix| !prefix.is_empty()) {
-        prepare.env(EASYBUILD_PREFIX, prefix);
-    }
+    preserve_easybuild_prefix(&mut prepare);
     if env::var_os("LMOD_CMD").is_none_or(|value| value.is_empty()) {
         prepare.args(["bash", "--login", "-c", "exec \"$@\"", "easypp-slurm"]);
     }
@@ -671,4 +779,30 @@ fn launcher(root: &Path, batch: bool) -> Result<Command, String> {
     }
     bash.arg(path);
     Ok(bash)
+}
+
+#[test]
+fn staging_rejects_a_redirected_source_parent_with_or_without_a_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("build");
+    let other = dir.path().join("other");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("run"), "data").unwrap();
+    std::os::unix::fs::symlink(other, base.join("bin")).unwrap();
+    let store = objects::open(dir.path()).unwrap();
+    for storage in [None, Some(store.as_path())] {
+        let staging = dir.path().join("stage");
+        assert!(
+            snapshot(
+                &base,
+                &staging,
+                storage,
+                &base.join("bin/run"),
+                &mut BTreeMap::new()
+            )
+            .is_err()
+        );
+        assert!(!staging.join("bin/run").exists());
+    }
 }

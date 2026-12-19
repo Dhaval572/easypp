@@ -6,8 +6,12 @@ use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error as _},
 };
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
+
+mod sources;
+pub use sources::{Sources, read_with_libraries};
 
 pub const FILE: &str = "easypp.conf";
 
@@ -17,6 +21,14 @@ pub struct Configuration {
     pub version: Option<String>,
     pub dependency_manager: Option<DependencyManagerKind>,
     #[serde(default)]
+    pub environment: BTreeMap<String, Environment>,
+    #[serde(default)]
+    pub packages: Packages,
+    #[serde(default)]
+    pub target: BTreeMap<String, TargetPackages>,
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, SourceDependency>,
+    #[serde(default)]
     pub soap: Vec<SoapBinding>,
     #[serde(default)]
     pub exclude: Vec<SourcePattern>,
@@ -24,7 +36,184 @@ pub struct Configuration {
     pub compile: Vec<CompileRule>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SourceDependency {
+    pub git: Option<String>,
+    pub tag: Option<String>,
+    #[serde(default, deserialize_with = "commit_pin")]
+    pub rev: Option<String>,
+    pub path: Option<PathBuf>,
+    #[serde(default)]
+    pub files: BTreeSet<String>,
+}
+
+// Use the same identity for declarations, cached records and transitive pins.
+fn commit_pin<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let mut pin = Option::<String>::deserialize(input)?;
+    if let Some(id) = &mut pin {
+        id.make_ascii_lowercase();
+    }
+    Ok(pin)
+}
+
+pub const MANAGED_SOURCES: &str = "src/thirdparty/.easypp";
+
+impl Configuration {
+    /// Only declared packages participate, even if an old checkout is cached.
+    pub fn vendors(&self, root: &Path) -> Vec<PathBuf> {
+        let mut dirs = layout::sorted_entries(&root.join(layout::THIRDPARTY_DIR));
+        dirs.extend(
+            self.dependencies
+                .keys()
+                .map(|name| root.join(MANAGED_SOURCES).join(name)),
+        );
+        dirs.retain(|dir| dir.is_dir());
+        dirs
+    }
+}
+
+pub fn is_commit_id(id: &str) -> bool {
+    id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn is_source_name(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        && !name.ends_with('.')
+}
+
+fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static str> {
+    if !is_source_name(name) {
+        return Err("expected a single library name");
+    }
+    if source
+        .files
+        .iter()
+        .any(|file| file.is_empty() || file.starts_with('.') || file.contains(['/', '\\', ':']))
+    {
+        return Err("files must name visible top-level files or directories");
+    }
+    if source
+        .path
+        .as_ref()
+        .is_some_and(|p| p.as_os_str().is_empty())
+    {
+        return Err("path cannot be empty");
+    }
+    if let Some(url) = &source.git {
+        if !(url.starts_with("https://")
+            || url.starts_with("file://")
+            || Path::new(url).is_absolute()
+            || url.starts_with("./")
+            || url.starts_with("../"))
+            || url.contains(['\n', '\r', '\0'])
+            || url.strip_prefix("https://").is_some_and(|s| {
+                s.split('/')
+                    .next()
+                    .is_none_or(|host| host.is_empty() || host.contains('@'))
+            })
+        {
+            return Err("use a credential-free HTTPS Git URL or a local Git repository path");
+        }
+        if source.tag.is_none() && source.rev.is_none() {
+            return Err("git requires a tag or a full commit ID in rev");
+        }
+        if let Some(tag) = &source.tag
+            && (tag.is_empty()
+                || tag.starts_with('-')
+                || tag.contains("..")
+                || !tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"./_+-".contains(&b)))
+        {
+            return Err("invalid Git tag");
+        }
+        if let Some(rev) = &source.rev
+            && !is_commit_id(rev)
+        {
+            return Err("rev must be a full Git commit ID");
+        }
+    } else if source.path.is_none() || source.rev.is_some() || source.tag.is_some() {
+        return Err("use path for a local dependency or git with tag or rev");
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum TestRunner {
+    Native,
+    Reframe,
+}
+
+/// A missing package list inherits the native defaults. An explicit table replaces them.
+#[derive(Default, Deserialize)]
+pub struct Environment {
+    pub packages: Option<Packages>,
+    pub test_runner: Option<TestRunner>,
+    // The Linux HPC crate owns the detailed schemas and validation of these tables.
+    #[serde(flatten)]
+    pub settings: toml::Table,
+}
+
+pub const ENVIRONMENT: &str = "EASYPP_ENVIRONMENT";
+
+/// None preserves automatic discovery in projects without profiles.
+/// "local" explicitly selects project defaults without cluster discovery.
+pub fn select_environment(
+    root: &Path,
+    requested: Option<&str>,
+    slurm: bool,
+) -> Result<Option<String>, String> {
+    let profiles = read(root)?.environment;
+    let variable = std::env::var(ENVIRONMENT).ok();
+    let requested = requested.or(variable.as_deref());
+    let cluster = slurm
+        || cfg!(target_os = "linux")
+            && (std::env::var_os("SLURM_JOB_ID").is_some_and(|s| !s.is_empty())
+                || std::env::var_os("LMOD_CMD").is_some_and(|s| Path::new(&s).is_absolute()));
+    let name = match requested {
+        Some(name) => name,
+        None if profiles.is_empty() => return Ok(None),
+        None if cluster && profiles.contains_key("hpc") => "hpc",
+        None => "local",
+    };
+    if name != "local" && !profiles.contains_key(name) {
+        return Err(format!("unknown environment {name:?} in easypp.conf"));
+    }
+    Ok(Some(name.to_owned()))
+}
+
+impl Configuration {
+    fn apply_environment(&mut self, name: Option<&str>) -> Result<(), String> {
+        if let Some(name) = name {
+            let profile = self
+                .environment
+                .get_mut(name)
+                .ok_or_else(|| format!("unknown environment {name:?} in easypp.conf"))?;
+            if let Some(packages) = &mut profile.packages {
+                self.packages = std::mem::take(packages);
+                self.dependency_manager = None;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub type Packages = BTreeMap<DependencyManagerKind, Vec<String>>;
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetPackages {
+    pub packages: Packages,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
 #[serde(rename_all = "lowercase")]
 pub enum DependencyManagerKind {
     #[default]
@@ -32,6 +221,7 @@ pub enum DependencyManagerKind {
     Conan,
     Vcpkg,
     Spack,
+    Mxe,
 }
 
 #[derive(Debug)]
@@ -122,24 +312,37 @@ fn read_file<T: Default + DeserializeOwned>(path: &Path) -> Result<T, String> {
     toml::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))
 }
 
-pub fn library_compile_rules(root: &Path, library: &Path) -> Result<Vec<CompileRule>, String> {
-    #[derive(Default, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct LibraryConfiguration {
-        #[serde(default)]
-        compile: Vec<CompileRule>,
+fn validate_sources(
+    path: &Path,
+    dependencies: &BTreeMap<String, SourceDependency>,
+) -> Result<(), String> {
+    for (name, source) in dependencies {
+        validate_source(name, source)
+            .map_err(|e| format!("{}: dependencies.{name}: {e}", path.display()))?;
     }
-
-    let mut configuration: LibraryConfiguration = read_file(&root.join(library).join(FILE))?;
-    for rule in &mut configuration.compile {
-        rule.scope = library.to_path_buf();
-    }
-    Ok(configuration.compile)
+    Ok(())
 }
 
 pub fn read(root: &Path) -> Result<Configuration, String> {
     let path = root.join(FILE);
     let configuration: Configuration = read_file(&path)?;
+    validate_sources(&path, &configuration.dependencies)?;
+    for (name, profile) in &configuration.environment {
+        if !is_source_name(name) || name == "local" {
+            return Err(format!(
+                "{}: invalid or reserved environment name {name:?}",
+                path.display()
+            ));
+        }
+        for (key, value) in &profile.settings {
+            if !matches!(key.as_str(), "lmod" | "easybuild" | "slurm") || !value.is_table() {
+                return Err(format!(
+                    "{}: invalid environment.{name}.{key} section",
+                    path.display()
+                ));
+            }
+        }
+    }
     if let Some(version) = &configuration.version
         && (version.split('.').count() > 4
             || !version.split('.').all(|part| {

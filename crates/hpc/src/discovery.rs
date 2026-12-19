@@ -1,11 +1,11 @@
 //! Find Lmod modules that can supply unresolved headers and tools.
 
-use crate::config::valid_name;
+use crate::config::{Config, Discovery, valid_name};
 use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
 use crate::progress;
-use easypp_core::{layout::ExecutableSelection, ui};
-use easypp_deps::requirements::{self, Probe, Requirement};
+use easypp_core::{options::Options, ui};
+use easypp_deps::requirements::{Probe, Requirement};
 use easypp_deps::system::System;
 use std::collections::BTreeSet;
 use std::env;
@@ -19,8 +19,15 @@ pub fn probe_headers<'a>(
     headers: &'a [String],
     link: bool,
     diagnose: Option<&str>,
+    cache: bool,
 ) -> Result<Vec<&'a str>, String> {
-    let system = System::detect(None);
+    // Share discovery with the following native build. Speculative module
+    // candidates still get fresh detection and a real compile/link check.
+    let system = if cache && !link {
+        System::detect_cached_host()
+    } else {
+        System::detect(None)
+    };
     let scratch = link
         .then(tempfile::tempdir)
         .transpose()
@@ -58,15 +65,11 @@ pub(super) fn resolve(
     root: &Path,
     lmod: &OsStr,
     environment: Environment,
-    executables: &ExecutableSelection,
-    verbose: bool,
-    provision: bool,
-) -> Result<(Environment, Vec<String>), String> {
-    let requirements = requirements::for_project(root, executables)?;
+    requirements: &[Requirement],
+    opts: &Options,
+) -> Result<(Environment, Discovery), String> {
+    let (verbose, provision) = (opts.verbose, opts.provision);
     let pmix = crate::slurm::uses_pmix();
-    if requirements.is_empty() {
-        return Ok((environment, Vec::new()));
-    }
     let program = env::current_exe().map_err(|error| format!("cannot locate easypp: {error}"))?;
     let probe =
         |environment: &Environment, pending: &BTreeSet<usize>, candidate: Option<(usize, &str)>| {
@@ -84,8 +87,19 @@ pub(super) fn resolve(
             } else {
                 let mut command = environment.command(&program);
                 command.current_dir(root).arg("hpc-probe");
+                if easypp_deps::dependency::kind() != easypp_deps::dependency::Kind::None {
+                    command.arg("--managed");
+                    if let Some(name) = &opts.environment {
+                        command.arg("--environment").arg(name);
+                    }
+                    if opts.release {
+                        command.arg("--release");
+                    }
+                }
                 if candidate.is_some() {
                     command.arg("--link");
+                } else if !opts.cache {
+                    command.arg("--no-cache");
                 }
                 if let Some(header) = diagnose {
                     command.arg(format!("--diagnose={header}"));
@@ -147,15 +161,21 @@ pub(super) fn resolve(
     let (available, _) = probe(&environment, &missing, None)?;
     missing.retain(|index| !available.contains(index));
     if missing.is_empty() {
-        return Ok((environment, Vec::new()));
+        return Ok((environment, Discovery::default()));
     }
 
+    // Only fingerprint a stack when a missing dependency needs a search.
+    let name = opts.named_environment();
+    let mut discovery = Discovery {
+        inputs: Config::read(root, name)?.inputs(root, name)?,
+        ..Discovery::default()
+    };
     let mut active = environment.clone();
     if let Some(path) = crate::hpc::easybuild_prefix(&active)
         .map(|prefix| prefix.join("modules/all"))
         .filter(|path| path.is_dir())
     {
-        active = active.apply(lmod, [OsStr::new("use"), path.as_os_str()], false)?;
+        active = active.use_first(lmod, &path)?;
     }
     let trace = |message: std::fmt::Arguments<'_>| {
         if verbose {
@@ -163,7 +183,6 @@ pub(super) fn resolve(
         }
     };
     let mut adopted = false;
-    let mut recipes = Vec::new();
     let mut modules = catalog(&active, lmod)?;
     while !missing.is_empty() {
         let mut ambiguity = None;
@@ -185,7 +204,7 @@ pub(super) fn resolve(
             for module in visible {
                 let reject =
                     |why: &str| trace(format_args!("rejecting {module} for {label}: {why}"));
-                let proposed = match active.load(lmod, module, true) {
+                let proposed = match active.load(lmod, &[module], true) {
                     Ok(env) => env,
                     Err(reason) => {
                         reject(&reason);
@@ -225,8 +244,17 @@ pub(super) fn resolve(
                     .iter()
                     .map(|(name, _, _)| name.as_str())
                     .collect();
+                let advice = if matches!(requirement.probe, Probe::Header(_))
+                    && let Some(loaded) = active.loaded().find(|name| names.contains(name))
+                {
+                    format!(
+                        "{loaded} is already loaded, but the header probe only succeeded after reloading it. Check whether .env or --env overrides PKG_CONFIG_PATH or CPATH."
+                    )
+                } else {
+                    "Load one module or list it in the selected easypp.conf environment.".into()
+                };
                 ambiguity = Some(format!(
-                    "Several Lmod modules supply {label}. Load one of {} or list it in hpc.conf.",
+                    "Several Lmod modules supply {label}: {}. {advice}",
                     names.join(", ")
                 ));
             } else if !requirement.families.is_empty() {
@@ -236,6 +264,7 @@ pub(super) fn resolve(
                 ));
             }
         }
+        let mut installed_recipe = None;
         let (module, proposed, found) = if let Some(selected) = selected {
             selected
         } else {
@@ -266,12 +295,9 @@ pub(super) fn resolve(
                     };
                     easybuild.install(&recipe)?;
                     let proposed = active
-                        .apply(
-                            lmod,
-                            [OsStr::new("use"), easybuild.module_path().as_os_str()],
-                            false,
-                        )?
-                        .load(lmod, &recipe.module, false)?;
+                        .clone()
+                        .use_first(lmod, &easybuild.module_path())?
+                        .load(lmod, &[&recipe.module], false)?;
                     let (found, details) =
                         probe(&proposed, &missing, Some((index, &recipe.module)))?;
                     if !found.contains(&index) {
@@ -286,7 +312,7 @@ pub(super) fn resolve(
                         recipe.name
                     ));
                     installed = Some((recipe.module, proposed, found));
-                    recipes.push(recipe.name);
+                    installed_recipe = Some(recipe.name);
                     break;
                 }
             }
@@ -303,6 +329,20 @@ pub(super) fn resolve(
             installed
         };
         ui::status("Loading", &module);
+        // An Lmod load may bring in several prerequisites and resolve more
+        // than one missing header. Replay the whole group for any of them.
+        let labels: BTreeSet<_> = found.iter().map(|&i| requirements[i].label()).collect();
+        for name in proposed
+            .loaded()
+            .filter(|name| !active.loaded().any(|old| old == *name))
+        {
+            discovery.modules.push(name.to_owned());
+            discovery.supplies.insert(name.to_owned(), labels.clone());
+        }
+        if let Some(recipe) = installed_recipe {
+            discovery.supplies.insert(recipe.clone(), labels);
+            discovery.recipes.push(recipe);
+        }
         let paths_changed = active.get("MODULEPATH") != proposed.get("MODULEPATH");
         active = proposed;
         adopted = true;
@@ -312,7 +352,7 @@ pub(super) fn resolve(
             modules = catalog(&active, lmod)?;
         }
     }
-    Ok((if adopted { active } else { environment }, recipes))
+    Ok((if adopted { active } else { environment }, discovery))
 }
 
 fn trace_details(details: &str) {

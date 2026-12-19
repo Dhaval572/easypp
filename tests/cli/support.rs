@@ -6,6 +6,12 @@ pub(super) struct Project {
     pub(super) dir: PathBuf,
 }
 
+pub(super) fn read_json(path: impl AsRef<Path>) -> serde_json::Value {
+    let path = path.as_ref();
+    let data = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_slice(&data).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
 pub(super) fn example_path(path: &str) -> PathBuf {
     std::env::var_os("EASYPP_EXAMPLES_DIR")
         .map(PathBuf::from)
@@ -89,6 +95,33 @@ impl Project {
             .unwrap()
     }
 
+    /// Host discovery is shared only for a toolchain without project-specific flags.
+    pub(super) fn cached_toolchain(&self) -> Command {
+        let mut command = Command::new(easypp());
+        for name in [
+            "CPPFLAGS",
+            "CFLAGS",
+            "CXXFLAGS",
+            "LDFLAGS",
+            "CPATH",
+            "C_INCLUDE_PATH",
+            "CPLUS_INCLUDE_PATH",
+            "LIBRARY_PATH",
+            "PKG_CONFIG_PATH",
+            "COMPILER_PATH",
+            "SDKROOT",
+            "GCC_EXEC_PREFIX",
+        ] {
+            command.env_remove(name);
+        }
+        command
+            .env("XDG_CACHE_HOME", self.dir.join("cache"))
+            .env("CC", self.dir.join("clang"))
+            .env("CXX", "clang++")
+            .env("PKG_CONFIG_LIBDIR", self.dir.join("pc"));
+        command
+    }
+
     pub(super) fn ok(&self, args: &[&str]) -> String {
         let out = self.run(args);
         assert!(
@@ -111,6 +144,49 @@ impl Project {
 
     pub(super) fn exists(&self, path: &str) -> bool {
         self.dir.join(path).exists()
+    }
+}
+
+pub(super) struct Watch {
+    child: std::process::Child,
+    log: PathBuf,
+}
+
+impl Watch {
+    pub(super) fn start(p: &Project, mut command: Command) -> Self {
+        let log = p.dir.join("watch.log");
+        if command.get_current_dir().is_none() {
+            command.current_dir(&p.dir);
+        }
+        let child = command
+            .args(["watch", "--release"])
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        Self { child, log }
+    }
+
+    pub(super) fn until(&mut self, condition: impl Fn(&str) -> bool) {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let log = fs::read_to_string(&self.log).unwrap();
+            if condition(&log) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline && self.child.try_wait().unwrap().is_none(),
+                "{log}"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        self.child.wait().unwrap();
     }
 }
 

@@ -111,7 +111,15 @@ fn sanitizer_defaults_source(opts: &Options) -> PathBuf {
 /// Where a target's executable ends up, relative to the project root.
 pub fn exe_path(opts: &Options, target: &Target) -> PathBuf {
     let mut path = opts.dir().join(target_key(target)).into_os_string();
-    path.push(std::env::consts::EXE_SUFFIX);
+    if opts
+        .cross
+        .as_ref()
+        .is_some_and(|target| target.mxe.is_some())
+    {
+        path.push(".exe");
+    } else {
+        path.push(std::env::consts::EXE_SUFFIX);
+    }
     path.into()
 }
 
@@ -324,13 +332,19 @@ enum LinkKind {
 }
 
 impl BuildPlan<'_> {
+    /// Path produced by this plan, excluding header-only libraries.
+    pub fn library_artifact(&self, name: &str) -> Option<PathBuf> {
+        self.libs[name]
+            .produces_library(self.opts)
+            .then(|| library_path(self.opts, name))
+    }
+
     /// The project libraries actually passed to the linker, excluding header-only inputs.
     pub fn linked_libraries(&self, build: &BuildInputs) -> impl Iterator<Item = PathBuf> {
         build
             .libs
             .iter()
-            .filter(|name| self.libs[name.as_str()].produces_library(self.opts))
-            .map(|name| library_path(self.opts, name))
+            .filter_map(|name| self.library_artifact(name))
     }
 }
 
@@ -515,11 +529,11 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             expected.extend(jobs::auxiliary_outputs(&step.output).into_iter().flatten());
         }
     }
-    for (name, lib) in &plan.libs {
-        if lib.produces_library(opts) {
-            expected.insert(library_path(opts, name));
-        }
-    }
+    expected.extend(
+        plan.libs
+            .keys()
+            .filter_map(|name| plan.library_artifact(name)),
+    );
     for target in project.targets() {
         expected.insert(exe_path(opts, target));
         if project.target_has_cuda_sources(target) {
@@ -553,7 +567,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
     };
     directories
         .into_iter()
-        .map(|sub| prune_outputs(&opts.dir().join(sub), &expected))
+        .map(|sub| prune_outputs(&opts.dir().join(sub), Keep::Files(&expected)))
         .sum()
 }
 
@@ -577,7 +591,7 @@ fn remove_build_dir(path: &Path) -> std::io::Result<()> {
     let parent = generated::open_directory(path.parent().unwrap(), false)?;
     let name = path.file_name().unwrap();
     let dir = openat(&parent, name, PRUNE_DIR_FLAGS, Mode::empty())?;
-    prune_dir(&dir, path, &HashSet::new());
+    prune_dir(&dir, path, Keep::Nothing);
     unlinkat(&parent, name, AtFlags::REMOVEDIR)?;
     Ok(())
 }
@@ -590,6 +604,16 @@ fn remove_build_dir(path: &Path) -> std::io::Result<()> {
 
 pub fn clean(opts: &Options) -> Result<(), String> {
     let build = opts.cache_dir();
+    if opts.environment.as_deref() == Some("local")
+        && build == Path::new(easypp_core::layout::BUILD_DIR)
+    {
+        let profiles = build.join("environment");
+        if generated::directory_exists(&profiles).map_err(|e| e.to_string())? {
+            prune_outputs(&build, Keep::Directory(&profiles));
+            ui::status("Removed", "local build artifacts");
+            return Ok(());
+        }
+    }
     if let Err(error) = remove_build_dir(&build)
         && error.kind() != std::io::ErrorKind::NotFound
     {
@@ -599,13 +623,35 @@ pub fn clean(opts: &Options) -> Result<(), String> {
     Ok(())
 }
 
+// A generator can replace a directory with a file at the same path.
+#[derive(Clone, Copy)]
+enum Keep<'a> {
+    Nothing,
+    Directory(&'a Path),
+    Files(&'a HashSet<PathBuf>),
+}
+
+impl Keep<'_> {
+    fn file(self, path: &Path) -> bool {
+        let Self::Files(files) = self else {
+            return false;
+        };
+        let dir = path.parent().unwrap();
+        if dir.ends_with(STAMPS_DIR) {
+            files.contains(&dir.parent().unwrap().join(path.file_name().unwrap()))
+        } else {
+            files.contains(path)
+        }
+    }
+}
+
 #[cfg(unix)]
-fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
-    generated::open_directory(dir, false).map_or(0, |fd| prune_dir(&fd, dir, expected))
+fn prune_outputs(dir: &Path, keep: Keep<'_>) -> usize {
+    generated::open_directory(dir, false).map_or(0, |fd| prune_dir(&fd, dir, keep))
 }
 
 #[cfg(windows)]
-fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
+fn prune_outputs(dir: &Path, keep: Keep<'_>) -> usize {
     if generated::check_directory(dir, false).is_err() {
         return 0;
     }
@@ -622,17 +668,13 @@ fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
             continue;
         }
         if metadata.is_dir() {
-            removed += prune_outputs(&path, expected);
-            let _ = fs::remove_dir(&path);
-        } else {
-            let owner = if dir.ends_with(STAMPS_DIR) {
-                dir.parent().unwrap().join(entry.file_name())
-            } else {
-                path.clone()
-            };
-            if !expected.contains(&owner) && generated::remove_file(&path).is_ok() {
-                removed += 1;
+            if matches!(keep, Keep::Directory(saved) if saved == path) {
+                continue;
             }
+            removed += prune_outputs(&path, keep);
+            let _ = fs::remove_dir(&path);
+        } else if !keep.file(&path) && generated::remove_file(&path).is_ok() {
+            removed += 1;
         }
     }
     removed
@@ -640,7 +682,7 @@ fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
 
 #[cfg(unix)]
 /// Removes unexpected files under `dir` (recursively) and empty folders.
-fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>) -> usize {
+fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, keep: Keep<'_>) -> usize {
     use rustix::fs::{AtFlags, Dir, FileType, Mode, openat, statat, unlinkat};
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
@@ -666,22 +708,36 @@ fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>)
             kind => kind,
         };
         if kind == FileType::Directory {
+            if matches!(keep, Keep::Directory(saved) if saved == path) {
+                continue;
+            }
             if let Ok(subdir) = openat(fd, name, PRUNE_DIR_FLAGS, Mode::empty()) {
-                removed += prune_dir(&subdir, &path, expected);
+                removed += prune_dir(&subdir, &path, keep);
                 let _ = unlinkat(fd, name, AtFlags::REMOVEDIR); // only succeeds when empty
             }
             continue;
         }
-        let owner = if dir.ends_with(STAMPS_DIR) {
-            dir.parent().unwrap().join(filename)
-        } else {
-            path
-        };
-        if !expected.contains(&owner) && unlinkat(fd, name, AtFlags::empty()).is_ok() {
+        if !keep.file(&path) && unlinkat(fd, name, AtFlags::empty()).is_ok() {
             removed += 1;
         }
     }
     removed
+}
+
+#[test]
+fn pruning_preserves_a_protected_directory_but_removes_it_for_a_planned_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("config");
+    let nested = path.join("version.txt");
+    fs::create_dir(&path).unwrap();
+    fs::write(&nested, "generated").unwrap();
+
+    prune_outputs(&root, Keep::Directory(&path));
+    assert!(nested.is_file());
+
+    prune_outputs(&root, Keep::Files(&HashSet::from([path.clone()])));
+    assert!(!path.exists());
 }
 
 pub enum Step<'a> {
@@ -698,7 +754,7 @@ pub fn run_step(
     opts: &Options,
     step: Step<'_>,
 ) -> Result<(), String> {
-    let started = SystemTime::now();
+    let invocation = Invocation::start(cmd);
     let out = run_command(
         output,
         additional_outputs,
@@ -724,7 +780,7 @@ pub fn run_step(
             output.display()
         ));
     }
-    record_outputs(output, additional_outputs, cmd, started)
+    invocation.record(output, additional_outputs)
 }
 
 /// Publish a byte-for-byte copy using the same output and stamp checks as other steps.
@@ -735,7 +791,7 @@ pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), S
     }
     ui::status("Copying", &output.display().to_string());
     prepare_outputs(output, &[])?;
-    let started = SystemTime::now();
+    let invocation = Invocation::start(&cmd);
     let bytes = fs::read(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
     generated::publish_bytes(output, &bytes, false).map_err(|e| {
         format!(
@@ -744,7 +800,7 @@ pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), S
             output.display()
         )
     })?;
-    record_outputs(output, &[], &cmd, started)
+    invocation.record(output, &[])
 }
 
 fn print_diagnostics(out: &Output, capture_stdout: bool) {
@@ -904,27 +960,40 @@ fn prepare_outputs(output: &Path, additional_outputs: &[PathBuf]) -> Result<(), 
     Ok(())
 }
 
-fn record_outputs(
-    output: &Path,
-    additional_outputs: &[PathBuf],
-    cmd: &[impl AsRef<OsStr>],
+// A tool can be replaced while it runs. Associate the result with the
+// invocation we started, even if a different binary now occupies its path.
+struct Invocation<'a> {
+    program: &'a OsStr,
     started: SystemTime,
-) -> Result<(), String> {
-    let state = output_state(output, additional_outputs)
-        .map_err(|e| format!("`{}` {e}", cmd[0].as_ref().to_string_lossy()))?;
-    // An input edited after the compiler read it can still be older than
-    // the object. Use the start of the command as the cutoff on the next build.
-    let started = started
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let stamp = stamp_path(output);
-    generated::publish(
-        &stamp,
-        &format!("{state:016x} {started}\n{}", command_stamp(cmd)),
-        true,
-    )
-    .map_err(|e| format!("cannot record command stamp {}: {e}", stamp.display()))
+    stamp: String,
+}
+
+impl<'a> Invocation<'a> {
+    fn start(cmd: &'a [impl AsRef<OsStr>]) -> Self {
+        Self {
+            program: cmd[0].as_ref(),
+            started: SystemTime::now(),
+            stamp: command_stamp(cmd),
+        }
+    }
+
+    fn record(self, output: &Path, additional_outputs: &[PathBuf]) -> Result<(), String> {
+        let state = output_state(output, additional_outputs)
+            .map_err(|e| format!("`{}` {e}", self.program.to_string_lossy()))?;
+        // A header edited during compilation can be older than the object.
+        let started = self
+            .started
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = stamp_path(output);
+        generated::publish(
+            &path,
+            &format!("{state:016x} {started}\n{}", self.stamp),
+            true,
+        )
+        .map_err(|e| format!("cannot record command stamp {}: {e}", path.display()))
+    }
 }
 
 // The depfile and module interface are part of the same compiler invocation.
@@ -980,12 +1049,17 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
         || format!("{:?}", cmd.iter().map(AsRef::as_ref).collect::<Vec<_>>()),
         |text| text.join("\n"),
     );
-    format!(
-        "{}\n{}\n{}",
-        program,
-        toolchain::environment_identity(),
-        arguments
-    )
+    let mut stamp = format!(
+        "{program}\n{}\n{arguments}",
+        toolchain::environment_identity()
+    );
+    let files = toolchain::response_files(&cmd[1..]);
+    if !files.is_empty() {
+        let mut hash = DefaultHasher::new();
+        files.hash(&mut hash);
+        stamp.push_str(&format!("\nresponses={:016x}", hash.finish()));
+    }
+    stamp
 }
 
 pub fn up_to_date(
@@ -1001,7 +1075,8 @@ pub fn up_to_date(
 /// Reuse input observations while planning ordinary compilation. Code
 /// generation has completed and compiler jobs have not started yet.
 #[derive(Default)]
-pub struct Freshness {
+pub struct Freshness<'a> {
+    project: Option<&'a Project>,
     programs: HashMap<OsString, String>,
     inputs: HashMap<PathBuf, Option<SystemTime>>,
 }
@@ -1094,23 +1169,44 @@ fn check_freshness(
     Some(started)
 }
 
-// A new local header can shadow a quoted include. Check the actual names
-// so e.g. exporting CMakeLists.txt beside a source doesn't invalidate it.
-fn local_header_may_have_changed(input: &Path, dir: &Path) -> bool {
-    use easypp_core::source::{MACRO_INCLUDE, include_tokens};
+// Check names only after a search directory changes. Exporting CMakeLists.txt
+// beside a source or a nested header must not invalidate the translation unit.
+fn header_may_have_changed(
+    input: &Path,
+    root: &Path,
+    nested: Option<&Path>,
+    inputs: &[PathBuf],
+) -> bool {
+    use easypp_core::source::{MACRO_INCLUDE, include_target, include_tokens};
     let Ok(text) = generated::open_regular(input).and_then(std::io::read_to_string) else {
         return true;
     };
     text.contains("__has_include")
         || include_tokens(&text).iter().any(|token| {
-            token == MACRO_INCLUDE
-                || token
-                    .strip_prefix('"')
-                    .is_some_and(|name| dir.join(name).is_file())
+            if token == MACRO_INCLUDE {
+                return true;
+            }
+            let (name, quoted) = include_target(token);
+            let relevant = match nested {
+                Some(dir) => Path::new(name).parent() == Some(dir),
+                None => quoted,
+            };
+            // Existing depfile inputs already passed the timestamp check.
+            relevant && {
+                let candidate = root.join(name);
+                !inputs.contains(&candidate) && candidate.is_file()
+            }
         })
 }
 
-impl Freshness {
+impl<'a> Freshness<'a> {
+    fn for_project(project: &'a Project) -> Self {
+        Self {
+            project: Some(project),
+            ..Self::default()
+        }
+    }
+
     pub fn compiler_up_to_date(
         &mut self,
         opts: &Options,
@@ -1125,18 +1221,43 @@ impl Freshness {
         };
         // A depfile cannot name a header that did not exist last time.
         // Quoted includes also search the including file's own directory.
+        let project = self.project;
         let mut changed = |dir: &Path| self.modified(dir).is_some_and(|time| time > cutoff);
-        let explicit = crate::cache::include_dirs(cmd).find(|dir| changed(dir));
-        let local = || {
+        let roots: Vec<_> = crate::cache::include_dirs(cmd).collect();
+        let explicit = roots
+            .iter()
+            .find(|dir| changed(dir))
+            .map(|dir| dir.to_path_buf());
+        let from_inputs = || {
             inputs.iter().find_map(|input| {
                 let dir = input.parent()?;
-                (dir.starts_with("src")
+                if dir.starts_with("src")
                     && changed(dir)
-                    && local_header_may_have_changed(input, dir))
-                .then_some(dir)
+                    && header_may_have_changed(input, dir, None, inputs)
+                {
+                    return Some(dir.to_owned());
+                }
+                let project = project?;
+                if project.nested_include_dirs.is_empty() {
+                    return None;
+                }
+                let relative = input.strip_prefix(&project.root).unwrap_or(input);
+                let dirs = project.nested_include_dirs.get(relative)?;
+                dirs.iter().find_map(|(subdir, quoted)| {
+                    quoted
+                        .then_some(dir)
+                        .into_iter()
+                        .chain(roots.iter().copied())
+                        .find_map(|root| {
+                            let dir = root.join(subdir);
+                            (changed(&dir)
+                                && header_may_have_changed(input, root, Some(subdir), inputs))
+                            .then_some(dir)
+                        })
+                })
             })
         };
-        if let Some(dir) = explicit.or_else(local) {
+        if let Some(dir) = explicit.or_else(from_inputs) {
             opts.explain_rebuild(
                 output,
                 format_args!("header search directory changed: {}", dir.display()),

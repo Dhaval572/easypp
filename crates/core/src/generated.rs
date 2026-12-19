@@ -28,6 +28,28 @@ pub fn ensure_directory(path: &Path) -> io::Result<()> {
     check_directory(path, true)
 }
 
+/// Keep generated trees out of Git without editing a project's ignore rules.
+pub fn ensure_ignored_directory(path: &Path) -> io::Result<()> {
+    ensure_directory(path)?;
+    let ignore = path.join(".gitignore");
+    if ignore.symlink_metadata().is_err()
+        && let Err(e) = publish(&ignore, "*\n", false)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Keep staged programs and firmware outside the build tree so a concurrent
+/// clean cannot remove the inputs of a running command.
+pub fn runtime_stage(root: &Path) -> Result<tempfile::TempDir, String> {
+    let base = root.join(crate::layout::RUNTIME_DIR);
+    ensure_ignored_directory(&base)
+        .and_then(|()| tempfile::tempdir_in(base))
+        .map_err(|error| format!("cannot prepare runtime directory: {error}"))
+}
+
 /// Read build metadata without blocking on a substituted FIFO.
 pub fn read_text(path: &Path) -> io::Result<String> {
     #[cfg(target_os = "linux")]

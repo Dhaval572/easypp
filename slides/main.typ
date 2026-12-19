@@ -483,7 +483,7 @@
   )
   #v(0.7em)
   - The allocation supplies the task count and the OpenMP default.
-  - The cluster's Lmod stack supplies compilers and libraries. `hpc.conf` records modules to load again.
+  - The cluster's Lmod stack supplies compilers and libraries. `easypp.lock` records modules to load again.
   #source[hpc/cuda/hpc-fractal/README.md. The launcher operates within an existing Slurm allocation.]
 ]
 

@@ -1,0 +1,157 @@
+{
+  "metadata": {
+    "kernel": "7.3.9-arch1-1",
+    "compiler": "clang version 23.1.7",
+    "tasks": 12,
+    "sha256": {
+      "before": "233545d1bdaabd5e087084746d964e4d52b3feb7ebd8e3f375effcc7685be7b8",
+      "after": "0143e3a6965217132071c242a5cdaf3ae59b2704882c9bb1082e8b7d49af6270"
+    }
+  },
+  "samples": [
+    {
+      "tool": "after",
+      "block": 1,
+      "submit_ms": 48.845765,
+      "total_ms": 154.046277
+    },
+    {
+      "tool": "before",
+      "block": 1,
+      "submit_ms": 56.461141,
+      "total_ms": 1281.829393
+    },
+    {
+      "tool": "before",
+      "block": 2,
+      "submit_ms": 53.095531,
+      "total_ms": 1277.281614
+    },
+    {
+      "tool": "after",
+      "block": 2,
+      "submit_ms": 44.593389,
+      "total_ms": 141.760275
+    },
+    {
+      "tool": "after",
+      "block": 3,
+      "submit_ms": 48.242201,
+      "total_ms": 140.690838
+    },
+    {
+      "tool": "before",
+      "block": 3,
+      "submit_ms": 63.742073,
+      "total_ms": 1286.74234
+    },
+    {
+      "tool": "before",
+      "block": 4,
+      "submit_ms": 55.203501,
+      "total_ms": 1285.552098
+    },
+    {
+      "tool": "after",
+      "block": 4,
+      "submit_ms": 53.717318,
+      "total_ms": 167.650738
+    },
+    {
+      "tool": "after",
+      "block": 5,
+      "submit_ms": 47.856669,
+      "total_ms": 155.221698
+    },
+    {
+      "tool": "before",
+      "block": 5,
+      "submit_ms": 53.457972,
+      "total_ms": 1278.912814
+    },
+    {
+      "tool": "before",
+      "block": 6,
+      "submit_ms": 46.384379,
+      "total_ms": 1273.731919
+    },
+    {
+      "tool": "after",
+      "block": 6,
+      "submit_ms": 45.648348,
+      "total_ms": 144.692669
+    },
+    {
+      "tool": "after",
+      "block": 7,
+      "submit_ms": 51.386579,
+      "total_ms": 149.446441
+    },
+    {
+      "tool": "before",
+      "block": 7,
+      "submit_ms": 49.473852,
+      "total_ms": 1276.293881
+    },
+    {
+      "tool": "before",
+      "block": 8,
+      "submit_ms": 53.515108,
+      "total_ms": 1277.902566
+    },
+    {
+      "tool": "after",
+      "block": 8,
+      "submit_ms": 53.036582,
+      "total_ms": 144.223847
+    },
+    {
+      "tool": "after",
+      "block": 9,
+      "submit_ms": 53.227818,
+      "total_ms": 154.164545
+    },
+    {
+      "tool": "before",
+      "block": 9,
+      "submit_ms": 49.980985,
+      "total_ms": 1268.540219
+    },
+    {
+      "tool": "before",
+      "block": 10,
+      "submit_ms": 49.146825,
+      "total_ms": 1276.707106
+    },
+    {
+      "tool": "after",
+      "block": 10,
+      "submit_ms": 54.691448,
+      "total_ms": 146.68916
+    },
+    {
+      "tool": "after",
+      "block": 11,
+      "submit_ms": 49.879712,
+      "total_ms": 163.067966
+    },
+    {
+      "tool": "before",
+      "block": 11,
+      "submit_ms": 55.509083,
+      "total_ms": 1278.8566
+    },
+    {
+      "tool": "before",
+      "block": 12,
+      "submit_ms": 45.857165,
+      "total_ms": 1268.634233
+    },
+    {
+      "tool": "after",
+      "block": 12,
+      "submit_ms": 52.87152,
+      "total_ms": 183.005062
+    }
+  ]
+}

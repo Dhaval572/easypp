@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 17; // Probe the selected cross drivers.
+const RULES_VERSION: u32 = 18; // Only cache successful package flag queries.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -60,6 +60,8 @@ pub struct Snapshot {
     /// Imported target to owning CMake package, including nonstandard SDK roots.
     pub cmake_packages: BTreeMap<String, String>,
     pub pkg_config: bool,
+    #[serde(default)]
+    pub target_tools: Vec<PathBuf>,
 }
 
 impl Snapshot {
@@ -145,7 +147,7 @@ impl Snapshot {
         let mut libs = Vec::new();
         if target.sysroot.is_some() {
             for lang in [Lang::Cpp, Lang::C] {
-                for dir in compiler_lib_dirs(toolchain::cross_driver(lang), &target.flags(lang)) {
+                for dir in compiler_lib_dirs(target.driver(lang), &target.flags(lang)) {
                     if in_sdk(&dir) && !libs.contains(&dir) {
                         libs.push(dir);
                     }
@@ -155,7 +157,14 @@ impl Snapshot {
         let mut snapshot = Self::compiler_paths(includes, libs, |dir| !in_sdk(dir));
         snapshot.pc_dirs = target.pkg_config_dirs();
         // Keep pkg_config false so resolution uses only the flags captured for this sysroot.
-        if process::in_path("pkg-config") {
+        if let Some(mxe) = &target.mxe {
+            snapshot.target_tools = vec![
+                mxe.pkg_config.clone(),
+                target.driver(Lang::C).program().into(),
+                target.driver(Lang::Cpp).program().into(),
+            ];
+        }
+        if target.mxe.is_some() || process::in_path("pkg-config") {
             snapshot.load_target_packages(target);
         }
         snapshot
@@ -203,6 +212,7 @@ impl Snapshot {
             toolchain::host(lang).identity().hash(&mut key);
         }
         toolchain::environment_identity().hash(&mut key);
+        toolchain::host_response_files().hash(&mut key);
         let dirs = self
             .include_dirs
             .iter()
@@ -218,7 +228,7 @@ impl Snapshot {
             .flat_map(|package| &package.include_dirs)
             .collect();
         let files: BTreeSet<_> = self.pc_dirs.iter().flat_map(pc_paths).collect();
-        for path in dirs.chain(qt_dirs).chain(&files) {
+        for path in dirs.chain(qt_dirs).chain(&files).chain(&self.target_tools) {
             path.hash(&mut key);
             process::input_metadata(path)
                 .ok()
@@ -339,7 +349,7 @@ fn compiler_include_dirs(target: Option<&cross::Target>) -> Vec<PathBuf> {
     for (lang, name) in [(Lang::Cpp, "c++"), (Lang::C, "c")] {
         let mut command;
         if let Some(target) = target {
-            command = toolchain::cross_driver(lang).command();
+            command = target.driver(lang).command();
             command.args(target.flags(lang));
         } else {
             command = toolchain::host(lang).command();
@@ -378,13 +388,28 @@ fn compiler_lib_dirs(driver: &toolchain::Compiler, flags: &[String]) -> Vec<Path
 
 fn pkg_config_paths() -> Vec<PathBuf> {
     crate::dependency::pkg_config_dirs()
-        .cloned()
         .chain(
             std::env::var_os("PKG_CONFIG_PATH")
                 .iter()
                 .flat_map(std::env::split_paths),
         )
         .collect()
+}
+
+/// Follow managed packages and explicit SDK paths without scanning the
+/// host's entire system package index on every editor poll.
+pub fn watched_packages(target: Option<&cross::Target>) -> BTreeSet<PathBuf> {
+    let dirs = match target {
+        Some(target) => target.pkg_config_dirs(),
+        None => {
+            let mut paths = pkg_config_paths();
+            if let Some(extra) = std::env::var_os("PKG_CONFIG_LIBDIR") {
+                paths.extend(std::env::split_paths(&extra));
+            }
+            paths
+        }
+    };
+    dirs.into_iter().flat_map(pc_paths).collect()
 }
 
 fn host_cache_path() -> Option<PathBuf> {
@@ -401,16 +426,7 @@ fn host_cache_path() -> Option<PathBuf> {
     {
         return None;
     }
-    let search_paths = [
-        "CPATH",
-        "C_INCLUDE_PATH",
-        "CPLUS_INCLUDE_PATH",
-        "LIBRARY_PATH",
-        "PKG_CONFIG_PATH",
-        "PKG_CONFIG_LIBDIR",
-        "COMPILER_PATH",
-    ];
-    if search_paths
+    if toolchain::SEARCH_PATHS
         .iter()
         .filter_map(std::env::var_os)
         .any(|value| std::env::split_paths(&value).any(|path| !path.is_absolute()))
