@@ -47,6 +47,36 @@ fn reframe_interrupted_before_discovery_reports_unstarted_tests() {
 }
 
 #[test]
+fn info_and_test_list_share_the_selected_environment_and_checks() {
+    let p = Project::temporary("reframe-info");
+    let file = "easypp/reframe/nested/accuracy.py";
+    p.write("src/tests/check.c", "int main(void) {}")
+        .write(
+            "easypp.conf",
+            "[environment.hpc]\ntest_runner = 'reframe'\n",
+        )
+        .write(file, "raise RuntimeError('check was imported')")
+        .write("easypp/reframe/.hidden.py", "");
+    for (environment, runner) in [("local", "native"), ("hpc", "reframe")] {
+        let info = p.ok(&["info", "--no-cache", "--environment", environment]);
+        let list = p.ok(&["test", "--list", "--environment", environment]);
+        assert!(
+            info.contains(&format!("environment: {environment}")),
+            "{info}"
+        );
+        assert!(info.contains(&format!("test runner: {runner}")), "{info}");
+        for output in [info, list] {
+            assert!(
+                output.contains("check") && !output.contains(".hidden.py"),
+                "{output}"
+            );
+            assert_eq!(output.contains(file), runner == "reframe", "{output}");
+        }
+    }
+    assert!(!p.exists("build"));
+}
+
+#[test]
 fn reframe_is_opt_in_and_never_silently_falls_back() {
     let p = Project::temporary("reframe-config");
     p.write("src/tests/check.c", "int main(void) { return 0; }\n")

@@ -2,7 +2,7 @@
 //! for the ones that fail.
 
 use easypp_build::project::Target;
-use easypp_core::{cross, generated, options::Options, parallel, ui};
+use easypp_core::{cross, generated, layout, options::Options, parallel, project_config, ui};
 #[cfg(unix)]
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 #[cfg(unix)]
@@ -24,6 +24,33 @@ mod reframe;
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const RESULTS_SCHEMA_VERSION: u64 = 1;
+
+/// Default for an unfiltered test run without a backend override.
+pub fn uses_reframe(root: &Path, opts: &Options) -> Result<bool, String> {
+    let Some(name) = opts.named_environment() else {
+        return Ok(false);
+    };
+    Ok(project_config::read(root)?
+        .environment
+        .get(name)
+        .and_then(|profile| profile.test_runner)
+        == Some(project_config::TestRunner::Reframe))
+}
+
+/// Discover project checks without importing Python modules or launching ReFrame.
+pub fn reframe_checks(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut checks = Vec::new();
+    let dir = root.join("easypp/reframe");
+    if dir.is_dir() {
+        for path in layout::walk_checked(&dir) {
+            let path = path.map_err(|e| format!("cannot list ReFrame checks: {e}"))?;
+            if path.extension().is_some_and(|ext| ext == "py") {
+                checks.push(path);
+            }
+        }
+    }
+    Ok(checks)
+}
 
 struct Test {
     name: String,

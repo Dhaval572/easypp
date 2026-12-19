@@ -370,7 +370,7 @@ pub enum Actions {
     /// Build and debug a program or test with LLDB or GDB.
     #[command(after_help = "Example: easypp debug hello")]
     Debug(ProgramArgs),
-    /// Show targets, dependencies and generators, or check the toolchain.
+    /// Show the environment, targets and dependencies, or check the toolchain.
     Info {
         /// Check the toolchain and dependencies. Also works outside a project.
         #[arg(long)]
@@ -499,17 +499,10 @@ impl TestArgs {
         root: &std::path::Path,
         opts: &Options,
     ) -> Result<Option<Vec<PathBuf>>, String> {
-        use easypp_core::{layout, project_config};
-        let enabled = match (&self.backend, opts.named_environment()) {
-            (Some(backend), _) => backend == "reframe",
-            (None, Some(name)) => {
-                project_config::read(root)?
-                    .environment
-                    .get(name)
-                    .and_then(|profile| profile.test_runner)
-                    == Some(project_config::TestRunner::Reframe)
-            }
-            _ => false,
+        use easypp_runner::testrun;
+        let enabled = match &self.backend {
+            Some(backend) => backend == "reframe",
+            None => testrun::uses_reframe(root, opts)?,
         };
         if !enabled {
             return Ok(None);
@@ -520,16 +513,11 @@ impl TestArgs {
                     .into(),
             );
         }
-        let mut checks = Vec::new();
-        let dir = root.join("easypp/reframe");
-        if self.filter.is_none() && dir.is_dir() {
-            for path in layout::walk_checked(&dir) {
-                let path = path.map_err(|e| format!("cannot list ReFrame checks: {e}"))?;
-                if path.extension().is_some_and(|ext| ext == "py") {
-                    checks.push(path);
-                }
-            }
-        }
+        let checks = if self.filter.is_none() {
+            testrun::reframe_checks(root)?
+        } else {
+            Vec::new()
+        };
         Ok(Some(checks))
     }
 

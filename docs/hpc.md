@@ -273,6 +273,11 @@ to `easypp.conf`.
 test_runner = "reframe"
 ```
 
+Use `easypp info --environment hpc` to see the selected environment, test runner
+and project check paths. `easypp test --list --environment hpc` also lists test
+executables declared by the generator plan. Both work without ReFrame installed
+and leave the Python checks unimported.
+
 `easypp test --environment local` keeps using the native runner. An explicit
 `--backend native` or `--backend reframe` overrides the environment. If the
 selected ReFrame executable is missing, the command fails before compilation.

@@ -993,6 +993,22 @@ fn print_info(
         }
     };
     println!("project: {}\n", project.root.display());
+    if let Some(environment) = &opts.environment {
+        println!("environment: {environment}");
+        if testrun::uses_reframe(&project.root, opts)? {
+            if opts.cross.is_some() {
+                println!("test runner: reframe (use --backend native for cross targets)");
+            } else {
+                println!("test runner: reframe");
+                for check in testrun::reframe_checks(&project.root)? {
+                    println!("  {}", check.strip_prefix(&project.root).unwrap().display());
+                }
+            }
+        } else {
+            println!("test runner: native");
+        }
+        println!();
+    }
     if let Some(target) = &opts.cross {
         println!("target: {}\n", target.description());
     }
