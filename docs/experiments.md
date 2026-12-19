@@ -203,8 +203,8 @@ The storage report scans regular files under `.easypp-experiments/` without
 following symlinks. **Allocated** counts filesystem blocks once per file.
 **Unique data** counts the length of each file once. **Logical size** adds
 the lengths of all paths, including repeated hard links. In shared checkouts,
-history and storage reports cover your own submissions, frozen file store
-and build caches. The totals include Slurm logs stored with each
+history and storage reports cover your own submissions, frozen file store,
+build caches and archives. The totals include Slurm logs stored with each
 submission. They exclude directories, older logs in the project root and
 external EasyBuild installations. A large history can take time to scan.
 Treat the totals as estimates while workers are creating or consolidating files.

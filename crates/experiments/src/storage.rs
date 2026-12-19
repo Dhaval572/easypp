@@ -112,6 +112,12 @@ pub fn clean(dry_run: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+// These containers can be created by any collaborator. Account for each
+// workspace and archive by its own owner, regardless of the parent owner.
+fn shared_container(parent: &Path, name: &std::ffi::OsStr) -> bool {
+    parent.ends_with(HISTORY) && matches!(name.to_str(), Some("builds" | "archives"))
+}
+
 fn visit_files(
     dir: &Path,
     owner: Option<u32>,
@@ -129,13 +135,7 @@ fn visit_files(
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             other => other?,
         };
-        // The builds container may have been created by any collaborator.
-        // Check ownership at its children and the top level of the history.
-        if owner.is_some()
-            && meta.is_dir()
-            && dir.ends_with(HISTORY)
-            && entry.file_name() == "builds"
-        {
+        if owner.is_some() && meta.is_dir() && shared_container(dir, &entry.file_name()) {
             visit_files(&entry.path(), owner, visit)?;
         } else if owner.is_some_and(|uid| meta.uid() != uid) {
             continue;
@@ -253,12 +253,19 @@ fn measure(history: &Path, uid: u32) -> io::Result<Usage> {
 fn usage_only_counts_private_trees_owned_by_the_requesting_user() {
     let dir = tempfile::tempdir().unwrap();
     let history = dir.path().join(HISTORY);
+    assert!(shared_container(&history, "archives".as_ref()));
+    assert!(!shared_container(
+        &history.join("local-example"),
+        "archives".as_ref()
+    ));
+    fs::create_dir_all(history.join("archives")).unwrap();
+    fs::write(history.join("archives/job.tar.zst"), "archive").unwrap();
     for tree in ["builds/cache", "local-example", "objects-123"] {
         let path = history.join(tree);
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("input"), "data").unwrap();
     }
-    assert_eq!(measure(&history, user_id()).unwrap().files, 3);
+    assert_eq!(measure(&history, user_id()).unwrap().files, 4);
     assert_eq!(measure(&history, user_id() ^ 1).unwrap().files, 0);
 }
 
