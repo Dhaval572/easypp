@@ -166,6 +166,12 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     let ok = run(&frozen);
     assert!(ok.status.success(), "{}", text(&ok));
     p.write("src/tests/serial.c", "int main(void) { return 0; }\n");
+    let other = "easypp/reframe/other.py";
+    let check = fs::read_to_string(p.dir.join(file))
+        .unwrap()
+        .replace("CheckSolver", "OtherSolver")
+        .replace("valid_systems = [\"*\"]", "valid_systems = [\"other\"]");
+    p.write(other, &check);
     let mixed = run(&["--results", "mixed.json"]);
     assert!(mixed.status.success(), "{}", text(&mixed));
     let mixed: serde_json::Value =
@@ -175,6 +181,18 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     for name in ["serial", "CheckSolver"] {
         assert!(cases.iter().any(|case| case["name"] == name), "{mixed}");
     }
+    // ReFrame can exit successfully after dropping a file that failed to import.
+    p.write(
+        other,
+        &format!("import missing_easypp_test_module\n{check}"),
+    );
+    let broken = run(&["--results", "broken.json"]);
+    assert!(!broken.status.success(), "{}", text(&broken));
+    let error: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join("broken.json")).unwrap()).unwrap();
+    assert_eq!(error["error"]["phase"], "run");
+    assert!(error["error"]["message"].as_str().unwrap().contains(other));
+    p.remove(other);
     p.remove("src/tests/serial.c");
     p.remove("imported");
     p.write(file, "raise RuntimeError('should not execute')\n");

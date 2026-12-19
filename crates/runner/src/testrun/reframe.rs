@@ -3,8 +3,9 @@ use super::{OUTPUT_LIMIT, Outcome, Suite, TestResult, Tests, summarize};
 use easypp_core::generated;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 impl Tests {
@@ -55,7 +56,7 @@ impl Tests {
             command.arg("-c").arg(file);
         }
         let start = Instant::now();
-        let status = command
+        command
             .env("EASYPP_PROJECT_ROOT", root)
             .env("EASYPP_BIN_DIR", stage.join(&self.stage.build).join("bin"))
             .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -63,9 +64,8 @@ impl Tests {
             .arg(dir)
             .arg("--report-file")
             .arg(&report)
-            .arg("-r")
-            .status()
-            .map_err(|e| format!("cannot start ReFrame: {e}"))?;
+            .arg("-r");
+        let status = run(command)?;
         let text = generated::read_text(&report)
             .map_err(|e| format!("ReFrame ({status}) did not produce a readable report: {e}"))?;
         let report: Value =
@@ -102,6 +102,39 @@ impl Tests {
         }
         Ok(summarize(results, cases.len(), start, timeout, false))
     }
+}
+
+// ReFrame 4.7 and 4.11 can exit successfully after an import error. Only
+// the loader warning identifies the missing check. A file absent from the
+// JSON report alone is fine, since it may target a different partition.
+fn run(mut command: Command) -> Result<ExitStatus, String> {
+    let mut child = command
+        .arg("--nocolor")
+        .env("PYTHONUNBUFFERED", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start ReFrame: {e}"))?;
+    let output = forward_output(child.stdout.take().unwrap());
+    let status = child
+        .wait()
+        .map_err(|e| format!("cannot wait for ReFrame: {e}"))?;
+    output.map(|()| status)
+}
+
+fn forward_output(stream: impl io::Read) -> Result<(), String> {
+    let mut result = Ok(());
+    for line in io::BufReader::new(stream).split(b'\n') {
+        let mut line = line.map_err(|e| format!("cannot read ReFrame output: {e}"))?;
+        if let Some(reason) = line.strip_prefix(b"WARNING: skipping test ") {
+            result = Err(format!(
+                "ReFrame skipped test {}",
+                String::from_utf8_lossy(reason)
+            ));
+        }
+        line.push(b'\n');
+        let _ = io::stdout().write_all(&line);
+    }
+    result
 }
 
 fn result(case: &Value, name: &str) -> Result<TestResult, String> {
