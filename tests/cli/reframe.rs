@@ -116,9 +116,18 @@ int main(void) {
     );
 }
 
+fn with_wrapper(p: &Project, name: &str) -> Command {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(p.dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let mut cmd = command(p);
+    cmd.env("ORIGINAL_PATH", &path)
+        .env("PATH", format!("{}:{path}", p.dir.display()));
+    cmd
+}
+
 #[test]
 fn reframe_serial_tests_do_not_inherit_the_entire_slurm_allocation() {
-    use std::os::unix::fs::PermissionsExt;
     if !have("reframe") {
         return;
     }
@@ -142,12 +151,7 @@ shift 2
 exec "$@"
 "#,
         );
-    fs::set_permissions(p.dir.join("srun"), fs::Permissions::from_mode(0o755)).unwrap();
-    let out = command(&p)
-        .env(
-            "PATH",
-            format!("{}:{}", p.dir.display(), std::env::var("PATH").unwrap()),
-        )
+    let out = with_wrapper(&p, "srun")
         .env("RFM_CONFIG_FILES", p.dir.join("site.py"))
         .env("RFM_SYSTEM", "allocation:cpu")
         .args(["--backend", "reframe"])
@@ -176,8 +180,14 @@ fn reframe_reports_identify_each_programming_environment() {
 }
 "#,
     );
+    // A site wrapper retries only the failing environment. The first run's
+    // successful case must still appear in the final report.
+    p.write(
+        "reframe",
+        "#!/bin/sh\nPATH=$ORIGINAL_PATH exec reframe --max-retries 1 \"$@\"\n",
+    );
     for path in ["cases.json", "cases.md"] {
-        let out = command(&p)
+        let out = with_wrapper(&p, "reframe")
             .env_remove("FAIL_CHECK")
             .env("RFM_CONFIG_FILES", p.dir.join("site.py"))
             .env("RFM_SYSTEM", "matrix")
@@ -194,6 +204,8 @@ fn reframe_reports_identify_each_programming_environment() {
     let report = read_json(p.dir.join("cases.json"));
     let cases = report["tests"].as_array().unwrap();
     assert_eq!(cases.len(), 2);
+    assert_eq!(cases[0]["reframe"]["attempts"], 1);
+    assert_eq!(cases[1]["reframe"]["attempts"], 2);
     for (case, env, code) in [(&cases[0], "debug", 0), (&cases[1], "opt", 8)] {
         assert_eq!(case["name"], "check");
         assert_eq!(case["reframe"]["environment"], env);

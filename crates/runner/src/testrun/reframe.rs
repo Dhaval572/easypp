@@ -70,14 +70,10 @@ impl Tests {
             .map_err(|e| format!("ReFrame ({status}) did not produce a readable report: {e}"))?;
         let report: Value =
             serde_json::from_str(&text).map_err(|e| format!("invalid ReFrame report: {e}"))?;
-        let cases = report["runs"]
-            .as_array()
-            .and_then(|runs| runs.last())
-            .and_then(|run| run["testcases"].as_array())
-            .ok_or("missing test cases in ReFrame report")?;
-        let mut results = Vec::new();
+        let cases = final_cases(&report)?;
+        let mut results = Vec::with_capacity(cases.len());
         let mut ran_project_check = false;
-        for case in cases {
+        for (case, attempts) in cases {
             let name = if let Some(name) = case["easypp_test"].as_str() {
                 tests.remove(name);
                 name
@@ -87,7 +83,7 @@ impl Tests {
                     .as_str()
                     .ok_or("missing check name in ReFrame report")?
             };
-            results.push(result(case, name, dir)?);
+            results.push(result(case, name, attempts, dir)?);
         }
         if !project_checks.is_empty() && !ran_project_check {
             return Err("ReFrame did not run any checks from easypp/reframe. Check the system, environment and check definitions.".into());
@@ -104,8 +100,37 @@ impl Tests {
         {
             return Err(format!("ReFrame failed with {status}"));
         }
-        Ok(summarize(results, cases.len(), start, timeout, false))
+        let selected = results.len();
+        Ok(summarize(results, selected, start, timeout, false))
     }
+}
+
+// Retry runs list only the cases ReFrame retried. Keep the final attempt
+// for each parametrized check in each partition and programming environment.
+fn final_cases(report: &Value) -> Result<impl ExactSizeIterator<Item = (&Value, usize)>, String> {
+    let runs = report["runs"].as_array().ok_or("missing ReFrame runs")?;
+    let mut cases = BTreeMap::new();
+    for run in runs {
+        for case in run["testcases"]
+            .as_array()
+            .ok_or("missing ReFrame test cases")?
+        {
+            let field = |key: &str| {
+                case[key]
+                    .as_str()
+                    .ok_or_else(|| format!("missing {key} in ReFrame case"))
+            };
+            let key = (
+                field("unique_name")?,
+                field("system")?,
+                field("partition")?,
+                field("environ")?,
+            );
+            let entry = cases.entry(key).or_insert((case, 0));
+            *entry = (case, entry.1 + 1);
+        }
+    }
+    Ok(cases.into_values())
 }
 
 // ReFrame 4.7 and 4.11 can exit successfully after an import error. Only
@@ -155,7 +180,7 @@ fn job_log(dir: &Path, case: &Value, field: &str) -> Option<std::fs::File> {
     generated::open_regular(&path).ok()
 }
 
-fn result(case: &Value, name: &str, dir: &Path) -> Result<TestResult, String> {
+fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestResult, String> {
     let code = case["job_exitcode"]
         .as_i64()
         .and_then(|v| v.try_into().ok());
@@ -212,6 +237,7 @@ fn result(case: &Value, name: &str, dir: &Path) -> Result<TestResult, String> {
     Ok(TestResult {
         name: name.into(),
         reframe: Some(json!({
+            "attempts": attempts,
             "result": case["result"],
             "system": case["system"],
             "partition": case["partition"],
