@@ -964,13 +964,13 @@ fn run_tests(
     expected: Option<serde_json::Value>,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
-    let tests: Vec<&Target> = project
+    let mut targets: Vec<_> = project
         .tests
         .iter()
         .filter(|test| args.matches(&test.name))
         .collect();
     let project_checks = reframe.is_some_and(|files| !files.is_empty());
-    if tests.is_empty() && !project_checks {
+    if targets.is_empty() && !project_checks {
         if reframe.is_some() {
             return Err(format!(
                 "{}. Add a test under src/tests or a ReFrame check under easypp/reframe.",
@@ -993,7 +993,7 @@ fn run_tests(
         file.phase = testrun::Phase::Build;
     }
     runner::Stage::prepare(project)?;
-    let mut targets = tests.clone();
+    let test_count = targets.len();
     if project_checks {
         targets.extend(&project.bins);
     }
@@ -1010,7 +1010,7 @@ fn run_tests(
         expected,
     )?;
     let stage = runner::Stage::new(project, opts)?;
-    let tests = testrun::snapshot(stage, opts, &tests)?;
+    let tests = testrun::snapshot(stage, opts, &targets[..test_count])?;
     opts.release_project();
     if let Some(file) = results {
         file.phase = testrun::Phase::Run;

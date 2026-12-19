@@ -303,63 +303,43 @@ impl Tests {
         timeout: Duration,
         interrupted: impl Fn() -> bool + Sync,
     ) -> Suite {
-        run(
-            self.tests,
-            args,
-            root,
+        let selected = self.tests.len();
+        let s = if selected == 1 { "" } else { "s" };
+        eprintln!("\nrunning {selected} test{s}");
+
+        let start = Instant::now();
+        let results = Mutex::new(Vec::with_capacity(selected));
+
+        parallel::for_each_while(
+            self.tests.into_iter(),
             opts.jobs,
+            || !interrupted(),
+            |test| {
+                let result = run_one(test, args, root, timeout, opts.cross.as_ref(), &interrupted);
+                let label = match result.outcome {
+                    Outcome::Passed => ui::green("ok"),
+                    Outcome::Failed { .. } => ui::red("FAILED"),
+                    Outcome::TimedOut => ui::red("TIMEOUT"),
+                    Outcome::Interrupted => ui::red("INTERRUPTED"),
+                    Outcome::Error(_) => ui::red("ERROR"),
+                };
+                eprintln!(
+                    "test {} ... {label} ({:.2}s)",
+                    result.name,
+                    result.took.as_secs_f64()
+                );
+                results.lock().unwrap().push(result);
+            },
+        );
+
+        summarize(
+            results.into_inner().unwrap(),
+            selected,
+            start,
             timeout,
-            opts.cross.as_ref(),
-            interrupted,
+            interrupted(),
         )
     }
-}
-
-fn run(
-    tests: Vec<Test>,
-    args: &[String],
-    root: &Path,
-    jobs: usize,
-    timeout: Duration,
-    cross: Option<&cross::Target>,
-    interrupted: impl Fn() -> bool + Sync,
-) -> Suite {
-    let selected = tests.len();
-    let s = if selected == 1 { "" } else { "s" };
-    eprintln!("\nrunning {selected} test{s}");
-
-    let start = Instant::now();
-    let results = Mutex::new(Vec::with_capacity(selected));
-
-    parallel::for_each_while(
-        tests.into_iter(),
-        jobs,
-        || !interrupted(),
-        |test| {
-            let result = run_one(test, args, root, timeout, cross, &interrupted);
-            let label = match result.outcome {
-                Outcome::Passed => ui::green("ok"),
-                Outcome::Failed { .. } => ui::red("FAILED"),
-                Outcome::TimedOut => ui::red("TIMEOUT"),
-                Outcome::Interrupted => ui::red("INTERRUPTED"),
-                Outcome::Error(_) => ui::red("ERROR"),
-            };
-            eprintln!(
-                "test {} ... {label} ({:.2}s)",
-                result.name,
-                result.took.as_secs_f64()
-            );
-            results.lock().unwrap().push(result);
-        },
-    );
-
-    summarize(
-        results.into_inner().unwrap(),
-        selected,
-        start,
-        timeout,
-        interrupted(),
-    )
 }
 
 fn summarize(
@@ -717,13 +697,18 @@ mod tests {
             exe,
             qt: false,
         });
-        let suite = run(
-            tests.into(),
+        let suite = Tests {
+            stage: crate::Stage {
+                build: PathBuf::new(),
+                dir: tempfile::tempdir_in(root).unwrap(),
+            },
+            tests: tests.into(),
+        }
+        .run(
             &[],
             root,
-            3,
+            &Options::default(),
             Duration::from_secs(10),
-            None,
             || false,
         );
         assert!(!suite.passed());

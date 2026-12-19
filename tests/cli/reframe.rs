@@ -1,5 +1,19 @@
 use super::support::*;
 
+fn command(p: &Project) -> Command {
+    let mut cmd = Command::new(easypp());
+    cmd.current_dir(&p.dir)
+        .env("HOME", &p.dir)
+        .env("RFM_SYSTEM", "generic")
+        .env_remove("RFM_CONFIG_FILES")
+        .env_remove("RFM_CONFIG_FILE")
+        .env_remove("EASYPP_ENVIRONMENT")
+        .env_remove("LMOD_CMD")
+        .env_remove("SLURM_JOB_ID")
+        .args(["test", "--release"]);
+    cmd
+}
+
 #[test]
 fn reframe_is_opt_in_and_never_silently_falls_back() {
     let p = Project::temporary("reframe-config");
@@ -8,30 +22,13 @@ fn reframe_is_opt_in_and_never_silently_falls_back() {
             "easypp.conf",
             "[environment.hpc]\ntest_runner = 'reframe'\n",
         );
-    let run = |args: &[&str]| {
-        Command::new(easypp())
-            .current_dir(&p.dir)
-            .env_remove("EASYPP_ENVIRONMENT")
-            .env_remove("LMOD_CMD")
-            .env_remove("SLURM_JOB_ID")
-            .args(["test", "--release"])
-            .args(args)
-            .output()
-            .unwrap()
-    };
     for args in [&[][..], &["--environment", "hpc", "--backend", "native"]] {
-        let out = run(args);
+        let out = command(&p).args(args).output().unwrap();
         assert!(out.status.success(), "{}", text(&out));
         assert!(text(&out).contains("1 passed"));
     }
     for args in [&["--backend", "reframe"][..], &["--environment", "hpc"]] {
-        let out = Command::new(easypp())
-            .current_dir(&p.dir)
-            .env("PATH", &p.dir)
-            .arg("test")
-            .args(args)
-            .output()
-            .unwrap();
+        let out = command(&p).env("PATH", &p.dir).args(args).output().unwrap();
         assert!(!out.status.success());
         assert!(
             text(&out).contains("reframe is missing from PATH"),
@@ -68,20 +65,8 @@ int main(int argc, char **argv) {
         "#include <unistd.h>\nint main(void) { sleep(5); return 0; }\n",
     );
     let run = |args: &[&str]| {
-        Command::new(easypp())
-            .current_dir(&p.dir)
-            .env("HOME", &p.dir)
-            .env("RFM_SYSTEM", "generic")
-            .env_remove("SLURM_JOB_ID")
-            .env_remove("LMOD_CMD")
-            .args([
-                "test",
-                "--release",
-                "--environment",
-                "hpc",
-                "--timeout",
-                "2",
-            ])
+        command(&p)
+            .args(["--environment", "hpc", "--timeout", "2"])
             .args(args)
             .args(["--", "a b $(touch surprise)"])
             .output()
@@ -158,13 +143,8 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
         return;
     }
     let run = |args: &[&str]| {
-        Command::new(easypp())
-            .current_dir(&p.dir)
-            .env("HOME", &p.dir)
-            .env("RFM_SYSTEM", "generic")
-            .env_remove("SLURM_JOB_ID")
-            .env_remove("LMOD_CMD")
-            .args(["test", "--backend", "reframe", "--release"])
+        command(&p)
+            .args(["--backend", "reframe"])
             .args(args)
             .output()
             .unwrap()
@@ -172,13 +152,9 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     let out = run(&["--report", "--results", "custom.json"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(p.exists("imported"));
-    assert!(
-        fs::read_to_string(p.dir.join("custom.json"))
-            .unwrap()
-            .contains("CheckSolver")
-    );
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(p.dir.join("custom.json")).unwrap()).unwrap();
+    assert_eq!(report["tests"][0]["name"], "CheckSolver");
     let details = &report["tests"][0]["reframe"];
     assert_eq!(details["system"], "generic");
     assert!(
