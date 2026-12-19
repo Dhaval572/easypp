@@ -10,6 +10,9 @@ pub(super) const SPACK: &str = "spack.yaml";
 const SPACK_LOCK: &str = "spack.lock";
 const VCPKG_CONFIG: &str = "vcpkg-configuration.json";
 const VCPKG_STATUS: &str = "vcpkg/status";
+// deps/vcpkg.json belongs to the generated manifest for inline packages.
+const VCPKG_STATE: &str = "deps/vcpkg-installed.json";
+const SPACK_STATE: &str = "deps/spack.json";
 
 pub fn vcpkg_program() -> Option<PathBuf> {
     process::executable_in_path("vcpkg").or_else(|| {
@@ -45,6 +48,7 @@ pub(super) fn install_vcpkg(
     install(
         dirs,
         "vcpkg",
+        VCPKG_STATE,
         &[VCPKG, VCPKG_CONFIG],
         opts.build_command(program)
             .arg("install")
@@ -62,7 +66,7 @@ pub(super) fn spack_dirs(root: &Path) -> Vec<PathBuf> {
 }
 
 pub(super) fn spack_current(dirs: &ProviderDirs, request: Option<&str>) -> Result<bool, String> {
-    let Some(record) = read(&stamp(dirs, "spack"))? else {
+    let Some(record) = read(&dirs.build.join(SPACK_STATE))? else {
         return Ok(false);
     };
     Ok(record == spack_snapshot(&dirs.manifests, request)?.as_bytes())
@@ -82,6 +86,7 @@ pub(super) fn install_spack(
     install(
         dirs,
         "Spack",
+        SPACK_STATE,
         // Spack can add detected compilers to a generated environment.
         // Track the original specs and the resulting file separately.
         if request.is_some() { &[] } else { &[SPACK] },
@@ -125,7 +130,7 @@ fn vcpkg_snapshot(dirs: &ProviderDirs, triplet: &str) -> Result<String, String> 
 
 pub(super) fn vcpkg_current(dirs: &ProviderDirs) -> Result<bool, String> {
     let selection = triplet()?;
-    let Some(record) = read(&stamp(dirs, "vcpkg"))? else {
+    let Some(record) = read(&dirs.build.join(VCPKG_STATE))? else {
         return Ok(false);
     };
     Ok(record == vcpkg_snapshot(dirs, &selection)?.as_bytes())
@@ -224,7 +229,7 @@ fn check_install(
 pub(super) fn watch_vcpkg(dirs: &ProviderDirs) -> [PathBuf; 3] {
     let root = &dirs.manifests;
     [
-        stamp(dirs, "vcpkg"),
+        dirs.build.join(VCPKG_STATE),
         root.join(VCPKG_CONFIG),
         vcpkg_install_root(dirs).join(VCPKG_STATUS),
     ]
@@ -233,14 +238,10 @@ pub(super) fn watch_vcpkg(dirs: &ProviderDirs) -> [PathBuf; 3] {
 pub(super) fn watch_spack(dirs: &ProviderDirs) -> [PathBuf; 3] {
     let root = &dirs.manifests;
     [
-        stamp(dirs, "spack"),
+        dirs.build.join(SPACK_STATE),
         root.join(SPACK_LOCK),
         spack_view(root),
     ]
-}
-
-fn stamp(dirs: &ProviderDirs, key: &str) -> PathBuf {
-    dirs.build.join("deps").join(format!("{key}.json"))
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -277,13 +278,14 @@ fn invalidate(path: &Path) -> Result<(), String> {
 fn install(
     dirs: &ProviderDirs,
     name: &str,
+    state: &str,
     inputs: &[&str],
     command: &mut Command,
     snapshot: impl FnOnce() -> Result<String, String>,
 ) -> Result<(), String> {
     let root = &dirs.manifests;
     let before = read_inputs(root, inputs)?;
-    let path = stamp(dirs, &name.to_ascii_lowercase());
+    let path = dirs.build.join(state);
     invalidate(&path)?;
     let status = command
         .current_dir(root)

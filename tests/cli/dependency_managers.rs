@@ -202,6 +202,25 @@ fi
 }
 
 #[test]
+fn vcpkg_switches_between_inherited_and_inline_packages_offline() {
+    let p = Project::temporary("vcpkg-switch");
+    fixture(&p, "vcpkg", "#!/bin/sh\ntest -f vcpkg.json\n");
+    p.write("src/bin/check.c", "int main(void) { return 0; }\n")
+        .write("vcpkg.json", r#"{"dependencies":["fmt"]}"#);
+    let inherited = "[environment.lab]\n";
+    let inline = "[environment.lab.packages]\nvcpkg = ['zlib']\n";
+    for config in [inherited, inline] {
+        p.write("easypp.conf", config);
+        assert_ok(&p, &["deps", "install", "--environment", "lab"]);
+    }
+    p.remove("tools/vcpkg");
+    for config in [inherited, inline] {
+        p.write("easypp.conf", config);
+        assert_ok(&p, &["build", "--no-provision", "--environment", "lab"]);
+    }
+}
+
+#[test]
 fn vcpkg_manifest_drives_both_profiles_and_refreshes_when_inputs_change() {
     let project = Project::temporary("vcpkg-manager");
     project.write(
