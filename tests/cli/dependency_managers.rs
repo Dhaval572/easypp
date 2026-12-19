@@ -296,6 +296,9 @@ printf 'install\n' >>spack-calls
 "#,
     );
     assert_stale(&project, "Spack");
+    let invalid = project.fails(&["deps", "add", "fmt/11.0.2"]);
+    assert!(invalid.contains("conanfile.txt"), "{invalid}");
+    assert!(!project.exists("conanfile.txt"));
     assert!(!project.exists("spack-calls"));
     assert_ok(&project, &["run", "--release"]);
     assert_ok(&project, &["build", "--no-provision"]);
@@ -926,6 +929,24 @@ fn inline_packages_merge_reachable_libraries_and_check_freshness_offline() {
         );
         assert_eq!(fs::read_to_string(p.dir.join(generated)).unwrap(), bytes);
     }
+}
+
+#[test]
+fn conan_option_cannot_replace_another_providers_manifest() {
+    let p = Project::temporary("deps-provider-flag");
+    let manifest = "build/deps/spack.yaml";
+    p.write("src/bin/main.c", "int main() {}\n")
+        .write("easypp.conf", "[packages]\nspack = ['fmt']\n")
+        .write(manifest, "previous environment");
+    let error = p.fails(&["deps", "install", "--build-missing"]);
+    assert!(
+        error.contains("--build-missing requires a Conan project"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(p.dir.join(manifest)).unwrap(),
+        "previous environment"
+    );
 }
 
 #[test]

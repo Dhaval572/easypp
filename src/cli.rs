@@ -604,14 +604,5 @@ impl PackageProvider {
 pub struct ConanArgs {
     /// Ask Conan to build package binaries that are unavailable.
     #[arg(long)]
-    build_missing: bool,
-}
-
-impl ConanArgs {
-    pub fn into_flags(self) -> Vec<String> {
-        self.build_missing
-            .then(|| "--build=missing".into())
-            .into_iter()
-            .collect()
-    }
+    pub build_missing: bool,
 }

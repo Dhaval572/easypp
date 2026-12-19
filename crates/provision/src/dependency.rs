@@ -337,8 +337,7 @@ pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
             "Installing",
             &format!("{} dependencies for {}", name(kind()), opts.profile()),
         );
-        let flags = (kind() == Kind::Conan).then(|| "--build=missing".to_owned());
-        install_manager(root, opts, &[], flags.as_slice())?;
+        install_manager(root, opts, &[], kind() == Kind::Conan)?;
     }
     Ok(())
 }
@@ -348,7 +347,7 @@ pub fn install(
     opts: &Options,
     provider: Option<Kind>,
     packages: &[String],
-    flags: &[String],
+    build_missing: bool,
 ) -> Result<(), String> {
     if !opts.provision {
         return Err(
@@ -364,18 +363,21 @@ pub fn install(
     let has_sources = !sources.is_empty();
     let config = sources::prepare(root, sources, sources::Mode::Install)?;
     let manager = configure_packages(root, opts, !packages.is_empty(), &config)?;
+    if build_missing && manager != Kind::Conan {
+        return Err("--build-missing requires a Conan project".into());
+    }
+    if !packages.is_empty() && manager != Kind::Conan {
+        return Err("`deps add` without a provider edits conanfile.txt. Edit your project's package list and run `easypp deps install`.".into());
+    }
     // A module-only environment is prepared by the HPC layer before this call.
     let has_modules = opts
         .named_environment()
         .and_then(|name| config.environment.get(name))
         .is_some_and(|profile| profile.settings.contains_key("lmod"));
     if manager == Kind::None && (has_sources || has_modules) && packages.is_empty() {
-        if !flags.is_empty() {
-            return Err("Conan options require a Conan project".into());
-        }
         return Ok(());
     }
-    install_manager(root, opts, packages, flags)?;
+    install_manager(root, opts, packages, build_missing)?;
     if let Some(edit) = edit {
         edit.publish()?;
     }
@@ -386,7 +388,7 @@ fn install_manager(
     root: &Path,
     opts: &Options,
     packages: &[String],
-    flags: &[String],
+    build_missing: bool,
 ) -> Result<(), String> {
     let (dirs, manifest) = {
         let config = CONFIGURED.read().unwrap();
@@ -401,15 +403,12 @@ fn install_manager(
     }
     match kind() {
         Kind::Mxe => {
-            if !packages.is_empty() || !flags.is_empty() {
-                return Err("declare MXE packages in easypp.conf without Conan options".into());
-            }
             let specs = CONFIGURED.read().unwrap().mxe_packages.clone();
             mxe::install(opts, &specs)
         }
         Kind::None => Err("No dependency manager selected. Declare [dependencies] in easypp.conf or add a conanfile.txt, vcpkg.json, or spack.yaml manifest.".into()),
-        Kind::Conan => conan::install(&dirs, root, packages, flags, opts),
-        Kind::Vcpkg => manifests::install_vcpkg(&dirs, opts, packages, flags),
-        Kind::Spack => manifests::install_spack(&dirs, opts, packages, flags, manifest.as_ref().map(|(_, text)| text.as_str())),
+        Kind::Conan => conan::install(&dirs, root, packages, build_missing, opts),
+        Kind::Vcpkg => manifests::install_vcpkg(&dirs, opts),
+        Kind::Spack => manifests::install_spack(&dirs, opts, manifest.as_ref().map(|(_, text)| text.as_str())),
     }
 }

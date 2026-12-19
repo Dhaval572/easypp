@@ -106,7 +106,7 @@ pub(crate) fn install(
     dirs: &ProviderDirs,
     project: &Path,
     requested: &[String],
-    flags: &[String],
+    build_missing: bool,
     opts: &Options,
 ) -> Result<(), String> {
     if requested.iter().any(|r| {
@@ -116,9 +116,6 @@ pub(crate) fn install(
             || r.chars().any(char::is_whitespace)
     }) {
         return Err("usage: easypp deps add <name/version>... [--release]".into());
-    }
-    if flags.iter().any(|flag| flag != "--build=missing") {
-        return Err("supported Conan option after --: --build=missing".into());
     }
     if !process::in_path("pkg-config") {
         return Err("Conan dependencies require pkg-config".into());
@@ -151,7 +148,7 @@ pub(crate) fn install(
         &dir,
         &staging,
         requested,
-        flags,
+        build_missing,
         opts,
         &dirs.manifests.join(MANIFEST),
         &project.join(LOCKFILE),
@@ -331,7 +328,7 @@ fn install_into(
     dir: &Path,
     staging: &Path,
     requested: &[String],
-    flags: &[String],
+    build_missing: bool,
     opts: &Options,
     project_recipe: &Path,
     project_lockfile: &Path,
@@ -418,7 +415,7 @@ fn install_into(
                 "--output-folder",
             ])
             .arg(&output)
-            .args(flags),
+            .args(build_missing.then_some("--build=missing")),
         &format!("dependency installation for {}", opts.profile()),
     )
     .map_err(|e| format!("cannot run Conan 2: {e}"))?;

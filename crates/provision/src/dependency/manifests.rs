@@ -32,14 +32,9 @@ pub(super) fn vcpkg_dirs(dirs: &ProviderDirs, release: bool) -> Result<Vec<PathB
     })
 }
 
-pub(super) fn install_vcpkg(
-    dirs: &ProviderDirs,
-    opts: &Options,
-    packages: &[String],
-    flags: &[String],
-) -> Result<(), String> {
+pub(super) fn install_vcpkg(dirs: &ProviderDirs, opts: &Options) -> Result<(), String> {
     let root = &dirs.manifests;
-    check_install("vcpkg", VCPKG, root, packages, flags)?;
+    check_install("vcpkg", VCPKG, root)?;
     let program = vcpkg_program().ok_or("vcpkg is required. Put it on PATH or set VCPKG_ROOT.")?;
     let selection = triplet()?;
     let install_root = vcpkg_install_root(dirs);
@@ -75,12 +70,10 @@ pub(super) fn spack_current(dirs: &ProviderDirs, request: Option<&str>) -> Resul
 pub(super) fn install_spack(
     dirs: &ProviderDirs,
     opts: &Options,
-    packages: &[String],
-    flags: &[String],
     request: Option<&str>,
 ) -> Result<(), String> {
     let root = &dirs.manifests;
-    check_install("Spack", SPACK, root, packages, flags)?;
+    check_install("Spack", SPACK, root)?;
     let program =
         process::executable_in_path("spack").ok_or("Spack is required. Put spack on PATH.")?;
     install(
@@ -205,18 +198,7 @@ fn path_option(option: &str, path: &Path) -> std::ffi::OsString {
     argument
 }
 
-fn check_install(
-    name: &str,
-    manifest: &str,
-    root: &Path,
-    packages: &[String],
-    flags: &[String],
-) -> Result<(), String> {
-    if !packages.is_empty() || !flags.is_empty() {
-        return Err(format!(
-            "Edit {manifest} to change {name} dependencies, then run easypp deps install. Conan-specific arguments are unavailable."
-        ));
-    }
+fn check_install(name: &str, manifest: &str, root: &Path) -> Result<(), String> {
     if !root.join(manifest).is_file() {
         return Err(format!("{name} requires {manifest} in the project root"));
     }

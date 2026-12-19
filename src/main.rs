@@ -533,15 +533,15 @@ fn run_action(
         return Ok(ExitCode::SUCCESS);
     }
     if let Actions::Deps { action } = action {
-        let (provider, references, args) = match action {
+        let (provider, references, install) = match action {
             DependencyAction::Add {
                 provider,
                 references,
                 install,
-            } => (provider.selected(), references, install.into_flags()),
-            DependencyAction::Install(install) => (None, Vec::new(), install.into_flags()),
+            } => (provider.selected(), references, install),
+            DependencyAction::Install(install) => (None, Vec::new(), install),
         };
-        dependency::install(&root, &opts, provider, &references, &args)?;
+        dependency::install(&root, &opts, provider, &references, install.build_missing)?;
         return Ok(ExitCode::SUCCESS);
     }
     if reframe.is_some() && process::executable_in_path("reframe").is_none() {

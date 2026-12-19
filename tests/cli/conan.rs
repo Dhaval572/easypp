@@ -134,6 +134,7 @@ case "$1" in
     --version) printf 'Conan version 2.0.0\n' ;;
     profile) exit 0 ;;
     install)
+        printf '%s\n' "$@" >install-args
         while [ "$1" != --output-folder ]; do shift; done
         /bin/mkdir -p "$2"
         printf 'Name: fixture\nDescription: test\nVersion: 1\n' >"$2/fixture.pc"
@@ -171,6 +172,14 @@ esac
     let absolute = invoke(&["deps", "install"], &bin);
     assert!(absolute.status.success(), "{}", text(&absolute));
     assert!(p.exists("pipx-bin/conan") && p.exists("build/conan/debug/fixture.pc"));
+    let args = || fs::read_to_string(p.dir.join("install-args")).unwrap();
+    assert!(!args().contains("--build=missing"));
+    let missing = invoke(&["deps", "install", "--build-missing"], &bin);
+    assert!(missing.status.success(), "{}", text(&missing));
+    assert_eq!(
+        args().lines().filter(|a| *a == "--build=missing").count(),
+        1
+    );
 }
 
 #[test]
