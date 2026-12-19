@@ -48,7 +48,7 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
             "new" => false,
             _ if group => false,
             "uninstall" | "fmt" | "doc" => flag == "env",
-            "info" if matches!(flag, "jobs" | "no_provision") => false,
+            "info" if flag == "no_provision" => false,
             "clean" if flag == "linkage" => {
                 return arg
                     .hide(false)
@@ -70,6 +70,9 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
                     _ => "Build options",
                 };
                 let arg = match (name, flag) {
+                    ("info", "jobs") => {
+                        arg.help("Limit parallel compiler probes during dependency discovery")
+                    }
                     ("info", "board") => {
                         arg.help("Inspect one board and check its build tools and runner")
                     }

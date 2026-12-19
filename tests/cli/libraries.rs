@@ -731,9 +731,9 @@ fn macro_probes_overlap_across_libraries_and_executables() {
             ),
         );
     }
-    let build = || {
+    let run = |args: &[&str]| {
         let out = Command::new(easypp())
-            .args(["build", "--release", "--binaries", "--tests", "-j2"])
+            .args(args)
             .current_dir(&p.dir)
             .env("CC", &compiler)
             .output()
@@ -742,9 +742,12 @@ fn macro_probes_overlap_across_libraries_and_executables() {
         text(&out)
     };
 
-    let first = build();
+    let first = run(&["-j2", "info", "--release"]);
     assert!(p.exists("libs-probes-overlapped"), "{first}");
     assert!(p.exists("targets-probes-overlapped"), "{first}");
+    assert!(!p.exists("build/release/bin/left"));
+    let build = || run(&["build", "--release", "--binaries", "--tests", "-j2"]);
+    build();
     assert!(p.exists("build/release/bin/left"));
     assert!(p.exists("build/release/tests/right"));
     build();

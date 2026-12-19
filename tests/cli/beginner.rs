@@ -50,15 +50,14 @@ fn help_exposes_nested_commands_and_command_specific_options() {
         info.contains("implies --check") && info.contains("--board"),
         "{info}"
     );
-    for flag in ["--jobs", "--no-provision"] {
-        assert!(!info.contains(flag), "{info}");
-    }
-    for args in [
-        ["--jobs", "2", "info"].as_slice(),
-        &["info", "--no-provision"],
-    ] {
-        assert!(p.fails(args).contains("does not apply to easypp info"));
-    }
+    assert!(
+        info.contains("--jobs") && !info.contains("--no-provision"),
+        "{info}"
+    );
+    assert!(
+        p.fails(&["info", "--no-provision"])
+            .contains("does not apply to easypp info")
+    );
     let build = p.ok(&["build", "--help"]);
     assert!(build.contains("--kernel-build"));
     for section in ["Build options:", "Environment:", "Targets:"] {
