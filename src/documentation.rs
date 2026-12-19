@@ -1,0 +1,149 @@
+//! Documentation generators run under the project lock, without provisioning or compilation.
+use easypp_core::{
+    generated,
+    layout::{BIN_DIR, BUILD_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR},
+    options::Options,
+    process, ui,
+};
+use std::fs;
+use std::io::{self, Error};
+use std::path::Path;
+use std::process::Command;
+
+fn run(root: &Path, cmd: &mut Command) -> io::Result<()> {
+    let name = cmd.get_program().to_string_lossy().into_owned();
+    ui::status("Documenting", &name);
+    let status = cmd.current_dir(root).status().map_err(|e| {
+        Error::other(format!(
+            "cannot run {name} ({e}). Check that {name} is on PATH"
+        ))
+    })?;
+    if !status.success() {
+        return Err(Error::other(format!("{name} exited with {status}")));
+    }
+    Ok(())
+}
+
+fn doxygen(
+    opts: &Options,
+    root: &Path,
+    stage: &Path,
+    config: Option<&Path>,
+    html: bool,
+) -> io::Result<()> {
+    let mut cmd = opts.build_command("doxygen");
+    let mut settings = if let Some(path) = config {
+        cmd.env("EASYPP_DOXYFILE", path);
+        "@INCLUDE = \"$(EASYPP_DOXYFILE)\"\n".to_owned()
+    } else {
+        let inputs = [BIN_DIR, LIBS_DIR, TESTS_DIR, KERNEL_DIR, FIRMWARE_DIR]
+            .into_iter()
+            .filter(|dir| root.join(dir).is_dir() && !root.join(dir).is_symlink())
+            .collect::<Vec<_>>();
+        if inputs.is_empty() {
+            return Err(Error::other("no project source directories to document"));
+        }
+        cmd.env("EASYPP_PROJECT", root.file_name().unwrap_or_default());
+        format!(
+            "PROJECT_NAME = \"$(EASYPP_PROJECT)\"\nINPUT = {}\n\
+             RECURSIVE = YES\nEXCLUDE_SYMLINKS = YES\nEXTRACT_ALL = YES\n\
+             QUIET = YES\nHAVE_DOT = NO\nGENERATE_LATEX = NO\n",
+            inputs.join(" ")
+        )
+    };
+    // Use a generated, project-relative path so checkout names are never config syntax.
+    let output = stage
+        .strip_prefix(root)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    settings.push_str(&format!(
+        "OUTPUT_DIRECTORY = {output}\nGENERATE_XML = YES\nXML_OUTPUT = xml\n\
+         GENERATE_HTML = {}\nHTML_OUTPUT = html\n",
+        if html { "YES" } else { "NO" }
+    ));
+    let file = stage.join("Doxyfile");
+    fs::write(&file, settings)?;
+    run(root, cmd.arg(&file))?;
+    fs::remove_file(file)?;
+    if !stage.join("xml/index.xml").is_file() {
+        return Err(Error::other("Doxygen produced no XML index"));
+    }
+    Ok(())
+}
+
+pub fn generate(opts: &Options, root: &Path, config: Option<&Path>) -> io::Result<()> {
+    let config = config.map(std::path::absolute).transpose()?;
+    if let Some(file) = &config
+        && !file.is_file()
+    {
+        return Err(Error::other(format!(
+            "cannot find documentation configuration {}",
+            file.display()
+        )));
+    }
+    let build = root.join(BUILD_DIR);
+    generated::ensure_ignored_directory(&build)?;
+    let dest = build.join("doc");
+    let previous = generated::directory_exists(&dest)?;
+    let scratch = tempfile::tempdir_in(&build)?;
+    let stage = scratch.path().join("doc");
+    let html = stage.join("html");
+    fs::create_dir_all(&html)?;
+    match config.as_deref() {
+        Some(file) if file.extension().is_some_and(|ext| ext == "qdocconf") => {
+            let tool = if process::in_path("qdoc6") {
+                "qdoc6"
+            } else {
+                "qdoc"
+            };
+            run(
+                root,
+                opts.build_command(tool)
+                    .arg("--outputdir")
+                    .arg(&html)
+                    .arg(file),
+            )?;
+        }
+        Some(file) if file.file_name().is_some_and(|name| name == "conf.py") => {
+            doxygen(opts, root, &stage, None, false)?;
+            run(
+                root,
+                opts.build_command("sphinx-build")
+                    .env("EASYPP_DOXYGEN_XML", stage.join("xml"))
+                    .args(["-b", "html", "-d"])
+                    .arg(scratch.path().join("doctrees"))
+                    .arg(file.parent().unwrap())
+                    .arg(&html),
+            )?;
+        }
+        Some(file) if !file.file_name().is_some_and(|name| name == "Doxyfile") => {
+            return Err(Error::other("expected Doxyfile, *.qdocconf or conf.py"));
+        }
+        file => doxygen(opts, root, &stage, file, true)?,
+    }
+    if !fs::read_dir(&html)?
+        .any(|entry| entry.is_ok_and(|e| e.path().extension().is_some_and(|ext| ext == "html")))
+    {
+        return Err(Error::other(
+            "no HTML pages generated. Check the documentation inputs and output format",
+        ));
+    }
+    // A failed generator must leave the last successful site intact.
+    let backup = scratch.path().join("previous");
+    if previous {
+        fs::rename(&dest, &backup)?;
+    }
+    if let Err(e) = fs::rename(stage, &dest) {
+        if previous && fs::rename(&backup, &dest).is_err() {
+            let saved = scratch.keep();
+            return Err(Error::other(format!(
+                "{e}. Previous docs saved in {}",
+                saved.display()
+            )));
+        }
+        return Err(e);
+    }
+    ui::status("Generated", "build/doc/html/");
+    Ok(())
+}

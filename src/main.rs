@@ -1,5 +1,6 @@
 mod cli;
 mod doctor;
+mod documentation;
 mod invocation_env;
 #[cfg(target_os = "linux")]
 mod jobs;
@@ -218,12 +219,19 @@ fn run_action(
     if opts.shared {
         return Err("--linkage shared currently requires Linux".into());
     }
-    // Neither operation needs a working compiler or resolved dependencies.
+    // These operations do not need a working compiler or resolved dependencies.
     // Keep the project lock so they cannot race a build.
     let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
-    if matches!(action, Actions::Clean | Actions::Fmt { .. }) {
+    if matches!(
+        action,
+        Actions::Clean | Actions::Fmt { .. } | Actions::Doc { .. }
+    ) {
         let root = layout::find_root(&invoked_from)?;
         opts.lock_project(&root)?;
+        if let Actions::Doc { config } = action {
+            documentation::generate(&opts, &root, config.as_deref()).map_err(|e| e.to_string())?;
+            return Ok(ExitCode::SUCCESS);
+        }
         if let Actions::Fmt { check } = action {
             return Ok(command_status(tools::format(&root, &opts, check)?));
         }

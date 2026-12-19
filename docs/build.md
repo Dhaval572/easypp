@@ -327,6 +327,56 @@ generated locale directory to `bindtextdomain`.
   `easypp new` writes these settings as `.clang-format` and `.clang-tidy`, so
   the editor agrees with the commands; a project's own files always win.
 
+### C and C++ API documentation
+
+Run `easypp doc` from a project with `doxygen` on `PATH` and open
+`build/doc/html/index.html`. For example, put this in `src/libs/money/money.hpp`.
+
+```cpp
+/// Return the total for all purchases, in cents.
+int total(int price);
+```
+
+The default extracts documented and undocumented declarations from
+`src/bin`, `src/libs`, `src/tests`, `src/firmware` and `src/kernel-module`.
+It skips symlinks and `src/thirdparty`. It also writes `build/doc/xml`.
+No compiler or dependency installation is required.
+
+Pass `--config FILE` to use a project's own settings. The filename selects
+the generator. Only use configurations you trust. Sphinx runs Python code
+and Doxygen configurations can specify external commands.
+
+| Command | Behavior |
+| --- | --- |
+| `easypp doc --config Doxyfile` | Run Doxygen from the project root using the specified [configuration](https://www.doxygen.nl/manual/config.html). Easypp sets the HTML and XML output paths. |
+| `easypp doc --config docs/project.qdocconf` | Run [QDoc](https://doc.qt.io/qt-6/qdoc-index.html) with the project's source paths and HTML settings. Put `qdoc6` or `qdoc` on `PATH`. |
+| `easypp doc --config docs/conf.py` | Generate Doxygen XML and run `sphinx-build` with the configuration directory as the source directory. |
+
+For a Sphinx manual, install [Breathe](https://breathe.readthedocs.io/en/latest/quickstart.html)
+in the same Python environment as Sphinx. Save this in `docs/conf.py`.
+
+```python
+import os
+
+project = "Checkout"
+extensions = ["breathe"]
+breathe_projects = {"checkout": os.environ["EASYPP_DOXYGEN_XML"]}
+breathe_default_project = "checkout"
+```
+
+Use the function name from the header in `docs/index.rst`.
+
+```rst
+Checkout
+========
+
+.. doxygenfunction:: total
+```
+
+Run `easypp doc --config docs/conf.py`. Easypp gives Sphinx the path to
+the new XML for this run. Each successful invocation replaces `build/doc`.
+A generator failure leaves the previous site in place. `easypp clean` removes it.
+
 ### Project catalog
 
 `easypp new --list` lists projects from the

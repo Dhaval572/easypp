@@ -35,7 +35,7 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
         let visible = match name.as_str() {
             "easypp" => matches!(flag, "release" | "jobs" | "verbose" | "environment"),
             "new" | "jobs" | "deps" => false,
-            "uninstall" | "fmt" => flag == "env",
+            "uninstall" | "fmt" | "doc" => flag == "env",
             "clean" => matches!(flag, "env" | "environment" | "target" | "linkage"),
             "cuda-arch" => matches!(flag, "env" | "environment" | "verbose" | "no_cache"),
             _ => match flag {
@@ -396,6 +396,15 @@ pub enum Actions {
         /// nvcc target such as sm_86, or default. Omit to choose the detected recommendation.
         #[arg(value_name = "ARCHITECTURE")]
         architecture: Option<String>,
+    },
+    /// Extract C and C++ documentation into build/doc with Doxygen, QDoc or Sphinx.
+    #[command(
+        after_help = "Examples\n  easypp doc\n  easypp doc --config docs/project.qdocconf\n  easypp doc --config docs/conf.py"
+    )]
+    Doc {
+        /// Use a trusted Doxyfile, *.qdocconf or Sphinx conf.py. Defaults to built-in Doxygen settings.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
     },
     /// Format the project's code with clang-format.
     Fmt {

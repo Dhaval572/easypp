@@ -6,6 +6,7 @@
 - [Grading an assignment](getting-started.md#grading-an-assignment) shows how to verify the test environment and export feedback.
 - [Classroom pilot](classroom-pilot.md) gives students and instructors a short walkthrough to try with a release archive.
 - [Building C and C++ projects](build.md) covers dependency discovery, C++ modules, tests, sanitizers, Conan, and project installation.
+- [C and C++ API documentation](build.md#c-and-c-api-documentation) shows how to extract comments with Doxygen, QDoc or Sphinx and Breathe.
 - [Qt, KDE Frameworks, and GLib](desktop.md) covers code generation, QML, and runtime resources.
 - [Batch experiments](experiments.md) covers local and Slurm arrays, frozen inputs and experiment provenance.
 - [CUDA and HPC](hpc.md) covers CUDA builds, Lmod, EasyBuild, MPI, and Slurm.

@@ -13,6 +13,9 @@ easypp test
 Use `easypp new .` to start in the current directory. Browse the catalog with
 `easypp new --list` and create an example with `easypp new --example desktop/qt/qt-tasks`.
 
+With Doxygen installed, `easypp doc` turns C and C++ comments into
+[API documentation](docs/build.md#c-and-c-api-documentation) in `build/doc/html/`.
+
 An optional `easypp.conf` can set the project version for installed
 libraries. Easypp also reads a project `.env` and accepts alternate
 environment settings with `--env FILE`.

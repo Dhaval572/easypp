@@ -83,7 +83,7 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
 
 | Area | Entry points |
 | --- | --- |
-| CLI options, project creation, and diagnostics | [Clap arguments](src/cli.rs) · [Project templates](project-templates/default/) · [Template installation](src/project_templates.rs) · [Doctor](src/doctor.rs) |
+| CLI options, project creation, and diagnostics | [Clap arguments](src/cli.rs) · [Project templates](project-templates/default/) · [Template installation](src/project_templates.rs) · [Toolchain checks](src/doctor.rs) · [API documentation](src/documentation.rs) · [Job commands](src/jobs.rs) |
 | Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Source classification](crates/core/src/source.rs) · [Project include discovery](crates/build/src/project/includes.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
 | Header-to-library resolution | [`System::resolve` and dependency flags](crates/deps/src/system.rs) · [Compiler and pkg-config discovery](crates/deps/src/system/discovery.rs) |
 | Dependency provisioning | [Manager selection](crates/provision/src/dependency.rs) · [Git and local sources](crates/provision/src/dependency/sources.rs) · [Conan](crates/provision/src/conan.rs) · [vcpkg and Spack](crates/provision/src/dependency/manifests.rs) |

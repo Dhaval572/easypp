@@ -1,0 +1,96 @@
+use super::support::*;
+
+const HEADER: &str = "/// Total for all purchases.\nint total(int price);\n";
+
+#[test]
+fn documentation_validates_configuration_and_output_before_launch() {
+    let p = Project::temporary("doc-validation");
+    p.write("src/bin/main.c", "int main() {}\n")
+        .write("docs/other.py", "raise RuntimeError('unexpected script')");
+    assert!(
+        p.fails(&["doc", "--config", "docs/other.py"])
+            .contains("expected Doxyfile")
+    );
+    assert!(
+        p.fails(&["doc", "--config", "missing/conf.py"])
+            .contains("cannot find")
+    );
+    assert!(p.fails(&["doc", "--release"]).contains("does not apply"));
+    p.write("outside/index.html", "keep");
+    std::os::unix::fs::symlink("../outside", p.dir.join("build/doc")).unwrap();
+    p.fails(&["doc"]);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("outside/index.html")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+fn doxygen_extracts_own_headers_and_only_reads_explicit_config() {
+    if !have("doxygen") {
+        return;
+    }
+    let p = Project::temporary("doc with spaces");
+    p.write("src/libs/money/money.hpp", HEADER)
+        .write("src/thirdparty/vendor.hpp", "int unrelated();")
+        .write("Doxyfile", "PROJECT_NAME = CustomDoc\nINPUT = src/libs\nRECURSIVE = YES\nEXTRACT_ALL = YES\nGENERATE_LATEX = NO\n");
+    p.ok(&["doc"]);
+    let xml = fs::read_to_string(p.dir.join("build/doc/xml/index.xml")).unwrap();
+    assert!(xml.contains("total") && !xml.contains("unrelated"), "{xml}");
+    let index = || fs::read_to_string(p.dir.join("build/doc/html/index.html")).unwrap();
+    assert!(!index().contains("CustomDoc"));
+    assert!(!p.exists("compile_commands.json"));
+    let out = Command::new(easypp())
+        .current_dir(p.dir.join("src"))
+        .args(["doc", "--config", "../Doxyfile"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(index().contains("CustomDoc"));
+    p.ok(&["clean"]);
+    assert!(!p.exists("build/doc"));
+}
+
+#[test]
+fn sphinx_renders_cpp_and_preserves_previous_site_on_failure() {
+    if !have("doxygen")
+        || !have("sphinx-build")
+        || !Command::new("python")
+            .args(["-c", "import breathe"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    {
+        return;
+    }
+    let p = Project::temporary("doc-sphinx");
+    p.write("src/libs/money/money.hpp", HEADER)
+        .write("docs/conf.py", "import os\nproject = 'Checkout'\nextensions = ['breathe']\nbreathe_projects = {'checkout': os.environ['EASYPP_DOXYGEN_XML']}\nbreathe_default_project = 'checkout'\n")
+        .write("docs/index.rst", "Checkout\n========\n\n.. doxygenfunction:: total\n");
+    let args = ["doc", "--config", "docs/conf.py"];
+    p.ok(&args);
+    let index = p.dir.join("build/doc/html/index.html");
+    let page = fs::read_to_string(&index).unwrap();
+    assert!(page.contains("Total for all purchases"));
+    p.write("docs/conf.py", "raise RuntimeError('broken config')\n");
+    assert!(p.fails(&args).contains("sphinx-build"));
+    assert_eq!(fs::read_to_string(index).unwrap(), page);
+}
+
+#[test]
+fn qdoc_extracts_page_from_cpp_comment() {
+    if !have("qdoc6") && !have("qdoc") {
+        return;
+    }
+    let p = Project::temporary("doc-qdoc");
+    p.write(
+        "src/bin/main.cpp",
+        "/*!\n    \\page index.html\n    \\title Checkout\n    Total for all purchases.\n*/\n",
+    )
+    .write(
+        "docs/checkout.qdocconf",
+        "project = Checkout\noutputformats = HTML\nsourcedirs = ../src/bin\n",
+    );
+    p.ok(&["doc", "--config", "docs/checkout.qdocconf"]);
+    let page = fs::read_to_string(p.dir.join("build/doc/html/index.html")).unwrap();
+    assert!(page.contains("Total for all purchases"));
+}

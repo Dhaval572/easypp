@@ -14,6 +14,7 @@ mod cuda;
 mod dependency_managers;
 mod desktop;
 mod doctor;
+mod documentation;
 mod easybuild;
 mod editor_tools;
 mod examples;
