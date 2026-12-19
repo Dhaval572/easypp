@@ -615,6 +615,7 @@ else:
 [[compile]]
 path = "src/firmware/demo/main.c"
 flags = ["-DAPP=main"]
+[environment.lab]
 "#,
         );
     let first = p.ok(&["run", "--board", "demo"]);
@@ -634,6 +635,16 @@ flags = ["-DAPP=main"]
         changed.contains("(library)") && changed.contains("Linking"),
         "{changed}"
     );
+
+    p.ok(&["build", "--environment", "lab"]);
+    let image = "build/environment/lab/firmware/demo/debug/firmware.elf";
+    assert!(p.exists(image));
+    let commands = fs::read_to_string(p.dir.join("compile_commands.json")).unwrap();
+    assert!(commands.contains("build/environment/lab/firmware/demo/"));
+    assert!(!commands.contains("build/firmware/"));
+    p.ok(&["clean", "--environment", "lab"]);
+    assert!(!p.exists(image));
+    assert!(p.exists("build/firmware/demo/debug/firmware.elf"));
 }
 
 #[test]

@@ -4,12 +4,7 @@ mod board;
 pub use board::{Board, Origin, Output, Run, Startup, Toolchain};
 use easypp_build::{builder, project::Project};
 use easypp_core::{
-    depfile, generated,
-    layout::{BUILD_DIR, LIBS_DIR},
-    options::Options,
-    process,
-    source::Lang,
-    ui,
+    depfile, generated, layout::LIBS_DIR, options::Options, process, source::Lang, ui,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -28,7 +23,7 @@ pub fn board_dir(root: &Path, board: &Board) -> PathBuf {
 }
 
 fn image_path(board: &Board, opts: &Options) -> PathBuf {
-    Path::new(BUILD_DIR)
+    opts.environment_dir()
         .join("firmware")
         .join(&board.name)
         .join(opts.profile())
@@ -221,7 +216,7 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
         }
     }
 
-    commands.write(&project.root, output.parent().unwrap())?;
+    commands.write(&project.root, opts, &board.name)?;
     let mut cmd = board.driver(driver && has_cpp);
     if let Some(script) = &linker {
         cmd.extend(["-nostdlib".into(), "-Wl,--gc-sections".into()]);

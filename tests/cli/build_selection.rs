@@ -167,6 +167,15 @@ fn selective_build_keeps_compile_commands_for_unselected_sources() {
     p.ok(&["build", "--libs"]);
     assert_eq!(entries().len(), 2);
     assert!(!entries().contains_key(test));
+
+    // Unselected sources must not retain flags from a different environment.
+    p.write("easypp.conf", "[environment.lab]\n");
+    p.ok(&["build", "--environment", "lab", "--libs"]);
+    assert!(!entries().contains_key(program));
+    p.ok(&["build", "--environment", "lab", "--binaries"]);
+    assert!(entries().contains_key(program));
+    p.ok(&["build", "--environment", "local", "--libs"]);
+    assert!(!entries().contains_key(program));
 }
 
 #[test]

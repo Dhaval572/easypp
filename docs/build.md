@@ -795,8 +795,10 @@ prepare its compiler and modules before installation.
 
 `easypp deps add --environment hpc --spack zlib` edits the selected table.
 The first such entry starts a replacement list. For a named environment,
-native builds and generated package manifests live under
-`build/environment/NAME/`. Local builds keep the usual `build/` layout.
+build outputs (including firmware images) and generated package manifests
+live under `build/environment/NAME/`. Local builds keep the usual `build/`
+layout. When switching environments, a selective build drops entries from
+the previous environment in the project's `compile_commands.json`.
 The build report records the selection, and a frozen build checks it.
 Use `easypp clean --environment hpc` to remove that environment's builds,
 or `easypp clean --environment local` to keep the named environments.

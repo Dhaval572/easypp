@@ -321,8 +321,8 @@ impl<'a> BuildPlan<'a> {
         }
 
         let entries = active.unwrap_or_else(|| self.editor_entries(&directory));
-        let (changed, preserved) = write_database(&project.root, entries, |file, output| {
-            output.starts_with("build/firmware")
+        let (changed, preserved) = write_database(&project.root, opts, entries, |file, output| {
+            output.starts_with("firmware")
                 || (project.executables != ExecutableSelection::ALL
                     && !project.executables.includes(&project.root, file))
         })?;
@@ -342,7 +342,7 @@ impl FirmwareCommands {
         self.0.push((source.into(), object.into(), cmd.to_vec()));
     }
 
-    pub fn write(self, root: &Path, board_dir: &Path) -> Result<(), String> {
+    pub fn write(self, root: &Path, opts: &Options, board: &str) -> Result<(), String> {
         let directory = path_str(root);
         let entries = self
             .0
@@ -354,13 +354,17 @@ impl FirmwareCommands {
                 arguments,
             })
             .collect();
-        write_database(root, entries, |_, output| !output.starts_with(board_dir))?;
+        let board_dir = Path::new("firmware").join(board);
+        write_database(root, opts, entries, |_, output| {
+            !output.starts_with(&board_dir)
+        })?;
         Ok(())
     }
 }
 
 fn write_database(
     root: &Path,
+    opts: &Options,
     active: Vec<CompileEntry<'_>>,
     preserve: impl Fn(&Path, &Path) -> bool,
 ) -> Result<(Option<usize>, Vec<PathBuf>), String> {
@@ -375,10 +379,14 @@ fn write_database(
     if let Some(previous) = &previous
         && let Ok(previous) = serde_json::from_str::<Vec<serde_json::Value>>(previous)
     {
+        let base = opts.environment_dir();
         for entry in previous {
             if entry["directory"] == root.to_string_lossy().as_ref()
                 && let Some(file) = entry["file"].as_str().map(Path::new)
                 && let Some(output) = entry["output"].as_str().map(Path::new)
+                // Named environments are nested inside the local build directory.
+                && let Ok(output) = output.strip_prefix(&base)
+                && !output.starts_with("environment")
                 && preserve(file, output)
                 && root.join(file).is_file()
             {
