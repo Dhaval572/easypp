@@ -13,6 +13,8 @@ pub(super) fn lease(history: &Path) -> io::Result<fs::File> {
 
 const MARKER: &str = "build/.easypp-experiment-cache";
 const PENDING: &str = ".pending-";
+const RESTORE: &str = ".restore-";
+const RESTORE_MARKER: &str = ".easypp-restore";
 const NONCE_LEN: usize = 8;
 const DAY: std::time::Duration = std::time::Duration::from_secs(86400);
 
@@ -31,16 +33,56 @@ pub(super) fn mark_build(root: &Path, key: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn stage(parent: &Path, prefix: &str) -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .rand_bytes(NONCE_LEN)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+}
+
 // Always hold the history lease until publication. If the worker is killed,
 // collection can then recognize the partial tree before it pins any inputs.
 pub(super) fn stage_build(cache: &Path, key: &str) -> io::Result<tempfile::TempDir> {
-    let temp = tempfile::Builder::new()
-        .prefix(&format!("{key}{PENDING}"))
-        .rand_bytes(NONCE_LEN)
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(cache)?;
+    let temp = stage(cache, &format!("{key}{PENDING}"))?;
     mark_build(temp.path(), key)?;
     Ok(temp)
+}
+
+// Keep incomplete copies in the private store, separate from submissions
+// retired after archive --remove. Only the former are safe to collect.
+pub(super) fn stage_restore(history: &Path) -> io::Result<tempfile::TempDir> {
+    let temp = stage(&objects::open(history)?, RESTORE)?;
+    let name = temp.path().file_name().unwrap().to_str().unwrap();
+    generated::publish(&temp.path().join(RESTORE_MARKER), name, false)?;
+    Ok(temp)
+}
+
+// Snapshots seal input directories. Never chmod regular files, which may
+// still be linked into other submissions and the shared object store.
+pub(super) fn unseal(dir: &Path) -> io::Result<()> {
+    let handle = fs::File::from(generated::open_directory(dir, false)?);
+    if handle.metadata()?.permissions().readonly() {
+        handle.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        if item.file_type()?.is_dir() {
+            unseal(&item.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn marked(path: &Path, name: &str) -> io::Result<bool> {
+    Ok(path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == name.len() as u64)
+        && generated::read_text(path)? == name)
+}
+
+fn nonce(s: &str) -> bool {
+    s.len() == NONCE_LEN && s.bytes().all(|c| c.is_ascii_alphanumeric())
 }
 
 pub(super) fn hex_key(key: &str) -> bool {
@@ -131,6 +173,31 @@ fn interrupted_builds_release_their_links_only_after_workers_exit() {
     remove_unused(history, false, true).unwrap();
     assert!(!temp.exists() && !object.exists());
     assert!(published.exists() && unmarked.exists());
+}
+
+#[test]
+fn cleanup_reclaims_only_abandoned_restore_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path();
+    let guard = lease(history).unwrap();
+    let stage = stage_restore(history).unwrap().keep();
+    let source = stage.join("local-test/source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("input"), "large dataset").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o500)).unwrap();
+    let unrelated = objects::directory(history).join(".restore-12345678");
+    fs::create_dir(&unrelated).unwrap();
+    fs::write(unrelated.join(RESTORE_MARKER), "mismatch").unwrap();
+    std::os::unix::fs::symlink(&unrelated, stage.join("link")).unwrap();
+
+    remove_unused(history, false, false).unwrap();
+    assert!(source.exists());
+    drop(guard);
+    remove_unused(history, true, false).unwrap();
+    assert!(source.metadata().unwrap().permissions().readonly());
+    remove_unused(history, false, false).unwrap();
+    assert!(!stage.exists());
+    assert!(unrelated.join(RESTORE_MARKER).exists());
 }
 
 #[test]
@@ -241,6 +308,7 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
     let cache = history.join("builds");
     let mut builds = 0;
     let mut unused = 0;
+    let mut restores = 0;
     let mut pending = std::collections::HashMap::<_, u64>::new();
     if generated::directory_exists(&cache)? {
         for entry in fs::read_dir(cache)? {
@@ -248,12 +316,7 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             let (key, staging) = match name.split_once(PENDING) {
-                Some((key, suffix))
-                    if suffix.len() == NONCE_LEN
-                        && suffix.bytes().all(|c| c.is_ascii_alphanumeric()) =>
-                {
-                    (key, true)
-                }
+                Some((key, suffix)) if nonce(suffix) => (key, true),
                 _ => (name, false),
             };
             if !hex_key(key) {
@@ -264,10 +327,7 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
             if !entry.file_type()?.is_dir()
                 || entry.metadata()?.uid() != user_id()
                 || !generated::directory_exists(&root.join("build"))?
-                || !marker
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() == 64)
-                || fs::read_to_string(&marker)? != key
+                || !marked(&marker, key)?
                 || (automatic && !staging && recent(&marker, 30 * DAY))
             {
                 continue;
@@ -293,7 +353,22 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
         for entry in fs::read_dir(objects::open(history)?)? {
             let entry = entry?;
             let name = entry.file_name();
-            let Some((hash, "400" | "500")) = name.to_str().and_then(|s| s.split_once('.')) else {
+            let Some(name) = name.to_str() else { continue };
+            if name.strip_prefix(RESTORE).is_some_and(nonce) {
+                let root = entry.path();
+                if entry.file_type()?.is_dir()
+                    && entry.metadata()?.uid() == user_id()
+                    && marked(&root.join(RESTORE_MARKER), name)?
+                {
+                    if !dry_run {
+                        unseal(&root)?;
+                        fs::remove_dir_all(&root)?;
+                    }
+                    restores += 1;
+                }
+                continue;
+            }
+            let Some((hash, "400" | "500")) = name.split_once('.') else {
                 continue;
             };
             let meta = entry.metadata()?;
@@ -313,8 +388,14 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
     if !dry_run {
         generated::publish(&objects::open(history)?.join(".collected"), "", true)?;
     }
+    let verb = if dry_run { "Would remove" } else { "Removed" };
+    if restores > 0 {
+        eprintln!(
+            "{verb} {restores} interrupted restore{}",
+            if restores == 1 { "" } else { "s" }
+        );
+    }
     if !automatic || builds + unused > 0 {
-        let verb = if dry_run { "Would remove" } else { "Removed" };
         eprintln!(
             "{verb} {builds} build cache{} and {unused} unreferenced file{}",
             if builds == 1 { "" } else { "s" },

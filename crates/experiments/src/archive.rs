@@ -157,22 +157,6 @@ fn exclusive(path: &Path) -> io::Result<fs::File> {
     storage::exclusive(path)?.ok_or_else(|| io::Error::other("experiment history is busy"))
 }
 
-// Snapshots seal input directories. Never chmod regular files, which may
-// still be linked into other submissions and the shared object store.
-fn unseal(dir: &Path) -> io::Result<()> {
-    let handle = fs::File::from(generated::open_directory(dir, false)?);
-    if handle.metadata()?.permissions().readonly() {
-        handle.set_permissions(fs::Permissions::from_mode(0o700))?;
-    }
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        if item.file_type()?.is_dir() {
-            unseal(&item.path())?;
-        }
-    }
-    Ok(())
-}
-
 fn staging(history: &Path) -> io::Result<tempfile::TempDir> {
     tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -298,7 +282,7 @@ pub fn archive(
     if remove {
         let retired = staging(&history)?;
         fs::rename(dir, retired.path().join(name.as_ref()))?;
-        unseal(retired.path())
+        storage::unseal(retired.path())
             .and_then(|_| retired.close())
             .map_err(|e| {
                 io::Error::other(format!(
@@ -340,7 +324,7 @@ fn log_time(entry: &mut tar::Entry<'_, impl io::Read>) -> io::Result<SystemTime>
 
 // Reuse the same streaming parser for read-back verification and import.
 // Never extract through a link, create a device, or accept a second root.
-fn unpack(file: &fs::File, destination: Option<&Path>) -> io::Result<PathBuf> {
+fn unpack(file: &fs::File, destination: Option<(&Path, &Path)>) -> io::Result<PathBuf> {
     let mut tar = tar::Archive::new(zstd::Decoder::new(file)?);
     let mut root = PathBuf::new();
     for entry in tar.entries()? {
@@ -355,13 +339,13 @@ fn unpack(file: &fs::File, destination: Option<&Path>) -> io::Result<PathBuf> {
                 return Err(io::Error::other("expected an experiment directory"));
             }
             root = path.clone();
-            if let Some(stage) = destination {
-                require_new(&stage.parent().unwrap().join(&root))?;
+            if let Some((history, _)) = destination {
+                require_new(&history.join(&root))?;
             }
         } else if !path.starts_with(&root) {
             return Err(io::Error::other("multiple experiment directories"));
         }
-        let out = destination.map(|dir| dir.join(&path));
+        let out = destination.map(|(_, stage)| stage.join(&path));
         if let Some(out) = &out {
             generated::open_directory(out.parent().unwrap(), false)?;
         }
@@ -414,8 +398,8 @@ pub fn restore(archive: &Path) -> io::Result<PathBuf> {
     let file = generated::open_regular(archive)?;
     generated::ensure_ignored_directory(&history)?;
     let _lease = storage::lease(&history)?;
-    let temp = staging(&history)?;
-    let name = unpack(&file, Some(temp.path()))?;
+    let temp = storage::stage_restore(&history)?;
+    let name = unpack(&file, Some((&history, temp.path())))?;
     let dir = temp.path().join(&name);
     let output = history.join(name);
     let result = (|| -> io::Result<()> {
@@ -430,7 +414,7 @@ pub fn restore(archive: &Path) -> io::Result<PathBuf> {
         Ok(())
     })();
     if result.is_err() {
-        let _ = unseal(&dir);
+        let _ = storage::unseal(&dir);
     }
     result?;
     Ok(output)
@@ -485,7 +469,7 @@ fn restore_rejects_escaping_links_and_writes_through_internal_links() {
             .unwrap();
         tar.into_inner().unwrap().finish().unwrap();
         file.rewind().unwrap();
-        assert!(unpack(&file, Some(temp.path())).is_err());
+        assert!(unpack(&file, Some((history.path(), temp.path()))).is_err());
         assert!(!temp.path().join("local-test/source/file").exists());
         if target != "../source" {
             assert!(
