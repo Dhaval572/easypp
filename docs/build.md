@@ -341,9 +341,10 @@ int total(int price);
 The default extracts documented and undocumented declarations from
 `src/bin`, `src/libs`, `src/tests`, `src/firmware` and `src/kernel-module`.
 It respects the project's [source exclusions](#source-selection-and-compiler-flags),
-skips symlinks and `src/thirdparty`, and writes `build/doc/xml`. A symlink
-at `src` itself stops generation. An explicit Doxyfile or QDoc configuration
-controls its own inputs.
+skips hidden files and directories, symlinks and `src/thirdparty`, and writes
+`build/doc/xml`. A symlink at `src` itself stops generation. An explicit
+Doxyfile or QDoc configuration controls its own inputs.
+
 The default parses CUDA sources (`.cu` and `.cuh`) and include fragments
 (`.inc`, `.inl`, `.ipp`, `.tcc` and `.tpp`) as C++. No compiler or dependency
 installation is required.

@@ -95,6 +95,8 @@ fn default_docs_honor_build_exclusions_and_skip_linked_sources() {
             "int ignored_example();",
         )
         .write("src/libs/money/omit this.hpp", "int ignored_header();")
+        .write("src/libs/money/.draft.hpp", "int ignored_draft();")
+        .write("src/libs/money/.draft/api.hpp", "int ignored_folder();")
         .write("src/tests/skip.cpp", "int ignored_test();")
         .write("elsewhere/api.hpp", "int ignored_link();")
         .write(

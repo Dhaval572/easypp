@@ -154,7 +154,7 @@ pub fn find_root(start: &Path) -> Result<PathBuf, String> {
         .into())
 }
 
-fn is_hidden(name: &std::ffi::OsStr) -> bool {
+pub fn is_hidden(name: &std::ffi::OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".")
 }
 

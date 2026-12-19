@@ -1,7 +1,7 @@
 //! Documentation generators run under the project lock, without provisioning or compilation.
 use easypp_core::{
     generated,
-    layout::{BIN_DIR, BUILD_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR},
+    layout::{BIN_DIR, BUILD_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR, is_hidden},
     options::Options,
     process, project_config, ui,
 };
@@ -78,7 +78,7 @@ fn default_inputs(root: &Path, tests: bool) -> io::Result<String> {
         } else if path.is_dir() {
             for entry in fs::read_dir(path)? {
                 let entry = entry?;
-                if !entry.file_type()?.is_symlink() {
+                if !is_hidden(&entry.file_name()) && !entry.file_type()?.is_symlink() {
                     pending.push(entry.path());
                 }
             }
@@ -108,7 +108,7 @@ fn doxygen(
         cmd.env("EASYPP_PROJECT", root.file_name().unwrap_or_default());
         format!(
             "PROJECT_NAME = \"$(EASYPP_PROJECT)\"\n{}\
-             RECURSIVE = YES\nEXCLUDE_SYMLINKS = YES\nEXTRACT_ALL = YES\n\
+             RECURSIVE = YES\nEXCLUDE_SYMLINKS = YES\nEXCLUDE_PATTERNS = .*\nEXTRACT_ALL = YES\n\
              FILE_PATTERNS += *.cu *.cuh *.inc *.inl *.ipp *.tcc *.tpp\n\
              EXTENSION_MAPPING += cu=C++ cuh=C++ inc=C++ inl=C++ ipp=C++ tcc=C++ tpp=C++\n\
              QUIET = YES\nHAVE_DOT = NO\nGENERATE_LATEX = NO\n",
