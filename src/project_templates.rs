@@ -1,12 +1,31 @@
 //! `easypp new`: writes the standard layout with a tiny example.
 
-use easypp_core::generated;
+use easypp_core::{generated, layout, project_config};
 use include_dir::{Dir, include_dir};
 use std::io::ErrorKind;
 use std::path::Path;
 use tera::{Context, Tera};
 
 static DEFAULT: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/project-templates/default");
+
+/// Examples may need a board, SDK or guest before their programs can run.
+pub fn next_step(dir: &Path) -> String {
+    let readme = dir.join("README.md");
+    let setup = !dir.join(layout::BIN_DIR).is_dir()
+        || dir.join(layout::KERNEL_DIR).is_dir()
+        || dir.join(layout::FIRMWARE_DIR).is_dir()
+        || dir.join(project_config::FILE).is_file();
+    if setup && readme.is_file() {
+        format!("See {} for setup and build instructions.", readme.display())
+    } else if setup {
+        format!(
+            "Inspect the targets in {} with `easypp info`.",
+            dir.display()
+        )
+    } else {
+        format!("cd {} && easypp run", dir.display())
+    }
+}
 
 /// Creates `dir` with the standard layout. Fails if `dir` already exists.
 pub fn new_project(dir: &Path) -> Result<(), String> {

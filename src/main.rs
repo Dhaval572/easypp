@@ -112,13 +112,7 @@ fn run() -> Result<ExitCode, String> {
             name
         };
         ui::status("Created", &format!("project '{name}'"));
-        if example.is_some_and(|id| id.starts_with("packages/"))
-            && Path::new(&name).join("README.md").is_file()
-        {
-            eprintln!("\n    See {name}/README.md for provider setup and build commands.\n");
-        } else {
-            eprintln!("\n    cd {name} && easypp run\n");
-        }
+        eprintln!("\n    {}\n", project_templates::next_step(Path::new(&name)));
         return Ok(ExitCode::SUCCESS);
     }
     #[cfg(target_os = "linux")]

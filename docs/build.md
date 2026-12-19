@@ -383,7 +383,10 @@ A generator failure leaves the previous site in place. `easypp clean` removes it
 [example catalog](https://github.com/tcanabrava/easypp-examples). Project
 identifiers have three parts, such as `desktop/qt/qt-tasks`. Run
 `easypp new --example desktop/qt/qt-tasks` to create `./qt-tasks`, or
-append a directory name to choose a different destination.
+append a directory name to choose a different destination. For firmware,
+kernel modules, projects with `easypp.conf` and examples without `src/bin`,
+`easypp new` points to the project's `README.md` when available. Check it
+for required boards, toolchains and runtime dependencies.
 
 `easypp new my-project` uses the embedded starter offline. Use `easypp new .`
 in an existing directory without `src/`. Existing editor settings are preserved.

@@ -485,5 +485,10 @@ mod tests {
         );
         assert!(destination.join(".gitignore").is_file());
         assert!(!destination.join("README.md.tera").exists());
+        assert!(project_templates::next_step(&destination).ends_with("easypp run"));
+        fs::create_dir(destination.join(layout::KERNEL_DIR)).unwrap();
+        assert!(project_templates::next_step(&destination).contains("README.md"));
+        fs::remove_file(destination.join("README.md")).unwrap();
+        assert!(project_templates::next_step(&destination).contains("easypp info"));
     }
 }
