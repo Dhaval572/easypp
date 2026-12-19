@@ -135,12 +135,7 @@ fn reframe_serial_tests_do_not_inherit_the_entire_slurm_allocation() {
     p.write("src/tests/serial.c", "int main(void) { return 0; }\n")
         .write(
             "site.py",
-            r#"site_configuration = {"systems": [{
-    "name": "allocation", "hostnames": [".*"],
-    "partitions": [{"name": "cpu", "scheduler": "local", "launcher": "srun",
-                    "environs": ["builtin"]}]
-}]}
-"#,
+            include_str!("../fixtures/mpi-openmp/easypp/allocation.py"),
         )
         .write(
             "srun",

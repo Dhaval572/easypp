@@ -307,6 +307,21 @@ options in the check. Plain `srun` inherits the allocation's task count.
 Use `easypp test --backend reframe --list`
 to list test names and check file paths without importing Python or building.
 
+To try the hybrid check, start a Slurm allocation with two nodes, one task
+per node and two CPUs per task. Load the site's MPI toolchain and ReFrame.
+From the Easypp checkout, select the [example allocation configuration](../tests/fixtures/mpi-openmp/easypp/allocation.py)
+for this command only.
+
+```sh
+cd tests/fixtures/mpi-openmp
+RFM_CONFIG_FILES="$PWD/easypp/allocation.py" RFM_SYSTEM=allocation:cpu \
+  easypp test --backend reframe --release --no-provision
+```
+
+The check expects two MPI ranks and four OpenMP threads in total. On Aion
+we used `toolchain/gompi/2023b` with `CC=gcc`, `CXX=g++` and
+`SLURM_MPI_TYPE=pmix_v6`. Use the MPI settings for your site.
+
 ReFrame can filter checks by system and programming environment. If its
 loader warns that it skipped a test or test file, Easypp reports a run
 error even when the remaining checks pass. Keep ReFrame's standard warning
