@@ -29,6 +29,13 @@ class EasyppTest(rfm.RunOnlyRegressionTest):
             shlex.quote(arg) for arg in [*test["env"], test["exe"], *suite["args"]]
         ]
 
+    @run_before("run")
+    def limit_slurm_step(self):
+        # With a local scheduler there is no sbatch request for this test.
+        # Plain srun would inherit every task in the enclosing allocation.
+        if self.is_local() and self.job.launcher.registered_name == "srun":
+            self.job.launcher.options.extend(["--nodes=1", "--ntasks=1"])
+
     @sanity_function
     def passed(self):
         return sn.assert_eq(self.job.exitcode, 0)

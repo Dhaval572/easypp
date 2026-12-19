@@ -117,6 +117,46 @@ int main(void) {
 }
 
 #[test]
+fn reframe_serial_tests_do_not_inherit_the_entire_slurm_allocation() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have("reframe") {
+        return;
+    }
+    let p = Project::temporary("reframe-allocation");
+    p.write("src/tests/serial.c", "int main(void) { return 0; }\n")
+        .write(
+            "site.py",
+            r#"site_configuration = {"systems": [{
+    "name": "allocation", "hostnames": [".*"],
+    "partitions": [{"name": "cpu", "scheduler": "local", "launcher": "srun",
+                    "environs": ["builtin"]}]
+}]}
+"#,
+        )
+        .write(
+            "srun",
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then echo "slurm 24.05.3"; exit 0; fi
+[ "$1" = --nodes=1 ] && [ "$2" = --ntasks=1 ] || exit 77
+shift 2
+exec "$@"
+"#,
+        );
+    fs::set_permissions(p.dir.join("srun"), fs::Permissions::from_mode(0o755)).unwrap();
+    let out = command(&p)
+        .env(
+            "PATH",
+            format!("{}:{}", p.dir.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("RFM_CONFIG_FILES", p.dir.join("site.py"))
+        .env("RFM_SYSTEM", "allocation:cpu")
+        .args(["--backend", "reframe"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+#[test]
 fn reframe_project_checks_use_the_built_program_and_are_frozen() {
     let p = Project::temporary("reframe-project");
     let file = "easypp/reframe/accuracy.py";
