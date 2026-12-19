@@ -166,6 +166,14 @@ pub struct Board {
 }
 
 impl Board {
+    /// Archive paths passed directly to the linker, relative to the project root.
+    pub fn archives(&self) -> impl Iterator<Item = &Path> {
+        self.ldflags
+            .iter()
+            .filter(|flag| !flag.starts_with('-') && flag.ends_with(".a"))
+            .map(Path::new)
+    }
+
     pub fn compiler(&self, cpp: bool) -> String {
         match (self.toolchain, cpp) {
             (Toolchain::Gcc, false) => format!("{}-gcc", self.triple),

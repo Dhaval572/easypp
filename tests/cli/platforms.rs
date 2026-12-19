@@ -53,7 +53,16 @@ fn info_checks_board_tools_without_requiring_a_host_linker_or_runner() {
     p.write("src/firmware/demo/main.c", "int main(void) {}");
     let board = "src/firmware/demo/board.toml";
     let config = "toolchain = 'clang'\ntriple = 'arm-none-eabi'\nstartup = 'driver'\nrun = {command = ['missing-test-flasher']}\n";
-    p.write(board, config);
+    p.write(
+        board,
+        &format!("{config}ldflags = ['-lm', 'sdk/runtime.a']\n"),
+    );
+    let missing = p.fails(&["info", "--check"]);
+    assert!(
+        missing.contains("Missing linker input") && missing.contains("sdk/runtime.a"),
+        "{missing}"
+    );
+    p.write("sdk/runtime.a", "");
     let checked = p.ok(&["info", "--check"]);
     assert!(
         checked.contains("arm-none-eabi") && !checked.contains("C++23"),

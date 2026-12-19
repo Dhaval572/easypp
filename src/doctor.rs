@@ -527,6 +527,13 @@ fn check_board(root: &Path, name: &str, check_runner: bool) -> Result<bool, Stri
     if board.outputs.iter().any(|output| output.needs_objcopy()) {
         ok &= tool(&board.objcopy(), &hint);
     }
+    for archive in board.archives() {
+        let path = root.join(archive);
+        if !path.is_file() {
+            ui::error(&format!("Missing linker input {}", path.display()));
+            ok = false;
+        }
+    }
     if !check_runner {
         return Ok(ok);
     }

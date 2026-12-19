@@ -107,8 +107,8 @@ when the linker already produces the desired bytes. Easypp only requires
 
 `easypp info` lists the project's boards, target triples and image filenames
 without requiring a board SDK. `easypp info --check` checks the boards' build
-tools, startup configuration and linker scripts. It skips host compiler checks
-for firmware-only projects. `easypp info --board NAME` prints the resolved definition, including
+tools, startup configuration, linker scripts and explicit `.a` paths in
+`ldflags`. It skips host compiler checks for firmware-only projects. `easypp info --board NAME` prints the resolved definition, including
 inherited keys and which linker script and startup code apply, and checks
 for the board's toolchain and runner.
 

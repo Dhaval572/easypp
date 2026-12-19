@@ -234,11 +234,9 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
             objects.push(runtime);
         } else {
             cmd.push(flag.clone());
-            if !flag.starts_with('-') && flag.ends_with(".a") {
-                objects.push(PathBuf::from(flag));
-            }
         }
     }
+    objects.extend(board.archives().map(Path::to_owned));
     if !driver && board.toolchain == Toolchain::Gcc {
         cmd.push("-lgcc".into());
     }
