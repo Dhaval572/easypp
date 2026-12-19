@@ -293,9 +293,11 @@ continues to stream while the recipe builds.
 After a successful build, Easypp records automatically selected modules
 and EasyBuild recipes under the selected environment in `easypp.lock`.
 It leaves your configuration untouched. Keep the site's base toolchain
-available when replaying the file. Changing an explicit module or recipe
-pin invalidates the discovery record for that environment. To rediscover
-all modules, remove `easypp.lock` before rebuilding. Provider-specific
+available when replaying the file. Easypp repeats discovery if you change
+a module pin, an EasyBuild recipe, or the selected package manifest. This
+includes package lists from libraries. Changing Slurm resources or a
+manifest that the environment overrides keeps the saved choices valid.
+To rediscover all modules, remove `easypp.lock` before rebuilding. Provider-specific
 locks such as `conan.lock` and `spack.lock` retain their existing roles.
 
 For repeated experiments, keep the same EasyBuild prefix on compatible

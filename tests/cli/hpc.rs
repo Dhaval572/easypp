@@ -625,6 +625,21 @@ esac
     let replayed = run();
     assert!(replayed.status.success(), "{}", text(&replayed));
 
+    // A package can replace a previously discovered module, even when that
+    // module is no longer available on the cluster.
+    p.write(
+        "easypp.conf",
+        "[environment.hpc.packages]\nvcpkg = ['transform3']\n",
+    );
+    let missing = invoke(&["build", "--release", "--no-provision"]);
+    let diagnostic = text(&missing);
+    assert!(!missing.status.success(), "{diagnostic}");
+    assert!(
+        diagnostic.contains("deps install --environment hpc"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("math/Transform/1"), "{diagnostic}");
+
     // Applying a pin restarts easypp before it discovers the remaining headers.
     p.write(
         "easypp.conf",

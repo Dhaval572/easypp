@@ -6,9 +6,9 @@ use std::path::Path;
 
 pub(super) fn select(
     config: &Configuration,
-    opts: &Options,
+    target: Option<&easypp_core::cross::Target>,
 ) -> Result<Option<(Kind, Vec<String>)>, String> {
-    let packages = match &opts.cross {
+    let packages = match target {
         Some(target) => {
             let Some(group) = config.target.get(&target.triple) else {
                 return Ok(None);
@@ -24,6 +24,9 @@ pub(super) fn select(
         return Err(
             "easypp.conf: declare one package provider with a nonempty list per target".into(),
         );
+    }
+    if kind == Kind::Mxe && !target.is_some_and(|t| t.mxe.is_some()) {
+        return Err("MXE requires a target such as --target x86_64-w64-mingw32.static".into());
     }
     let mut unique = BTreeMap::new();
     for spec in specs {
@@ -111,7 +114,7 @@ pub(super) struct Edit {
     after: String,
 }
 
-fn contents(path: &Path) -> Result<Option<String>, String> {
+pub(super) fn contents(path: &Path) -> Result<Option<String>, String> {
     match easypp_core::generated::read_text(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

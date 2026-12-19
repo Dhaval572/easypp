@@ -112,13 +112,42 @@ static CONFIGURED: RwLock<Configured> = RwLock::new(Configured {
 });
 
 pub fn configure(root: &Path, opts: &Options, default_to_conan: bool) -> Result<Kind, String> {
-    let config = project_config::Sources::for_environment(
-        root,
-        project_config::read(root)?,
-        opts.named_environment(),
-    )?
-    .resolve(|_, _| Ok(None))?;
+    let config = configuration(root, opts.named_environment())?;
     configure_packages(root, opts, default_to_conan, &config)
+}
+
+fn configuration(
+    root: &Path,
+    environment: Option<&str>,
+) -> Result<project_config::Configuration, String> {
+    project_config::Sources::for_environment(root, project_config::read(root)?, environment)?
+        .resolve(|_, _| Ok(None))
+}
+
+fn replaces_defaults(config: &project_config::Configuration, environment: Option<&str>) -> bool {
+    environment
+        .and_then(|name| config.environment.get(name))
+        .is_some_and(|profile| profile.packages.is_some())
+}
+
+/// The native package declarations that can supply headers before module discovery.
+/// Read the requested manifest even when the provider has not been installed yet.
+pub fn native_manifest(
+    root: &Path,
+    environment: Option<&str>,
+) -> Result<Option<(&'static str, String)>, String> {
+    let config = configuration(root, environment)?;
+    if let Some((kind, specs)) = packages::select(&config, None)? {
+        return Ok(Some(packages::manifest(kind, &specs)));
+    }
+    if replaces_defaults(&config, environment) {
+        return Ok(None);
+    }
+    let kind = select(root, config.dependency_manager, false)?;
+    let Some((_, file)) = MANIFESTS.into_iter().find(|(k, _)| *k == kind) else {
+        return Ok(None);
+    };
+    Ok(packages::contents(&root.join(file))?.map(|text| (file, text)))
 }
 
 fn configure_packages(
@@ -133,11 +162,8 @@ fn configure_packages(
     };
     let mut manifest = None;
     let mut mxe_packages = Vec::new();
-    let selected = packages::select(config, opts)?;
-    let replaces_defaults = opts
-        .named_environment()
-        .and_then(|name| config.environment.get(name))
-        .is_some_and(|profile| profile.packages.is_some());
+    let selected = packages::select(config, opts.cross.as_ref())?;
+    let replaces_defaults = replaces_defaults(config, opts.named_environment());
     let kind = if opts
         .cross
         .as_ref()
@@ -151,9 +177,6 @@ fn configure_packages(
         }
         Kind::Mxe
     } else if let Some((kind, specs)) = selected {
-        if kind == Kind::Mxe {
-            return Err("MXE requires a target such as --target x86_64-w64-mingw32.static".into());
-        }
         if opts.cross.is_some() {
             return Err(format!(
                 "{} package lists require a native build",

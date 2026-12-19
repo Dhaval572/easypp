@@ -102,17 +102,28 @@ impl Lockfile {
 }
 
 impl Config {
-    // Changing a module or recipe invalidates earlier discovery. A change to
-    // scheduler resources alone should not force a new module search.
-    fn inputs(&self) -> String {
+    // Scheduler resources do not affect which packages supply headers.
+    fn inputs(&self, root: &Path, environment: Option<&str>) -> Result<String, String> {
         use sha2::{Digest, Sha256};
-        let pins = serde_json::to_vec(&(&self.lmod, &self.easybuild)).unwrap();
-        format!("{:x}", Sha256::digest(pins))
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(&(&self.lmod, &self.easybuild)).unwrap());
+        if let Some((file, contents)) = easypp_deps::dependency::native_manifest(root, environment)?
+        {
+            hash.update(file);
+            hash.update(contents);
+        }
+        Ok(format!("{:x}", hash.finalize()))
     }
 
-    pub fn with_discovery(mut self, root: &Path, name: &str) -> Result<Self, String> {
-        if let Some(record) = Lockfile::read(root)?.environment.remove(name)
-            && record.inputs == self.inputs()
+    pub fn with_discovery(
+        mut self,
+        root: &Path,
+        environment: Option<&str>,
+    ) -> Result<Self, String> {
+        if let Some(record) = Lockfile::read(root)?
+            .environment
+            .remove(environment.unwrap_or("hpc"))
+            && record.inputs == self.inputs(root, environment)?
         {
             self.lmod.modules.extend(record.modules);
             self.easybuild.recipes.extend(record.recipes);
@@ -122,7 +133,7 @@ impl Config {
     }
 
     pub fn record(self, root: &Path, environment: Option<&str>) -> Result<(), String> {
-        let inputs = Self::read(root, environment)?.inputs();
+        let inputs = Self::read(root, environment)?.inputs(root, environment)?;
         let mut lock = Lockfile::read(root)?;
         let record = lock
             .environment
@@ -245,6 +256,43 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn discovery_follows_the_selected_native_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("easypp.conf");
+        let inputs = || {
+            Config::read(root, Some("lab"))
+                .unwrap()
+                .inputs(root, Some("lab"))
+                .unwrap()
+        };
+        let profile = "[environment.lab.slurm]\nnodes = 2\n";
+        fs::write(&path, profile).unwrap();
+        let original = inputs();
+        fs::write(&path, profile.replace('2', "4")).unwrap();
+        assert_eq!(inputs(), original);
+
+        fs::write(root.join("spack.yaml"), "spack: {specs: [fmt]}").unwrap();
+        let inherited = inputs();
+        assert_ne!(inherited, original);
+        fs::write(root.join("spack.yaml"), "spack: {specs: [zlib]}").unwrap();
+        assert_ne!(inputs(), inherited);
+
+        fs::write(&path, "[environment.lab.packages]\nvcpkg = ['fmt']\n").unwrap();
+        let overridden = inputs();
+        fs::remove_file(root.join("spack.yaml")).unwrap();
+        assert_eq!(inputs(), overridden);
+        let library = root.join("src/libs/math");
+        fs::create_dir_all(&library).unwrap();
+        fs::write(
+            library.join("easypp.conf"),
+            "[environment.lab.packages]\nvcpkg = ['zlib']\n",
+        )
+        .unwrap();
+        assert_ne!(inputs(), overridden);
+    }
+
+    #[test]
     fn discovery_is_scoped_and_invalidated_by_changed_pins() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -259,7 +307,7 @@ mod tests {
         let modules = |name| {
             Config::read(root, Some(name))
                 .unwrap()
-                .with_discovery(root, name)
+                .with_discovery(root, Some(name))
                 .unwrap()
                 .lmod
                 .modules
