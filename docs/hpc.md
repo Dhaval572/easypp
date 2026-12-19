@@ -302,9 +302,16 @@ program directory as `EASYPP_BIN_DIR` and the project root as
 limits in the checks themselves. Use `easypp test --backend reframe --list`
 to list test names and check file paths without importing Python or building.
 
+ReFrame can filter checks by system and programming environment. If its
+loader warns that it skipped a test or test file, Easypp reports a run
+error even when the remaining checks pass. Keep ReFrame's standard warning
+output enabled. ReFrame 4.7 and 4.11 omit these load errors from the JSON report.
+
 Use `--results results.json` to retain outcomes and ReFrame's system,
-partition, environment, job ID and performance values. The temporary ReFrame
-working directory is removed after the run. The separate `--report` build
+partition, environment, job ID and performance values. For failed jobs, Easypp
+collects up to 256 KiB each of stdout and stderr from the private stage
+before cleanup. If a log is unavailable, Easypp uses any excerpt ReFrame
+included in its report. The separate `--report` build
 record lets `--frozen` verify the runner and selected check files. Manage
 the ReFrame version, site configuration and external Python imports separately.
 
