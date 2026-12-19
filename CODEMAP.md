@@ -37,7 +37,7 @@ flowchart TD
 | `easypp-provision` | `dependency` prepares Git and local sources alongside Conan, vcpkg, and Spack metadata. [Crate modules](crates/provision/src/lib.rs) |
 | `easypp-deps` | `system` maps headers to libraries and flags. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
 | `easypp-build` | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
-| `easypp-runner` | `Stage` keeps executables, libraries, and generated data available across rebuilds. `testrun` supervises tests and writes reports. [Runtime and debugging](crates/runner/src/lib.rs) |
+| `easypp-runner` | `Stage` keeps executables, libraries, and generated data available across rebuilds. `testrun` shares staging and reports between native tests and the [ReFrame adapter](crates/runner/src/testrun/reframe.rs). [Runtime and debugging](crates/runner/src/lib.rs) |
 | `easypp-packaging` | CMake export and native installation use the same library metadata and header selection. [Crate modules](crates/packaging/src/lib.rs) |
 | `easypp-platforms` | `firmware` builds board images. `kernel` delegates module builds to Kbuild and assembles the QEMU kernel-test guest. [Crate modules](crates/platforms/src/lib.rs) |
 | `easypp-experiments` | `submit` freezes inputs and schedules work. The worker, history, and archive modules handle the job lifecycle. [Crate modules](crates/experiments/src/lib.rs) |

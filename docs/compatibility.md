@@ -76,6 +76,18 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### ReFrame inside a two-node allocation on December 19, 2026
+
+Aion job `16902551` ran Easypp from `096f42d` on `aion-[0243-0244]` with
+`toolchain/gompi/2023b`, ReFrame 4.7.4 and `SLURM_MPI_TYPE=pmix_v6`.
+We selected `test_runner = "reframe"` in the HPC environment and ran
+`easypp test --release --no-provision --report --results results-16902551.json`.
+The ReFrame partition used the local scheduler and the `srun` launcher inside
+the allocation. The [hybrid check](../tests/fixtures/mpi-openmp/easypp/reframe/hybrid.py)
+verified two MPI ranks and four OpenMP threads in total. The job exited
+successfully. With this scheduler the ReFrame job ID identifies the local
+process, so retain the Slurm allocation ID separately.
+
 #### Module selection by target on December 19, 2026
 
 Aion job `16901877` ran the static binary from `58928ee` on `aion-0108`.

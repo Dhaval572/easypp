@@ -590,6 +590,8 @@ Conan recipe and the selected module stack still apply to the whole project.
 tests can be built before an emulator is available. `easypp test` discovers
 the same categories as `build --test` and runs the matching tests. Use
 `easypp test --report` to record the arguments and timeout for frozen grading.
+The native runner works without ReFrame. See [Testing with ReFrame](hpc.md#testing-with-reframe)
+to run the same tests through a cluster launcher or add MPI and performance checks.
 
 Use `--results` to save machine-readable outcomes for a grading script.
 

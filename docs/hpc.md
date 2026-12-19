@@ -254,6 +254,60 @@ Read `SLURM_ARRAY_TASK_ID` in the program to select inputs. For array 123, use
 to inspect task 2. **`easypp cancel 123` cancels the entire array.**
 Use `easypp cancel 123_2` for just task 2.
 
+### Testing with ReFrame
+
+`easypp test` uses the native runner by default. Keep ordinary C and C++
+tests in `src/tests/`. To run those same tests through ReFrame, load the
+site's ReFrame module or install it separately with `pipx install reframe-hpc`.
+
+```sh
+reframe -V
+easypp test --backend reframe --release --results results.json
+```
+
+To select ReFrame only when the `hpc` environment is active, add this setting
+to `easypp.conf`.
+
+```toml
+[environment.hpc]
+test_runner = "reframe"
+```
+
+`easypp test --environment local` keeps using the native runner. An explicit
+`--backend native` or `--backend reframe` overrides the environment. If the
+selected ReFrame executable is missing, the command fails before compilation.
+Use the native runner for cross targets.
+
+Easypp builds once in the invoking shell. ReFrame schedules and launches the
+staged executables. On sites that restrict login-node builds, run Easypp
+inside an allocation. Keep the project on a shared filesystem and select a
+[ReFrame site configuration](https://reframe-hpc.readthedocs.io/en/stable/configure.html)
+with a runtime environment compatible with the build. Use `RFM_CONFIG_FILES`
+and `RFM_SYSTEM` to select the configuration and system or partition.
+ReFrame's generic configuration runs locally. Easypp's `run.slurm` settings
+do not apply. Inside an existing allocation, a ReFrame partition with the
+`local` scheduler and `srun` launcher can use the allocated nodes directly.
+
+Each portable test runs from the project root as a single task for every
+selected partition and programming environment. It receives arguments after
+`--` and uses `--timeout` as its job time limit. A name filter selects only
+portable tests.
+
+For MPI layouts, output checks or performance measurements, add Python
+checks under `easypp/reframe/`. See the [two-node hybrid check](../tests/fixtures/mpi-openmp/easypp/reframe/hybrid.py).
+An unfiltered ReFrame run discovers these files recursively, builds the
+programs in `src/bin/` alongside the portable tests, and exposes the staged
+program directory as `EASYPP_BIN_DIR` and the project root as
+`EASYPP_PROJECT_ROOT` to the checks. Set task counts, arguments and time
+limits in the checks themselves. Use `easypp test --backend reframe --list`
+to list test names and check file paths without importing Python or building.
+
+Use `--results results.json` to retain outcomes and ReFrame's system,
+partition, environment, job ID and performance values. The temporary ReFrame
+working directory is removed after the run. The separate `--report` build
+record lets `--frozen` verify the runner and selected check files. Manage
+the ReFrame version, site configuration and external Python imports separately.
+
 ### Module discovery and provisioning
 
 Easypp first loads pinned modules, including those saved in `easypp.lock`.
