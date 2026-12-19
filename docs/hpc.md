@@ -311,18 +311,29 @@ ReFrame can filter checks by system and programming environment. If its
 loader warns that it skipped a test or test file, Easypp reports a run
 error even when the remaining checks pass. Keep ReFrame's standard warning
 output enabled. ReFrame 4.7 and 4.11 omit these load errors from the JSON report.
+When ReFrame produces a readable report, Easypp keeps completed cases in
+both JSON and Markdown alongside the run error. Check the overall status
+before interpreting individual passes.
 
 Use `--results results.json` to retain one result per case. The terminal and
 Markdown reports identify the environment, for example
 `check @matrix:cpu+debug`. JSON keeps the name `check` and stores the system,
 partition, environment, job ID, performance values and original verdict under
 `reframe`. Cases are sorted by name, system, partition and environment.
+If a site wrapper enables retries, `reframe.attempts` counts how many times
+that case ran. The result, job ID, duration and measurements describe the
+last attempt. A case that passed on the first attempt remains in the report
+when ReFrame retries other cases.
 
 Use `outcome` to assess the check and `exit_code` to inspect the program.
 A check that expects the program to reject invalid input can pass with a
 nonzero exit code. A failure marked as expected by ReFrame has
 `outcome: "passed"` and `reframe.result: "xfail"`. Markdown labels it
 `Passed (expected failure)`. An unexpected success fails the check.
+If a check cannot finish setup, Easypp records `outcome: "error"` and
+`reframe.fail_phase: "setup"`. The overall error phase is `run` because
+Easypp has already built the executables. A check explicitly reported as
+`skip` also counts as an execution error and retains `reframe.result: "skip"`.
 
 For failed jobs, Easypp collects up to 256 KiB each of stdout and stderr
 from the private stage before cleanup. If a log is unavailable, Easypp uses
