@@ -370,8 +370,9 @@ Doxygen configuration and cannot be combined with `--config`.
 #### Project documentation settings
 
 Pass `--config FILE` to use a project's own settings. The filename selects
-the generator. Only use configurations you trust. Sphinx runs Python code
-and Doxygen configurations can specify external commands.
+the generator. Keep source files and configuration outside `build/doc`, which
+Easypp replaces when generation succeeds. Only use configurations you trust.
+Sphinx runs Python code and Doxygen configurations can specify external commands.
 
 | Command | Behavior |
 | --- | --- |

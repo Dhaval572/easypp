@@ -28,6 +28,39 @@ fn documentation_validates_configuration_and_output_before_launch() {
 }
 
 #[test]
+fn documentation_cannot_replace_its_own_configuration() {
+    use std::os::unix::fs::symlink;
+    if !have("doxygen") {
+        return;
+    }
+    let p = Project::temporary("doc-config-in-output");
+    p.write("src/libs/money/money.hpp", HEADER)
+        .write("build/doc/settings/Doxyfile", "INPUT = src/libs/money\n")
+        .write("build/doc/html/index.html", "previous")
+        .write("external", "INPUT = src/libs/money\n");
+    symlink("build/doc/settings", p.dir.join("settings")).unwrap();
+    symlink("build/doc/settings/Doxyfile", p.dir.join("Doxyfile")).unwrap();
+    symlink("../../external", p.dir.join("build/doc/Doxyfile")).unwrap();
+    for config in [
+        "build/doc/settings/Doxyfile",
+        "settings/Doxyfile",
+        "Doxyfile",
+        "build/doc/Doxyfile",
+    ] {
+        let out = p.fails(&["doc", "--config", config]);
+        assert!(
+            out.contains("would be removed") && !out.contains("Documenting"),
+            "{out}"
+        );
+        assert!(p.exists(config));
+    }
+    assert_eq!(
+        fs::read_to_string(p.dir.join("build/doc/html/index.html")).unwrap(),
+        "previous"
+    );
+}
+
+#[test]
 fn missing_documentation_tools_fail_before_creating_outputs() {
     let p = Project::temporary("doc-tools");
     p.write("src/bin/main.c", "int main() {}\n")

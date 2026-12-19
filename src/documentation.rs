@@ -183,6 +183,18 @@ pub fn generate(opts: &Options, root: &Path, config: Option<&Path>, tests: bool)
     let name = if tests { "doc-tests" } else { "doc" };
     let dest = build.join(name);
     let previous = generated::directory_exists(&dest)?;
+    if previous && let Some(file) = config.as_deref() {
+        let output = dest.canonicalize()?;
+        // Replacing the site must preserve both a config symlink and its target.
+        if file.parent().unwrap().canonicalize()?.starts_with(&output)
+            || file.canonicalize()?.starts_with(&output)
+        {
+            return Err(Error::other(format!(
+                "{} would be removed when replacing {BUILD_DIR}/{name}. Move the documentation configuration outside the output directory.",
+                file.display()
+            )));
+        }
+    }
     let scratch = tempfile::tempdir_in(&build)?;
     let stage = scratch.path().join("doc");
     let html = stage.join("html");
