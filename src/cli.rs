@@ -27,14 +27,26 @@ pub struct Cli {
 // their placement flexible, but only offer applicable options at each level.
 fn scope_options(cmd: clap::Command) -> clap::Command {
     let name = cmd.get_name().to_owned();
+    let cmd = cmd.mut_subcommands(|sub| match name.as_str() {
+        "jobs" if sub.get_name() != "submit" => sub,
+        // The two install commands have different option sets.
+        "deps" => sub.defer(|cmd| scope_flags(cmd, "deps")),
+        _ => sub.defer(scope_options),
+    });
+    scope_flags(cmd, &name)
+}
+
+fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
+    let group = cmd.has_subcommands();
     cmd.mut_args(|arg| {
         if !arg.is_global_set() {
             return arg;
         }
         let flag = arg.get_id().as_str();
-        let visible = match name.as_str() {
+        let visible = match name {
             "easypp" => matches!(flag, "release" | "jobs" | "verbose" | "environment"),
-            "new" | "jobs" | "deps" => false,
+            "new" => false,
+            _ if group => false,
             "uninstall" | "fmt" | "doc" => flag == "env",
             "clean" => matches!(
                 flag,
@@ -43,11 +55,10 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
             "cuda-arch" => matches!(flag, "env" | "environment" | "verbose" | "no_cache"),
             _ => {
                 let visible = match flag {
-                    "board" => matches!(name.as_str(), "build" | "run" | "info"),
-                    "kernel_build" => matches!(name.as_str(), "build" | "test"),
-                    "target" | "sysroot" => {
-                        !matches!(name.as_str(), "debug" | "export-cmake" | "submit")
-                    }
+                    "no_cache" | "no_sanitize" | "no_provision" | "linkage" => name != "deps",
+                    "board" => matches!(name, "build" | "run" | "info"),
+                    "kernel_build" => matches!(name, "build" | "test"),
+                    "target" | "sysroot" => !matches!(name, "debug" | "export-cmake" | "submit"),
                     _ => true,
                 };
                 let heading = match flag {
@@ -59,13 +70,6 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
             }
         };
         arg.hide(!visible)
-    })
-    .mut_subcommands(|sub| {
-        if name == "jobs" && sub.get_name() != "submit" {
-            sub
-        } else {
-            sub.defer(scope_options)
-        }
     })
 }
 
@@ -95,6 +99,7 @@ impl Cli {
             let flag = arg.get_long().unwrap();
             let command = current.get_bin_name().unwrap_or(current.get_name());
             let message = match (current.get_name(), flag) {
+                ("install" | "add", "no-provision") => "The deps command installs packages and cannot be used with --no-provision.".into(),
                 ("uninstall", "target") => "Use your packaging tool to remove staged cross-target files.".into(),
                 ("debug", "target") => "Cross-target debugging needs QEMU's remote debugger. Use easypp run or test with this target.".into(),
                 ("export-cmake", "target") => "CMake export for cross targets requires a target toolchain file. Build this target with easypp.".into(),
@@ -571,13 +576,13 @@ pub struct PackageProvider {
     #[arg(long)]
     conan: bool,
     /// Record vcpkg port names such as fmt.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "build_missing")]
     vcpkg: bool,
     /// Record Spack specs such as hdf5+mpi.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "build_missing")]
     spack: bool,
     /// Record MXE recipe names for the selected --target.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "build_missing")]
     mxe: bool,
 }
 

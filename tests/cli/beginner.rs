@@ -74,6 +74,39 @@ fn help_exposes_nested_commands_and_command_specific_options() {
 }
 
 #[test]
+fn dependency_options_reject_incompatible_requests_before_project_setup() {
+    let p = Project::temporary("deps-options");
+    p.write("src/bin/main.c", "int main() {}\n")
+        .write("easypp.conf", "invalid TOML");
+    for action in ["add", "install"] {
+        let help = p.ok(&["deps", action, "--help"]);
+        for flag in ["--linkage", "--no-cache", "--no-sanitize", "--no-provision"] {
+            assert!(!help.contains(flag), "{help}");
+        }
+        assert!(
+            help.contains("--environment") && help.contains("--target"),
+            "{help}"
+        );
+    }
+    assert!(p.ok(&["install", "--help"]).contains("--linkage"));
+    for args in [
+        &["--no-provision", "deps", "install"][..],
+        &["deps", "--no-provision", "add", "fmt/11"],
+        &["deps", "install", "--no-provision"],
+    ] {
+        assert!(p.fails(args).contains("cannot be used with --no-provision"));
+    }
+    for provider in ["--spack", "--vcpkg", "--mxe"] {
+        let out = p.fails(&["deps", "add", provider, "fmt", "--build-missing"]);
+        assert!(
+            out.contains(provider) && out.contains("--build-missing"),
+            "{out}"
+        );
+    }
+    assert!(!p.exists("build"));
+}
+
+#[test]
 fn new_project_builds_runs_and_tests() {
     let p = Project::new("new");
     assert!(p.ok(&["run"]).contains("Hello, world!"));

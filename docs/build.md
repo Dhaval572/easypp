@@ -877,7 +877,9 @@ Easypp combines these lists with those in reachable source libraries.
 Repeated specifications install once. Conflicting versions or providers
 stop the build. Git and local sources still belong in `[dependencies]`.
 Use `easypp deps install` to prepare packages explicitly or let the first
-build install them. `--no-provision` checks the existing installation.
+build install them. Use `easypp build --no-provision` to require an existing
+installation. Both `deps add` and `deps install` can install packages, so
+they reject `--no-provision`. The `--build-missing` option applies only to Conan.
 
 To edit the list from the command line, choose the command for your
 provider. Each of the first three commands is for a separate native project.
