@@ -168,6 +168,9 @@ pub(super) fn resolve(
         return Ok((environment, Vec::new()));
     }
 
+    // Only fingerprint a stack when a missing dependency needs a search.
+    let name = opts.named_environment();
+    let inputs = crate::config::Config::read(root, name)?.inputs(root, name)?;
     let mut active = environment.clone();
     if let Some(path) = crate::hpc::easybuild_prefix(&active)
         .map(|prefix| prefix.join("modules/all"))
@@ -336,7 +339,12 @@ pub(super) fn resolve(
             modules = catalog(&active, lmod)?;
         }
     }
-    Ok((if adopted { active } else { environment }, recipes))
+    if adopted {
+        active.set("EASYPP_HPC_INPUTS", inputs);
+        Ok((active, recipes))
+    } else {
+        Ok((environment, recipes))
+    }
 }
 
 fn trace_details(details: &str) {

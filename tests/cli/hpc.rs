@@ -773,6 +773,7 @@ fn pmix_discovery_checks_mpich_configuration() {
 case "$2 $3" in
     '-t avail') echo 'mpi/MPICH/4' >&2 ;;
     'load mpi/MPICH/4')
+        if test -f next.conf; then mv next.conf easypp.conf; fi
         echo 'export LOADEDMODULES=mpi/MPICH/4'
         echo 'export PATH="$PWD/tools:$PATH"'
         echo 'export PKG_CONFIG_PATH="$PWD/mpi/pkgconfig"'
@@ -812,6 +813,21 @@ esac
         "{}",
         text(&incompatible)
     );
+    // A user pins the module while the provider probe is running.
+    p.write("easypp.conf", "[environment.hpc]\n").write(
+        "next.conf",
+        "[environment.hpc.lmod]\nmodules = ['mpi/MPICH/4']\n",
+    );
+    let changed = run("pmix");
+    assert!(!changed.status.success(), "{}", text(&changed));
+    assert!(
+        text(&changed).contains("changed during module discovery"),
+        "{}",
+        text(&changed)
+    );
+    assert!(!text(&changed).contains("Compiling"));
+    assert!(!p.exists("easypp.lock"));
+    p.remove("easypp.conf");
     let compatible = run("pmix");
     assert!(compatible.status.success(), "{}", text(&compatible));
     assert!(

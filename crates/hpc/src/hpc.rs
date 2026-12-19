@@ -120,13 +120,39 @@ pub(super) fn replay_stack(modules: Vec<String>, path: Option<&str>) -> Result<(
     environment.reexec(".")
 }
 
-pub fn record(root: &Path, environment: Option<&str>) -> Result<(), String> {
+// Discovery restarts easypp to adopt the new module stack. The project
+// lock is reacquired after exec, so the selected inputs may have changed.
+fn pending_inputs(root: &Path, name: Option<&str>) -> Option<String> {
     if std::env::var_os("EASYPP_HPC_PROJECT").as_deref() != Some(root.as_os_str())
-        || std::env::var("EASYPP_HPC_ENVIRONMENT").ok().as_deref()
-            != Some(environment.unwrap_or("hpc"))
+        || std::env::var("EASYPP_HPC_ENVIRONMENT").ok().as_deref() != Some(name.unwrap_or("hpc"))
     {
-        return Ok(());
+        return None;
     }
+    std::env::var("EASYPP_HPC_INPUTS").ok()
+}
+
+fn check_inputs(
+    root: &Path,
+    name: Option<&str>,
+    config: &Config,
+    expected: &str,
+) -> Result<(), String> {
+    if config.inputs(root, name)? != expected {
+        return Err("HPC dependencies changed during module discovery. Retry the command.".into());
+    }
+    Ok(())
+}
+
+pub fn record(root: &Path, environment: Option<&str>) -> Result<(), String> {
+    let Some(inputs) = pending_inputs(root, environment) else {
+        return Ok(());
+    };
+    check_inputs(
+        root,
+        environment,
+        &Config::read(root, environment)?,
+        &inputs,
+    )?;
     let modules = std::env::var("EASYPP_HPC_MODULES").unwrap_or_default();
     if modules.is_empty()
         || !modules
@@ -148,7 +174,7 @@ pub fn record(root: &Path, environment: Option<&str>) -> Result<(), String> {
         easybuild: Recipes { recipes },
         ..Config::default()
     };
-    config.record(root, environment)
+    config.record(root, environment, inputs)
 }
 
 pub fn replay(root: &Path, opts: &Options) -> Result<(), String> {
@@ -159,6 +185,9 @@ pub fn replay(root: &Path, opts: &Options) -> Result<(), String> {
     }
     let name = opts.named_environment();
     let mut config = Config::read(root, name)?;
+    if let Some(inputs) = pending_inputs(root, name) {
+        check_inputs(root, name, &config, &inputs)?;
+    }
     if environment.lmod().is_some() || name.is_some() {
         config = config.with_discovery(root, name)?;
     }
@@ -188,7 +217,7 @@ pub fn discover(
     let name = opts.named_environment();
     let mut modules = Vec::new();
     let mut recorded_recipes = Vec::new();
-    if before.get("EASYPP_HPC_PROJECT") == Some(root.as_os_str()) {
+    if pending_inputs(root, name).is_some() {
         recorded_recipes.extend(
             before
                 .text("EASYPP_HPC_RECIPES")

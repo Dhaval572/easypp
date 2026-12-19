@@ -103,7 +103,7 @@ impl Lockfile {
 
 impl Config {
     // Scheduler resources do not affect which packages supply headers.
-    fn inputs(&self, root: &Path, environment: Option<&str>) -> Result<String, String> {
+    pub(super) fn inputs(&self, root: &Path, environment: Option<&str>) -> Result<String, String> {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(&(&self.lmod, &self.easybuild)).unwrap());
@@ -132,8 +132,12 @@ impl Config {
         Ok(self)
     }
 
-    pub fn record(self, root: &Path, environment: Option<&str>) -> Result<(), String> {
-        let inputs = Self::read(root, environment)?.inputs(root, environment)?;
+    pub fn record(
+        self,
+        root: &Path,
+        environment: Option<&str>,
+        inputs: String,
+    ) -> Result<(), String> {
         let mut lock = Lockfile::read(root)?;
         let record = lock
             .environment
@@ -302,7 +306,11 @@ mod tests {
         for (name, module) in [("hpc", "mpi/1"), ("lab", "mpi/2")] {
             let mut discovery = Config::default();
             discovery.lmod.modules.push(module.to_owned());
-            discovery.record(root, Some(name)).unwrap();
+            let inputs = Config::read(root, Some(name))
+                .unwrap()
+                .inputs(root, Some(name))
+                .unwrap();
+            discovery.record(root, Some(name), inputs).unwrap();
         }
         let modules = |name| {
             Config::read(root, Some(name))
