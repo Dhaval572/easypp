@@ -2,8 +2,8 @@
 use super::LAUNCHER;
 use easypp_core::generated::{create_new_at, open_subdirectory};
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, RenameFlags, Stat, chownat, fchown, fstat, mkdirat, open,
-    openat, readlinkat, renameat, renameat_with, statat, symlinkat, unlinkat,
+    AtFlags, FileType, Mode, OFlags, RenameFlags, Stat, chownat, fchown, fstat, linkat, mkdirat,
+    open, openat, readlinkat, renameat, renameat_with, statat, symlinkat, unlinkat,
 };
 use rustix::io::Errno;
 use rustix::process::{Gid, Uid, geteuid};
@@ -618,7 +618,7 @@ fn publish(
                     path.display()
                 )));
             }
-            renameat_with(&dir, name, &dir, &backup, RenameFlags::NOREPLACE)?;
+            move_new(&dir, name, &backup)?;
             continue;
         }
         if file_stat(&dir, &new)?.map(Identity::from) != identity {
@@ -630,13 +630,25 @@ fn publish(
         if record.original.is_some() {
             renameat(&dir, &new, &dir, name)?;
         } else {
-            renameat_with(&dir, &new, &dir, name, RenameFlags::NOREPLACE)?;
+            move_new(&dir, &new, name)?;
         }
     }
     check_cancelled(cancelled)?;
     // This rename is the commit point. Recovery only discards backups afterward.
     renameat(journal, "ready", journal, "committed")?;
     Ok(())
+}
+
+// GPFS can reject RENAME_NOREPLACE. Both names are in the same directory,
+// so linkat can publish the complete file without clobbering a competing entry.
+fn move_new(dir: &OwnedFd, from: &OsStr, to: &OsStr) -> rustix::io::Result<()> {
+    match renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE) {
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+            linkat(dir, from, dir, to, AtFlags::empty())?;
+            unlinkat(dir, from, AtFlags::empty())
+        }
+        result => result,
+    }
 }
 
 fn copy_backup(
@@ -736,15 +748,18 @@ fn recover(root: &File) -> io::Result<()> {
                 let matches =
                     |saved: Identity| current.is_some_and(|now| saved.matches_published(now));
                 if ready[index].is_none() {
-                    if file_stat(&dir, &backup)?.is_some() {
-                        if current.is_some() {
+                    if let Some(saved) = file_stat(&dir, &backup)? {
+                        // An interrupted link/unlink can leave both names for the
+                        // same file, either during removal or during rollback.
+                        if current.is_none() {
+                            move_new(&dir, &backup, name)?;
+                        } else if current != Some(Identity::from(saved)) {
                             return Err(io::Error::other(format!(
                                 "{} reappeared during removal; its backup remains at {}",
                                 path.display(),
                                 path.with_file_name(&backup).display()
                             )));
                         }
-                        renameat_with(&dir, &backup, &dir, name, RenameFlags::NOREPLACE)?;
                     }
                 } else if ready[index].is_some_and(matches) {
                     if record.original.is_some() {

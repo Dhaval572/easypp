@@ -378,11 +378,15 @@ fn crash_before_uninstall_commit_restores_files_and_the_manifest() {
     let prefix = temp.path();
     let source = prefix.join("new");
     let path = Path::new("bin/app");
+    let second = Path::new("bin/second");
     install_into(
         None,
         prefix,
         Managed(prefix),
-        [(path, Payload::File(&source))],
+        [
+            (path, Payload::File(&source)),
+            (second, Payload::File(&source)),
+        ],
         owner,
         false,
         &|| false,
@@ -403,9 +407,22 @@ fn crash_before_uninstall_commit_restores_files_and_the_manifest() {
     });
     assert!(crashed.is_err());
     assert!(!prefix.join(path).exists());
+    assert!(!prefix.join(second).exists());
     assert_ne!(fs::read(&manifest).unwrap(), original);
 
+    // A competing file is never overwritten. Simulate an interrupted
+    // link/unlink restore by giving the backup its original name as well.
+    let journal = File::open(prefix.join(JOURNAL)).unwrap();
+    let (_, backup) = staging_names(fstat(journal).unwrap().st_ino, 0);
+    let backup = prefix.join("bin").join(backup);
+    fs::write(prefix.join(path), "unrelated").unwrap();
+    assert!(recover_pending(None, prefix).is_err());
+    assert_eq!(fs::read_to_string(prefix.join(path)).unwrap(), "unrelated");
+    assert!(backup.exists());
+    fs::remove_file(prefix.join(path)).unwrap();
+    fs::hard_link(&backup, prefix.join(path)).unwrap();
     recover_pending(None, prefix).unwrap();
+    assert!(!backup.exists());
     assert_eq!(fs::read(&manifest).unwrap(), original);
     assert_eq!(
         fs::read(prefix.join(path)).unwrap(),
@@ -415,6 +432,7 @@ fn crash_before_uninstall_commit_restores_files_and_the_manifest() {
     let result = uninstall_from(None, prefix, prefix, owner, &|| false)
         .unwrap()
         .unwrap();
-    assert_eq!(result.removed, 1);
+    assert_eq!(result.removed, 2);
+    assert!(!prefix.join(second).exists());
     assert!(!prefix.join(path).exists());
 }
