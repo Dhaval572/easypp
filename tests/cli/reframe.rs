@@ -59,7 +59,17 @@ int main(int argc, char **argv) {
 }
 "#,
     )
-    .write("src/tests/fail.c", "int main(void) { return 9; }\n")
+    .write(
+        "src/tests/fail.c",
+        r#"#include <stdio.h>
+int main(void) {
+    puts("stdout prefix");
+    for (int i = 0; i < 30000; ++i) puts("more output");
+    fputs("stderr detail", stderr);
+    return 9;
+}
+"#,
+    )
     .write(
         "src/tests/slow.c",
         "#include <unistd.h>\nint main(void) { sleep(5); return 0; }\n",
@@ -78,6 +88,11 @@ int main(int argc, char **argv) {
         serde_json::from_slice(&fs::read(p.dir.join("out.json")).unwrap()).unwrap();
     let tests = &report["tests"];
     assert_eq!(tests[0]["exit_code"], 9, "{}", text(&out));
+    let output = tests[0]["output"].as_str().unwrap();
+    assert!(output.contains("stdout prefix"));
+    assert!(output.contains("[easypp: stdout truncated"));
+    assert!(output.contains("stderr detail"));
+    assert!(output.len() < 300 * 1024);
     assert_eq!(tests[1]["outcome"], "passed");
     assert_eq!(tests[2]["outcome"], "timed_out");
     assert!(text(&out).contains("ReFrame job timed out"));

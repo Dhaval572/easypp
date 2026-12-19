@@ -3,7 +3,7 @@ use super::{OUTPUT_LIMIT, Outcome, Suite, TestResult, Tests, summarize};
 use easypp_core::generated;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -87,7 +87,7 @@ impl Tests {
                     .as_str()
                     .ok_or("missing check name in ReFrame report")?
             };
-            results.push(result(case, name)?);
+            results.push(result(case, name, dir)?);
         }
         if !project_checks.is_empty() && !ran_project_check {
             return Err("ReFrame did not run any checks from easypp/reframe. Check the system, environment and check definitions.".into());
@@ -121,7 +121,7 @@ fn run(mut command: Command) -> Result<ExitStatus, String> {
     output.map(|()| status)
 }
 
-fn forward_output(stream: impl io::Read) -> Result<(), String> {
+fn forward_output(stream: impl Read) -> Result<(), String> {
     let mut result = Ok(());
     for line in io::BufReader::new(stream).split(b'\n') {
         let mut line = line.map_err(|e| format!("cannot read ReFrame output: {e}"))?;
@@ -137,7 +137,21 @@ fn forward_output(stream: impl io::Read) -> Result<(), String> {
     result
 }
 
-fn result(case: &Value, name: &str) -> Result<TestResult, String> {
+// Older ReFrame reports omit job output. Newer ones include only its tail.
+// Only read regular files under this invocation's private stage.
+fn job_log(dir: &Path, case: &Value, field: &str) -> Option<std::fs::File> {
+    let path = Path::new(case["stagedir"].as_str()?).join(case[field].as_str()?);
+    let path = path.canonicalize().ok()?;
+    if !path.starts_with(dir.canonicalize().ok()?.join("stage")) {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    return generated::open_generated(&path).ok();
+    #[cfg(not(target_os = "linux"))]
+    generated::open_regular(&path).ok()
+}
+
+fn result(case: &Value, name: &str, dir: &Path) -> Result<TestResult, String> {
     let code = case["job_exitcode"]
         .as_i64()
         .and_then(|v| v.try_into().ok());
@@ -166,9 +180,23 @@ fn result(case: &Value, name: &str) -> Result<TestResult, String> {
     };
     let mut output = Vec::new();
     if !matches!(outcome, Outcome::Passed) {
-        for field in ["fail_reason", "job_stdout_contents", "job_stderr_contents"] {
-            if let Some(text) = case[field].as_str().filter(|s| !s.is_empty()) {
-                output.extend(text.bytes().take(OUTPUT_LIMIT));
+        if let Some(reason) = case["fail_reason"].as_str() {
+            output.extend(reason.bytes().take(OUTPUT_LIMIT));
+            output.push(b'\n');
+        }
+        for stream in ["stdout", "stderr"] {
+            let field = format!("job_{stream}");
+            let mut bytes = Vec::new();
+            if let Some(mut file) = job_log(dir, case, &field) {
+                let _ = super::capture_stream(&mut bytes, stream, |buf| file.read(buf));
+            }
+            if bytes.is_empty()
+                && let Some(text) = case[format!("{field}_contents")].as_str()
+            {
+                bytes.extend(text.bytes().take(OUTPUT_LIMIT));
+            }
+            output.extend(bytes);
+            if !output.ends_with(b"\n") && !output.is_empty() {
                 output.push(b'\n');
             }
         }

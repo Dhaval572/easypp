@@ -470,15 +470,15 @@ fn supervise(
     let stderr = child.stderr.take().expect("piped stderr");
     #[cfg(unix)]
     let mut drain = || {
-        drain_pipe(out, "stdout", |buf| Ok(rustix::io::read(&stdout, buf)?))?;
-        drain_pipe(err, "stderr", |buf| Ok(rustix::io::read(&stderr, buf)?))
+        capture_stream(out, "stdout", |buf| Ok(rustix::io::read(&stdout, buf)?))?;
+        capture_stream(err, "stderr", |buf| Ok(rustix::io::read(&stderr, buf)?))
     };
     #[cfg(windows)]
     let mut drain = {
         let (mut stdout, mut stderr) = (stdout, stderr);
         move || {
-            drain_pipe(out, "stdout", |buf| read_pipe(&mut stdout, buf))?;
-            drain_pipe(err, "stderr", |buf| read_pipe(&mut stderr, buf))
+            capture_stream(out, "stdout", |buf| read_pipe(&mut stdout, buf))?;
+            capture_stream(err, "stderr", |buf| read_pipe(&mut stderr, buf))
         }
     };
     #[cfg(unix)]
@@ -620,7 +620,7 @@ fn nonblocking(pipe: &impl AsFd) -> io::Result<()> {
     Ok(())
 }
 
-fn drain_pipe(
+fn capture_stream(
     bytes: &mut Vec<u8>,
     stream: &str,
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
