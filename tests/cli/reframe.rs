@@ -164,6 +164,17 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     let frozen = ["--frozen", "build/release/test-build-report.json"];
     let ok = run(&frozen);
     assert!(ok.status.success(), "{}", text(&ok));
+    p.write("src/tests/serial.c", "int main(void) { return 0; }\n");
+    let mixed = run(&["--results", "mixed.json"]);
+    assert!(mixed.status.success(), "{}", text(&mixed));
+    let mixed: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join("mixed.json")).unwrap()).unwrap();
+    let cases = mixed["tests"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    for name in ["serial", "CheckSolver"] {
+        assert!(cases.iter().any(|case| case["name"] == name), "{mixed}");
+    }
+    p.remove("src/tests/serial.c");
     p.remove("imported");
     p.write(file, "raise RuntimeError('should not execute')\n");
     let changed = run(&frozen);

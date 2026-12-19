@@ -90,6 +90,12 @@ jobs:
       - name: Lints
         run: cargo clippy --release --workspace --all-targets -- -D warnings
 
+      - name: Enable the optional ReFrame integration tests
+        run: |
+          pipx install reframe-hpc==4.11.1
+          "$HOME/.local/bin/reframe" -V
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       - name: Unit, integration, and clean example builds
         run: cargo test --release --workspace -- --include-ignored
 
