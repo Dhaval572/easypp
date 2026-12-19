@@ -70,8 +70,7 @@ fn build_selects_libraries_programs_and_tests_without_running_them() {
     assert!(!p.exists("test-ran"));
     p.ok(&["build", "--release", "--binaries", "--test", "--report"]);
     assert!(p.exists("build/release/bin/check"));
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    let manifest = read_json(p.dir.join(report));
     assert_eq!(manifest["programs"][0]["name"], "check");
     assert_eq!(manifest["tests"][0]["name"], "check");
     assert!(!p.exists("test-ran"));

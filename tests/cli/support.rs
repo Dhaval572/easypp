@@ -6,6 +6,12 @@ pub(super) struct Project {
     pub(super) dir: PathBuf,
 }
 
+pub(super) fn read_json(path: impl AsRef<Path>) -> serde_json::Value {
+    let path = path.as_ref();
+    let data = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_slice(&data).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
 pub(super) fn example_path(path: &str) -> PathBuf {
     std::env::var_os("EASYPP_EXAMPLES_DIR")
         .map(PathBuf::from)

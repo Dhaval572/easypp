@@ -84,8 +84,7 @@ int main(void) {
     };
     let out = run(&["--results", "out.json", "--report"]);
     assert!(!out.status.success(), "{}", text(&out));
-    let report: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join("out.json")).unwrap()).unwrap();
+    let report = read_json(p.dir.join("out.json"));
     let tests = &report["tests"];
     assert_eq!(tests[0]["exit_code"], 9, "{}", text(&out));
     let output = tests[0]["output"].as_str().unwrap();
@@ -168,8 +167,7 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     let out = run(&["--report", "--results", "custom.json"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(p.exists("imported"));
-    let report: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join("custom.json")).unwrap()).unwrap();
+    let report = read_json(p.dir.join("custom.json"));
     assert_eq!(report["tests"][0]["name"], "CheckSolver");
     let details = &report["tests"][0]["reframe"];
     assert_eq!(details["system"], "generic");
@@ -189,8 +187,7 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     p.write(other, &check);
     let mixed = run(&["--results", "mixed.json"]);
     assert!(mixed.status.success(), "{}", text(&mixed));
-    let mixed: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join("mixed.json")).unwrap()).unwrap();
+    let mixed = read_json(p.dir.join("mixed.json"));
     let cases = mixed["tests"].as_array().unwrap();
     assert_eq!(cases.len(), 2);
     for name in ["serial", "CheckSolver"] {
@@ -203,8 +200,7 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     );
     let broken = run(&["--results", "broken.json"]);
     assert!(!broken.status.success(), "{}", text(&broken));
-    let error: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join("broken.json")).unwrap()).unwrap();
+    let error = read_json(p.dir.join("broken.json"));
     assert_eq!(error["error"]["phase"], "run");
     assert!(error["error"]["message"].as_str().unwrap().contains(other));
     p.remove(other);

@@ -422,8 +422,7 @@ fn equivalent_source_selections_keep_the_cached_commit_when_a_tag_moves() {
     p.ok(&["deps", "install"]);
     p.remove("../repo");
     p.ok(&["build", "--release", "--report", "--no-provision"]);
-    let mut previous: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    let mut previous = read_json(p.dir.join(report));
     let spec = &mut previous["source_dependencies"]["lib"]["source"];
     spec["files"] = serde_json::json!(["include", "LICENSE"]);
     spec["rev"] = pin.to_uppercase().into();
@@ -474,8 +473,7 @@ fn git_sources_pin_tags_reuse_offline_and_preserve_good_copies_on_failure() {
     assert!(!p.exists("src/thirdparty"));
     p.ok(&["build", "--release", "--report"]);
     let report = "build/release/build-report.json";
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    let result = read_json(p.dir.join(report));
     assert_eq!(result["source_dependencies"]["answer"]["commit"], pin);
     let managed = "src/thirdparty/.easypp/answer";
     assert!(!p.exists(&format!("{managed}/.git")));
@@ -627,8 +625,7 @@ fn nested_git_sources_compile_with_scoped_flags_and_rebuild_offline() {
     p.remove("../inner");
     p.ok(&["build", "--release", "--report", "--no-provision"]);
     let report = "build/release/build-report.json";
-    let result: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    let result = read_json(p.dir.join(report));
     assert_eq!(result["source_dependencies"]["inner"]["commit"], pin);
     p.ok(&["build", "--release", "--frozen", report]);
     p.ok(&["run", "--release"]);
@@ -783,8 +780,7 @@ fn interrupted_graph_publication_recovers_the_previous_copies_offline() {
         fs::copy(src.join(marker), dest.join(marker)).unwrap();
         let header = format!("include/{replacement}.h");
         fs::copy(src.join(&header), dest.join(&header)).unwrap();
-        let record: serde_json::Value =
-            serde_json::from_slice(&fs::read(src.join(marker)).unwrap()).unwrap();
+        let record = read_json(src.join(marker));
         journal.insert(
             name.into(),
             serde_json::json!({"scratch": scratch, "record": record, "existed": name != "fresh"}),
@@ -1046,7 +1042,7 @@ esac"#,
             .starts_with(b"MZ")
     );
     let report = debug.join("build-report.json");
-    let data: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    let data = read_json(&report);
     assert_eq!(data["dependencies"][0]["provider"], "mxe");
     let out = run(&[
         "build",
@@ -1155,8 +1151,7 @@ helper = {path="../helper"}
             .contains("hdf5+mpi")
     );
     let report = "build/environment/hpc/release/build-report.json";
-    let recorded: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    let recorded = read_json(p.dir.join(report));
     assert_eq!(recorded["environment"], "hpc");
     ok(run(&build)
         .env("SLURM_JOB_ID", "123")

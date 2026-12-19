@@ -174,8 +174,7 @@ int main(void) {
     }
     let out = runner.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    let results: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join("results.json")).unwrap()).unwrap();
+    let results = read_json(p.dir.join("results.json"));
     assert_eq!(results["interrupted"], true, "{results}");
     assert_eq!(results["tests"][0]["outcome"], "interrupted");
     assert_eq!(results["not_run"], 1);

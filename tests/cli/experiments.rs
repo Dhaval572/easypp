@@ -576,8 +576,7 @@ fn automatic_local_selection_and_interrupted_worker_history() {
     // Older submitters could be killed after publishing job.json but before
     // creating worker.log. Other submissions must still be readable.
     let history = p.dir.join(".easypp-experiments");
-    let mut job: serde_json::Value =
-        serde_json::from_slice(&fs::read(history.join(&id).join("job.json")).unwrap()).unwrap();
+    let mut job = read_json(history.join(&id).join("job.json"));
     job["id"] = "local-unstarted".into();
     p.write(
         ".easypp-experiments/local-unstarted/job.json",
@@ -1221,8 +1220,7 @@ exec "$@"
     interrupted["finished"] = serde_json::Value::Null;
     interrupted["exit"] = serde_json::Value::Null;
     let path_group = dir.join("tasks-0.json");
-    let mut group: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path_group).unwrap()).unwrap();
+    let mut group = read_json(&path_group);
     group["1"] = interrupted;
     fs::write(&path_group, group.to_string()).unwrap();
     assert!(
@@ -1264,7 +1262,7 @@ exec "$@"
     assert_eq!(prior["execution"]["state"], "INTERRUPTED");
     assert_eq!(current["execution"]["state"], "COMPLETED");
     assert_eq!(current["execution"]["restart_count"], 1);
-    let after: serde_json::Value = serde_json::from_slice(&fs::read(&path_group).unwrap()).unwrap();
+    let after = read_json(&path_group);
     assert_eq!(after["0"], group["0"]);
     assert_eq!(after["2"], group["2"]);
     assert_eq!(after["1"], current["execution"]);
@@ -1441,8 +1439,7 @@ fn submissions_share_frozen_executables_and_libraries_but_never_build_outputs() 
     let first = run("one");
     let second = run("two");
     for (bundle, links) in [(&first, 1), (&second, 0)] {
-        let report: serde_json::Value =
-            serde_json::from_slice(&fs::read(bundle.join("build.json")).unwrap()).unwrap();
+        let report = read_json(bundle.join("build.json"));
         assert_eq!(report["work"]["shared_library_links"], links);
     }
     let build = cache_dirs(&history)
@@ -1485,8 +1482,7 @@ fn first_workspace_link_is_included_in_large_input_verification() {
     let id = submit(&p, &["--backend", "local", "--release"]);
     wait(&p, &id, "COMPLETED");
     let dir = p.dir.join(".easypp-experiments").join(id);
-    let stamps: serde_json::Value =
-        serde_json::from_slice(&fs::read(dir.join("verified.json")).unwrap()).unwrap();
+    let stamps = read_json(dir.join("verified.json"));
     let meta = dir.join("source/data/input").metadata().unwrap();
     let stamp = &stamps["data/input"][0];
     assert_eq!(stamps["data/duplicate"][0], *stamp);

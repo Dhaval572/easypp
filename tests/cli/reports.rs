@@ -93,8 +93,7 @@ fn test_results_survive_pruning_before_the_tests_run() {
     fs::create_dir_all(p.dir.join("build/release/tests")).unwrap();
     let report = "build/release/tests/results.json";
     p.ok(&["test", "--release", "--results", report]);
-    let results: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    let results = read_json(p.dir.join(report));
     assert_eq!(results["passed"], true);
 }
 
@@ -300,8 +299,7 @@ fn frozen_tests_check_the_test_build_before_execution() {
     p.ok(&["build", "--release", "--report"]);
     assert!(!p.exists(test_report));
     p.ok(&["test", "check", "--release", "--report"]);
-    let report: serde_json::Value =
-        serde_json::from_slice(&fs::read(p.dir.join(test_report)).unwrap()).unwrap();
+    let report = read_json(p.dir.join(test_report));
     assert_eq!(report["tests"].as_array().unwrap().len(), 1);
     assert_eq!(report["tests"][0]["name"], "check");
     assert_eq!(
@@ -486,8 +484,7 @@ fn test_results_record_setup_and_build_errors() {
         let output = p.fails(args);
         assert!(output.contains(message), "{output}");
         assert!(!output.contains("running 1 test"), "{output}");
-        let report: serde_json::Value =
-            serde_json::from_slice(&fs::read(p.dir.join(path)).unwrap()).unwrap();
+        let report = read_json(p.dir.join(path));
         assert_eq!(report["status"], "error");
         assert_eq!(report["passed"], false);
         assert_eq!(report["error"]["phase"], phase);
