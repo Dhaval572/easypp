@@ -23,7 +23,7 @@ const MANIFESTS: [(Kind, &str); 3] = [
 fn ready(root: &Path, opts: &Options) -> Result<bool, String> {
     let config = CONFIGURED.read().unwrap();
     if let Some((path, expected)) = &config.manifest
-        && (!generated::directory_exists(&config.base).map_err(|e| e.to_string())?
+        && (!generated::directory_exists(&config.dirs.manifests).map_err(|e| e.to_string())?
             || config.kind != Kind::Spack
                 && generated::open_regular(path)
                     .and_then(std::io::read_to_string)
@@ -33,8 +33,6 @@ fn ready(root: &Path, opts: &Options) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    let project = root;
-    let root = &config.base;
     match config.kind {
         Kind::Mxe => Ok(
             mxe::markers(opts.cross.as_ref().unwrap(), &config.mxe_packages)
@@ -42,10 +40,10 @@ fn ready(root: &Path, opts: &Options) -> Result<bool, String> {
                 .all(|file| file.is_file()),
         ),
         Kind::None => Ok(true),
-        Kind::Conan => Ok(!conan::needs_install(root, project, opts)?),
-        Kind::Vcpkg => manifests::vcpkg_current(root),
+        Kind::Conan => Ok(!conan::needs_install(&config.dirs, root, opts)?),
+        Kind::Vcpkg => manifests::vcpkg_current(&config.dirs),
         Kind::Spack => manifests::spack_current(
-            root,
+            &config.dirs,
             config.manifest.as_ref().map(|(_, text)| text.as_str()),
         ),
     }
@@ -84,8 +82,16 @@ fn select(root: &Path, selected: Option<Kind>, default_to_conan: bool) -> Result
     }
 }
 
+// Project manifests stay at the project root even when the active
+// environment has its own installation directory.
+#[derive(Clone)]
+pub(crate) struct ProviderDirs {
+    pub(crate) manifests: PathBuf,
+    pub(crate) build: PathBuf,
+}
+
 struct Configured {
-    base: PathBuf,
+    dirs: ProviderDirs,
     manifest: Option<(PathBuf, String)>,
     mxe_packages: Vec<String>,
     kind: Kind,
@@ -96,7 +102,10 @@ struct Configured {
 // while no workers are using the previous manager or its metadata.
 static CONFIGURED: RwLock<Configured> = RwLock::new(Configured {
     kind: Kind::None,
-    base: PathBuf::new(),
+    dirs: ProviderDirs {
+        manifests: PathBuf::new(),
+        build: PathBuf::new(),
+    },
     manifest: None,
     mxe_packages: Vec::new(),
     metadata_dirs: Vec::new(),
@@ -118,9 +127,10 @@ fn configure_packages(
     default_to_conan: bool,
     config: &project_config::Configuration,
 ) -> Result<Kind, String> {
-    let existing_conan_metadata =
-        opts.cross.is_none() && pc_files(&conan::package_dir(root, opts)).next().is_some();
-    let mut base = root.to_owned();
+    let mut dirs = ProviderDirs {
+        manifests: root.to_owned(),
+        build: root.join(opts.environment_dir()),
+    };
     let mut manifest = None;
     let mut mxe_packages = Vec::new();
     let selected = packages::select(config, opts)?;
@@ -153,9 +163,10 @@ fn configure_packages(
         if !replaces_defaults {
             packages::check_manifest(root, config, kind)?;
         }
-        base = root.join(opts.environment_dir()).join("deps");
+        dirs.manifests = dirs.build.join("deps");
+        dirs.build = dirs.manifests.join(easypp_core::layout::BUILD_DIR);
         let (file, contents) = packages::manifest(kind, &specs);
-        manifest = Some((base.join(file), contents));
+        manifest = Some((dirs.manifests.join(file), contents));
         kind
     } else if replaces_defaults {
         Kind::None
@@ -166,20 +177,21 @@ fn configure_packages(
         select(
             root,
             config.dependency_manager,
-            default_to_conan || existing_conan_metadata,
+            default_to_conan
+                || opts.cross.is_none()
+                    && pc_files(&conan::package_dir(&dirs, opts)).next().is_some(),
         )?
     };
-    let root = &base;
     let metadata_dirs = match kind {
         _ if opts.cross.is_some() => Vec::new(),
         Kind::None | Kind::Mxe => Vec::new(),
-        Kind::Conan => vec![conan::package_dir(root, opts)],
-        Kind::Vcpkg => manifests::vcpkg_dirs(root, opts.release)?,
-        Kind::Spack => manifests::spack_dirs(root),
+        Kind::Conan => vec![conan::package_dir(&dirs, opts)],
+        Kind::Vcpkg => manifests::vcpkg_dirs(&dirs, opts.release)?,
+        Kind::Spack => manifests::spack_dirs(&dirs.manifests),
     };
     *CONFIGURED.write().unwrap() = Configured {
         kind,
-        base,
+        dirs,
         manifest,
         mxe_packages,
         metadata_dirs,
@@ -221,12 +233,12 @@ pub fn watch_inputs(root: &Path, opts: &Options) -> Vec<PathBuf> {
     if let Some((file, _)) = &config.manifest {
         files.push(file.clone());
     }
-    let conan_dir = conan::package_dir(&config.base, opts);
+    let conan_dir = conan::package_dir(&config.dirs, opts);
     // Installed Conan packages can select Conan without a project manifest.
     match config.kind {
         Kind::Conan => files.extend(conan::watch_inputs(root, &conan_dir)),
-        Kind::Vcpkg => files.extend(manifests::watch_vcpkg(&config.base)),
-        Kind::Spack => files.extend(manifests::watch_spack(&config.base)),
+        Kind::Vcpkg => files.extend(manifests::watch_vcpkg(&config.dirs)),
+        Kind::Spack => files.extend(manifests::watch_spack(&config.dirs)),
         Kind::Mxe => files.extend(mxe::markers(
             opts.cross.as_ref().unwrap(),
             &config.mxe_packages,
@@ -353,9 +365,9 @@ fn install_manager(
     packages: &[String],
     flags: &[String],
 ) -> Result<(), String> {
-    let (base, manifest) = {
+    let (dirs, manifest) = {
         let config = CONFIGURED.read().unwrap();
-        (config.base.clone(), config.manifest.clone())
+        (config.dirs.clone(), config.manifest.clone())
     };
     if let Some((path, contents)) = &manifest {
         if !packages.is_empty() {
@@ -373,8 +385,8 @@ fn install_manager(
             mxe::install(opts, &specs)
         }
         Kind::None => Err("No dependency manager selected. Declare [dependencies] in easypp.conf or add a conanfile.txt, vcpkg.json, or spack.yaml manifest.".into()),
-        Kind::Conan => conan::install(&base, root, packages, flags, opts),
-        Kind::Vcpkg => manifests::install_vcpkg(&base, opts, packages, flags),
-        Kind::Spack => manifests::install_spack(&base, opts, packages, flags, manifest.as_ref().map(|(_, text)| text.as_str())),
+        Kind::Conan => conan::install(&dirs, root, packages, flags, opts),
+        Kind::Vcpkg => manifests::install_vcpkg(&dirs, opts, packages, flags),
+        Kind::Spack => manifests::install_spack(&dirs, opts, packages, flags, manifest.as_ref().map(|(_, text)| text.as_str())),
     }
 }

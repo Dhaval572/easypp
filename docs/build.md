@@ -868,6 +868,11 @@ require an up-to-date installation. For managed libraries, Easypp reads
 the selected manager’s pkg-config files. Linux cross targets use
 packages from their sysroot.
 
+When environments inherit a project manifest, each keeps its own Conan
+metadata, vcpkg installation and installation records. Prepare an environment
+with `easypp deps install --environment lab` before using `--no-provision`
+there. The package managers can still reuse their shared caches.
+
 ### Conan
 
 With pkg-config and Clang installed, add a dependency from the project directory.
@@ -922,7 +927,9 @@ macOS triplet. Use `VCPKG_DEFAULT_TRIPLET` to select a compatible triplet.
 Put `spack` on PATH and commit `spack.yaml` together with `spack.lock` if
 you want to pin the resolved packages. Easypp uses the environment’s default
 view, `.spack-env/view`. Set `view: true` in the manifest to enable it.
-Spack supplies the same environment to Easypp’s Debug and Release builds.
+Spack supplies the same view to Debug and Release builds and to all project
+environments that inherit this manifest. For separate views and lockfiles,
+declare Spack packages in each environment's `packages` table.
 
 For projects with a hand-written `vcpkg.json` or `spack.yaml`, edit that
 manifest directly to add or change a dependency.

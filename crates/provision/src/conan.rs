@@ -1,7 +1,6 @@
 //! Conan installs dependencies explicitly. Discovery reads the generated .pc files.
-use easypp_core::{
-    generated, layout::BUILD_DIR, options::Options, process, source::Lang, toolchain, ui,
-};
+use crate::dependency::ProviderDirs;
+use easypp_core::{generated, options::Options, process, source::Lang, toolchain, ui};
 use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::ffi::OsStr;
@@ -22,8 +21,8 @@ fn wait_for_conan(command: &mut Command, operation: &str) -> io::Result<ExitStat
     })
 }
 
-pub(crate) fn package_dir(root: &Path, opts: &Options) -> PathBuf {
-    root.join(BUILD_DIR).join("conan").join(opts.profile())
+pub(crate) fn package_dir(dirs: &ProviderDirs, opts: &Options) -> PathBuf {
+    dirs.build.join("conan").join(opts.profile())
 }
 
 pub(crate) const MANIFEST: &str = "conanfile.txt";
@@ -85,11 +84,15 @@ fn read_input(path: &Path) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-pub(crate) fn needs_install(root: &Path, project: &Path, opts: &Options) -> Result<bool, String> {
-    let Some(manifest) = read_input(&root.join(MANIFEST))? else {
+pub(crate) fn needs_install(
+    dirs: &ProviderDirs,
+    project: &Path,
+    opts: &Options,
+) -> Result<bool, String> {
+    let Some(manifest) = read_input(&dirs.manifests.join(MANIFEST))? else {
         return Ok(false);
     };
-    let installed = package_dir(root, opts);
+    let installed = package_dir(dirs, opts);
     if !metadata_directory(&installed)? {
         return Ok(true);
     }
@@ -100,7 +103,7 @@ pub(crate) fn needs_install(root: &Path, project: &Path, opts: &Options) -> Resu
 }
 
 pub(crate) fn install(
-    root: &Path,
+    dirs: &ProviderDirs,
     project: &Path,
     requested: &[String],
     flags: &[String],
@@ -121,7 +124,7 @@ pub(crate) fn install(
         return Err("Conan dependencies require pkg-config".into());
     }
 
-    let dir = package_dir(root, opts);
+    let dir = package_dir(dirs, opts);
     let parent = dir.parent().unwrap();
     generated::ensure_directory(parent)
         .map_err(|e| format!("cannot prepare Conan directory {}: {e}", parent.display()))?;
@@ -150,7 +153,7 @@ pub(crate) fn install(
         requested,
         flags,
         opts,
-        &root.join(MANIFEST),
+        &dirs.manifests.join(MANIFEST),
         &project.join(LOCKFILE),
     );
     // Keep the backup if rollback itself failed.

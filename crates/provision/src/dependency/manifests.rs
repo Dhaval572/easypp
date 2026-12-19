@@ -1,4 +1,5 @@
-use easypp_core::{generated, layout::BUILD_DIR, options::Options, process};
+use super::ProviderDirs;
+use easypp_core::{generated, options::Options, process};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ pub(super) const VCPKG: &str = "vcpkg.json";
 pub(super) const SPACK: &str = "spack.yaml";
 const SPACK_LOCK: &str = "spack.lock";
 const VCPKG_CONFIG: &str = "vcpkg-configuration.json";
-const VCPKG_STATUS: &str = "build/vcpkg/vcpkg/status";
+const VCPKG_STATUS: &str = "vcpkg/status";
 
 pub fn vcpkg_program() -> Option<PathBuf> {
     process::executable_in_path("vcpkg").or_else(|| {
@@ -19,8 +20,8 @@ pub fn vcpkg_program() -> Option<PathBuf> {
     })
 }
 
-pub(super) fn vcpkg_dirs(root: &Path, release: bool) -> Result<Vec<PathBuf>, String> {
-    let [lib, debug_lib, debug_share, share] = vcpkg_metadata_dirs(root, &triplet()?);
+pub(super) fn vcpkg_dirs(dirs: &ProviderDirs, release: bool) -> Result<Vec<PathBuf>, String> {
+    let [lib, debug_lib, debug_share, share] = vcpkg_metadata_dirs(dirs, &triplet()?);
     Ok(if release {
         vec![lib, share]
     } else {
@@ -29,26 +30,27 @@ pub(super) fn vcpkg_dirs(root: &Path, release: bool) -> Result<Vec<PathBuf>, Str
 }
 
 pub(super) fn install_vcpkg(
-    root: &Path,
+    dirs: &ProviderDirs,
     opts: &Options,
     packages: &[String],
     flags: &[String],
 ) -> Result<(), String> {
+    let root = &dirs.manifests;
     check_install("vcpkg", VCPKG, root, packages, flags)?;
     let program = vcpkg_program().ok_or("vcpkg is required. Put it on PATH or set VCPKG_ROOT.")?;
     let selection = triplet()?;
-    let install_root = vcpkg_install_root(root);
+    let install_root = vcpkg_install_root(dirs);
     generated::ensure_directory(&install_root)
         .map_err(|e| format!("cannot prepare {}: {e}", install_root.display()))?;
     install(
-        root,
+        dirs,
         "vcpkg",
         &[VCPKG, VCPKG_CONFIG],
         opts.build_command(program)
             .arg("install")
             .arg(format!("--triplet={selection}"))
             .arg(path_option("--x-install-root=", &install_root)),
-        || vcpkg_snapshot(root, &selection),
+        || vcpkg_snapshot(dirs, &selection),
     )
 }
 
@@ -59,25 +61,26 @@ pub(super) fn spack_dirs(root: &Path) -> Vec<PathBuf> {
         .into()
 }
 
-pub(super) fn spack_current(root: &Path, request: Option<&str>) -> Result<bool, String> {
-    let Some(record) = read(&stamp(root, "spack"))? else {
+pub(super) fn spack_current(dirs: &ProviderDirs, request: Option<&str>) -> Result<bool, String> {
+    let Some(record) = read(&stamp(dirs, "spack"))? else {
         return Ok(false);
     };
-    Ok(record == spack_snapshot(root, request)?.as_bytes())
+    Ok(record == spack_snapshot(&dirs.manifests, request)?.as_bytes())
 }
 
 pub(super) fn install_spack(
-    root: &Path,
+    dirs: &ProviderDirs,
     opts: &Options,
     packages: &[String],
     flags: &[String],
     request: Option<&str>,
 ) -> Result<(), String> {
+    let root = &dirs.manifests;
     check_install("Spack", SPACK, root, packages, flags)?;
     let program =
         process::executable_in_path("spack").ok_or("Spack is required. Put spack on PATH.")?;
     install(
-        root,
+        dirs,
         "Spack",
         // Spack can add detected compilers to a generated environment.
         // Track the original specs and the resulting file separately.
@@ -94,12 +97,12 @@ pub(super) fn install_spack(
     )
 }
 
-fn vcpkg_install_root(root: &Path) -> PathBuf {
-    root.join(BUILD_DIR).join("vcpkg")
+fn vcpkg_install_root(dirs: &ProviderDirs) -> PathBuf {
+    dirs.build.join("vcpkg")
 }
 
-fn vcpkg_metadata_dirs(root: &Path, triplet: &str) -> [PathBuf; 4] {
-    let prefix = vcpkg_install_root(root).join(triplet);
+fn vcpkg_metadata_dirs(dirs: &ProviderDirs, triplet: &str) -> [PathBuf; 4] {
+    let prefix = vcpkg_install_root(dirs).join(triplet);
     [
         "lib/pkgconfig",
         "debug/lib/pkgconfig",
@@ -109,21 +112,23 @@ fn vcpkg_metadata_dirs(root: &Path, triplet: &str) -> [PathBuf; 4] {
     .map(|dir| prefix.join(dir))
 }
 
-fn vcpkg_snapshot(root: &Path, triplet: &str) -> Result<String, String> {
-    snapshot(
-        root,
-        &[VCPKG, VCPKG_CONFIG, VCPKG_STATUS],
-        &vcpkg_metadata_dirs(root, triplet),
+fn vcpkg_snapshot(dirs: &ProviderDirs, triplet: &str) -> Result<String, String> {
+    let root = &dirs.manifests;
+    let mut inputs = read_inputs(root, &[VCPKG, VCPKG_CONFIG])?;
+    inputs.push(read(&vcpkg_install_root(dirs).join(VCPKG_STATUS))?);
+    Ok(snapshot(
+        inputs,
+        &vcpkg_metadata_dirs(dirs, triplet),
         triplet,
-    )
+    ))
 }
 
-pub(super) fn vcpkg_current(root: &Path) -> Result<bool, String> {
+pub(super) fn vcpkg_current(dirs: &ProviderDirs) -> Result<bool, String> {
     let selection = triplet()?;
-    let Some(record) = read(&stamp(root, "vcpkg"))? else {
+    let Some(record) = read(&stamp(dirs, "vcpkg"))? else {
         return Ok(false);
     };
-    Ok(record == vcpkg_snapshot(root, &selection)?.as_bytes())
+    Ok(record == vcpkg_snapshot(dirs, &selection)?.as_bytes())
 }
 
 fn spack_view(root: &Path) -> PathBuf {
@@ -136,12 +141,11 @@ fn spack_snapshot(root: &Path, request: Option<&str>) -> Result<String, String> 
     } else {
         "empty"
     };
-    snapshot(
-        root,
-        &[SPACK, SPACK_LOCK],
+    Ok(snapshot(
+        read_inputs(root, &[SPACK, SPACK_LOCK])?,
         &spack_dirs(root),
         &format!("{view}{}", request.unwrap_or_default()),
-    )
+    ))
 }
 
 fn spack_is_empty(program: &Path, root: &Path, opts: &Options) -> Result<bool, String> {
@@ -217,26 +221,26 @@ fn check_install(
     Ok(())
 }
 
-pub(super) fn watch_vcpkg(root: &Path) -> [PathBuf; 3] {
+pub(super) fn watch_vcpkg(dirs: &ProviderDirs) -> [PathBuf; 3] {
+    let root = &dirs.manifests;
     [
-        stamp(root, "vcpkg"),
+        stamp(dirs, "vcpkg"),
         root.join(VCPKG_CONFIG),
-        root.join(VCPKG_STATUS),
+        vcpkg_install_root(dirs).join(VCPKG_STATUS),
     ]
 }
 
-pub(super) fn watch_spack(root: &Path) -> [PathBuf; 3] {
+pub(super) fn watch_spack(dirs: &ProviderDirs) -> [PathBuf; 3] {
+    let root = &dirs.manifests;
     [
-        stamp(root, "spack"),
+        stamp(dirs, "spack"),
         root.join(SPACK_LOCK),
         spack_view(root),
     ]
 }
 
-fn stamp(root: &Path, key: &str) -> PathBuf {
-    root.join(BUILD_DIR)
-        .join("deps")
-        .join(format!("{key}.json"))
+fn stamp(dirs: &ProviderDirs, key: &str) -> PathBuf {
+    dirs.build.join("deps").join(format!("{key}.json"))
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -251,22 +255,13 @@ fn read_inputs(root: &Path, inputs: &[&str]) -> Result<Vec<Option<Vec<u8>>>, Str
     inputs.iter().map(|name| read(&root.join(name))).collect()
 }
 
-fn snapshot(
-    root: &Path,
-    inputs: &[&str],
-    dirs: &[PathBuf],
-    selector: &str,
-) -> Result<String, String> {
-    let inputs = read_inputs(root, inputs)?;
+fn snapshot(inputs: Vec<Option<Vec<u8>>>, dirs: &[PathBuf], selector: &str) -> String {
     let metadata: std::collections::BTreeSet<_> = dirs
         .iter()
         .flat_map(|dir| super::pc_files(dir))
         .map(|path| path.as_os_str().as_encoded_bytes().to_vec())
         .collect();
-    Ok(
-        serde_json::json!({ "inputs": inputs, "selector": selector, "metadata": metadata })
-            .to_string(),
-    )
+    serde_json::json!({ "inputs": inputs, "selector": selector, "metadata": metadata }).to_string()
 }
 
 fn invalidate(path: &Path) -> Result<(), String> {
@@ -280,14 +275,15 @@ fn invalidate(path: &Path) -> Result<(), String> {
 }
 
 fn install(
-    root: &Path,
+    dirs: &ProviderDirs,
     name: &str,
     inputs: &[&str],
     command: &mut Command,
     snapshot: impl FnOnce() -> Result<String, String>,
 ) -> Result<(), String> {
+    let root = &dirs.manifests;
     let before = read_inputs(root, inputs)?;
-    let path = stamp(root, &name.to_ascii_lowercase());
+    let path = stamp(dirs, &name.to_ascii_lowercase());
     invalidate(&path)?;
     let status = command
         .current_dir(root)

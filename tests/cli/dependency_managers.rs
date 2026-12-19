@@ -786,6 +786,13 @@ fn failed_transitive_update_keeps_the_last_working_graph_offline() {
     p.ok(&["run", "--release", "--no-provision"]);
 }
 
+const CONAN_INSTALLER: &str = r#"#!/bin/sh
+if [ "$1" = --version ]; then echo "Conan version 2.8.0"; exit 0; fi
+if [ "$1" = profile ]; then exit 0; fi
+while [ "$1" != "--output-folder" ]; do shift || exit 1; done
+mkdir -p "$2"
+"#;
+
 #[test]
 fn inline_packages_merge_reachable_libraries_and_check_freshness_offline() {
     for (provider, manifest, first, second, script) in [
@@ -808,12 +815,7 @@ fn inline_packages_merge_reachable_libraries_and_check_freshness_offline() {
             "conanfile.txt",
             "fmt/11",
             "zlib/1.3",
-            r#"#!/bin/sh
-if [ "$1" = --version ]; then echo "Conan version 2.8.0"; exit 0; fi
-if [ "$1" = profile ]; then exit 0; fi
-while [ "$1" != "--output-folder" ]; do shift || exit 1; done
-mkdir -p "$2"
-"#,
+            CONAN_INSTALLER,
         ),
     ] {
         let p = Project::temporary(provider);
@@ -993,6 +995,48 @@ esac"#,
         format!("sample~{triple}\n")
     );
     assert!(!p.exists("build/deps/conanfile.txt"));
+}
+
+#[test]
+fn inherited_manifests_require_installation_in_the_selected_environment() {
+    for (provider, manifest, body) in [
+        ("conan", "conanfile.txt", CONAN_INSTALLER),
+        ("vcpkg", "vcpkg.json", "#!/bin/sh\ntest -f vcpkg.json\n"),
+        (
+            "spack",
+            "spack.yaml",
+            "#!/bin/sh\nmkdir -p .spack-env/view\n",
+        ),
+    ] {
+        let p = Project::temporary(provider);
+        fixture(&p, provider, body);
+        p.write("src/bin/check.c", "int main(void) { return 0; }\n")
+            .write("easypp.conf", "[environment.lab]\n")
+            .write(
+                manifest,
+                if provider == "conan" {
+                    "[requires]\nfmt/11\n"
+                } else {
+                    "{}\n"
+                },
+            );
+        let offline = ["build", "--no-provision", "--environment", "lab"];
+        assert_ok(&p, &["deps", "install", "--environment", "local"]);
+        let missing = invoke(&p, &offline);
+        assert!(
+            text(&missing).contains("deps install --environment lab"),
+            "{provider}: {}",
+            text(&missing)
+        );
+        assert_ok(&p, &["deps", "install", "--environment", "lab"]);
+        assert_ok(&p, &["clean", "--environment", "local"]);
+        assert_ok(&p, &offline);
+        assert!(
+            !invoke(&p, &["build", "--no-provision", "--environment", "local"])
+                .status
+                .success()
+        );
+    }
 }
 
 #[test]
