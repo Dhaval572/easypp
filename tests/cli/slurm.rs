@@ -385,6 +385,7 @@ echo '123;test-cluster'
         .args([
             "--env",
             "submit",
+            "jobs",
             "submit",
             "--release",
             "-j3",
@@ -434,7 +435,7 @@ echo '123;test-cluster'
     let array = Command::new(easypp())
         .current_dir(&p.dir)
         .env("PATH", p.dir.join("tools"))
-        .args(["submit", "--array", "1-9:2%3"])
+        .args(["jobs", "submit", "--array", "1-9:2%3"])
         .output()
         .unwrap();
     assert!(array.status.success(), "{}", text(&array));
@@ -534,7 +535,7 @@ fn batch_commands_read_logs_and_only_cancel_one_valid_job() {
             .output()
             .unwrap()
     };
-    for args in [vec!["logs"], vec!["logs", "42_1"]] {
+    for args in [vec!["jobs", "logs"], vec!["jobs", "logs", "42_1"]] {
         assert_eq!(run(&args).stdout, b"a line\nmore\n");
     }
     for id in [
@@ -550,15 +551,15 @@ fn batch_commands_read_logs_and_only_cancel_one_valid_job() {
         "../../other",
         "1;2",
     ] {
-        assert!(!run(&["cancel", id]).status.success());
+        assert!(!run(&["jobs", "cancel", id]).status.success());
     }
     assert!(!p.exists("cancelled"));
-    assert_eq!(run(&["cancel", "42_1"]).status.code(), Some(7));
+    assert_eq!(run(&["jobs", "cancel", "42_1"]).status.code(), Some(7));
     assert_eq!(
         fs::read_to_string(p.dir.join("cancelled")).unwrap(),
         "--name=easypp 42_1\n"
     );
-    assert!(text(&run(&["status"])).contains("55 RUNNING"));
-    assert!(text(&run(&["status", "55"])).contains("55 RUNNING"));
-    assert!(text(&run(&["status", "42"])).contains("42 COMPLETED"));
+    assert!(text(&run(&["jobs"])).contains("55 RUNNING"));
+    assert!(text(&run(&["jobs", "55"])).contains("55 RUNNING"));
+    assert!(text(&run(&["jobs", "42"])).contains("42 COMPLETED"));
 }

@@ -56,7 +56,7 @@ Keep the default two cycles to reproduce the sample size in the paper.
   interpolated quantiles at index `(n - 1) q` in sorted zero-based samples.
   Paired differences match on program, phase and block before taking medians.
 - Run the storage test via `storage.py`. It supplies a private PATH with a
-  recording `sbatch` to both `submit.sh` and `easypp submit`. Each submission
+  recording `sbatch` to both `submit.sh` and `easypp jobs submit`. Each submission
   requests a build and a dependent array. No jobs reach a scheduler.
   The script checks the requested resources, dependency ID and array limit.
   It repeats eight submissions with and without a deterministic 16 MiB file.
@@ -212,7 +212,7 @@ filesystem on Linux. Use a kernel permitting `pidfd_open` or the revised
 supervisor will fall back to polling. Neither Slurm nor MPI is needed.
 Each release has its own temporary home and project on tmpfs. It first
 builds the program in a warm-up array excluded from the results. The next 12 pairs run
-`easypp submit --backend local --release --array 0-11%1`, alternating
+`easypp jobs submit --backend local --release --array 0-11%1`, alternating
 which release goes first. We leave CPU placement and filesystem caches
 to the OS.
 

@@ -193,7 +193,7 @@ fn build_key(job: &Job, files: &[(PathBuf, fs::FileType)], base: &Path, uid: u32
 
 fn changed(path: &Path) -> io::Error {
     io::Error::other(format!(
-        "cached experiment inputs changed at {}. Run easypp clean --unused when idle and resubmit",
+        "cached experiment inputs changed at {}. Run easypp jobs clean when idle and resubmit",
         path.display()
     ))
 }

@@ -76,6 +76,9 @@ for examples and report paths.
 
 ### HPC qualification results
 
+Commands below use the current CLI. Earlier builds took `submit`, `logs`,
+`archive` and `restore` at the top level and used `status` to list jobs.
+
 #### Shared GPFS storage on December 19, 2026
 
 Iris and Aion share one GPFS filesystem. These results cover two clusters
@@ -286,7 +289,7 @@ Slurm profile and pinned `toolchain/gompi/2023b` and `system/CUDA/12.6.0`
 under `[environment.hpc.lmod]`.
 
 ```sh
-easypp submit --release --no-provision -- 321 241 smoke.ppm
+easypp jobs submit --release --no-provision -- 321 241 smoke.ppm
 ```
 
 Easypp selected `hpc`, detected `sm_70` and performed one CUDA device
@@ -331,7 +334,7 @@ Replay left both `easypp.conf` and `easypp.lock` unchanged.
 
 The static Linux build from `810aec7` ran the
 [HPC examples](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/hpc)
-with `easypp submit --release --no-provision`. Easypp selected the
+with `easypp jobs submit --release --no-provision`. Easypp selected the
 `hpc` environment in `easypp.conf` for Slurm. Iris job `6552209` ran Pi on four
 MPI ranks with `toolchain/gompi/2023b` and reported an absolute error
 of `1.10e-13`.
@@ -351,7 +354,7 @@ and reported the same dataset checksum, `e065887e2736a630`.
 
 The second submission added a directory to `PATH` and selected a new
 workspace. The third kept that path, selected the same environment
-automatically and changed the output filename. `easypp status --builds`
+automatically and changed the output filename. `easypp jobs --builds`
 reported reuse across different node pairs. The build step fell from
 1.74 s to 0.01 s, while Slurm elapsed time fell from 23 s to 22 s.
 The latter includes module loading and MPI startup. These are individual runs.
@@ -459,9 +462,9 @@ On Aion, the static Linux binary from `eadce03` ran the array sum fixture.
 Preparation job `16864372` and both tasks in array `16864373` completed
 successfully. Both tasks reported the expected sum of 267386880.
 All three logs were in the same private submission directory. The project
-root had no Slurm output files. For each job, `easypp logs` with and without
-`--submission` matched the file reported by `status --json` byte for byte.
-The three logs remained available offline after `clean --unused`. The new
+root had no Slurm output files. For each job, `easypp jobs logs` with and without
+`--submission` matched the file reported by `jobs --json` byte for byte.
+The three logs remained available offline after `jobs clean`. The new
 reader also matched the original project-root log for task `16863985_1`.
 Local tests simulated repeated job IDs on the same and different clusters.
 
@@ -472,7 +475,7 @@ The static Linux binary from `fec7139` had SHA-256
 We repeated the array sum test below on Aion. Both submissions ran on
 `aion-0130` with the same build key and executable digest.
 
-| Preparation | Array | `easypp status --builds` | Compiler and linker logs |
+| Preparation | Array | `easypp jobs --builds` | Compiler and linker logs |
 | --- | --- | --- | --- |
 | `16863958` | `16863959` | `compiler_jobs=1 executable_links=1` | One compilation and one link during preparation |
 | `16863984` | `16863985` | `reused` | No compilation or linking |
@@ -502,12 +505,12 @@ to `267386880` using two MPI ranks and four OpenMP threads in total.
 Within each project, all four tasks shared one frozen input inode and one
 executable inode. The four results had distinct inodes. The Iris builds
 produced identical executable bytes despite their different build keys.
-After `easypp clean --unused` removed two Iris caches and one Aion cache,
+After `easypp jobs clean` removed two Iris caches and one Aion cache,
 we verified the input and executable hashes, result contents and log paths.
 Offline status JSON, including step accounting, matched the live export
 byte for byte. Allocated block counts varied while the filesystem settled.
 
-We also tested the updated `status --json` reader from `a39bfd3` against
+We also tested the updated `jobs --json` reader from `a39bfd3` against
 these saved jobs. Its new `preparation.build` field matched each original
 build report, including the different CPU on Iris. All previous fields
 were unchanged.
@@ -523,18 +526,18 @@ cd "$project"
 printf 'CC=gcc\nCXX=g++\n' > .env
 mkdir data
 python3 -c 'from pathlib import Path; Path("data/input.bin").write_bytes(bytes(range(256))*8192)'
-first=$(easypp submit --backend slurm --array 0-1%1 --release --no-provision -- first)
-easypp status "$first"
+first=$(easypp jobs submit --backend slurm --array 0-1%1 --release --no-provision -- first)
+easypp jobs "$first"
 ```
 
 Once both tasks complete, run the second submission in the same project.
 
 ```sh
-repeat=$(easypp submit --backend slurm --array 0-1%1 --release --no-provision -- repeat)
-easypp status "$repeat"
+repeat=$(easypp jobs submit --backend slurm --array 0-1%1 --release --no-provision -- repeat)
+easypp jobs "$repeat"
 ```
 
-After completion, use `easypp status --json` to compare the preparation
+After completion, use `easypp jobs --json` to compare the preparation
 and task builds, and read `result.txt` under each `tasks[].work` directory.
 The [experiment guide](experiments.md#measuring-and-reclaiming-space)
 describes the storage report and cleanup preview.
@@ -568,7 +571,7 @@ trees excluded the edit. All three tasks ran successfully.
 | Iris | `6547166` | `20fac38a3615` | Two MPI ranks and four OpenMP threads |
 | Aion | `16856514` | `aff2d8acbf13` | Two separate builds with matching executable hashes and correct task indices |
 
-`easypp status --json` recorded GCC 13.2.0, loaded modules and separate
+`easypp jobs --json` recorded GCC 13.2.0, loaded modules and separate
 Slurm accounting entries for the build and execution steps. The frozen
 workflow uses one working directory per task, so the build reuse observed
 in the earlier test below applies only to the earlier implementation.
@@ -578,7 +581,7 @@ in the earlier test below applies only to the earlier implementation.
 The static Linux binary from `8b82dfb` had SHA-256
 `e3822b8ac7056f99cba949850ba4ba99a60da2f069a3281315096372f350c400`.
 Both projects selected `toolchain/gompi/2023b` in their project settings and GCC in
-`.env`. Each used `easypp submit --release --no-provision` with one node in
+`.env`. Each used `easypp jobs submit --release --no-provision` with one node in
 the interactive partition, debug QoS and a three-minute limit.
 
 | Cluster | Job | Observed result |
@@ -586,7 +589,7 @@ the interactive partition, debug QoS and a three-minute limit.
 | Iris | `6546983` | The [hybrid fixture](../tests/fixtures/mpi-openmp) ran two MPI ranks with two CPUs per task and counted four OpenMP threads. |
 | Aion | `16856194` | Both tasks of `--array 0-1%1` read their task index and received `two words` as one argument. The second reused the build. |
 
-`easypp status` reported successful completion and `easypp logs` read
+`easypp jobs` reported successful completion and `easypp jobs logs` read
 the separate output files. On Iris, held job `6546984` was cancelled
 before allocation. With the job-name filter from `7e87d57`, cancelling held
 task `6546985_0` left `6546985_1` pending. Cancelling the parent ID then
@@ -718,7 +721,7 @@ Two regressions were reproduced with disposable projects.
   and archival. Archive and restore rehash the staged files without relying
   on the compute node's cache. The packaged binary rejected the old
   inconsistent archive. Replacing a shared library also blocked
-  `archive --remove` and preserved the original submission.
+  `jobs archive --remove` and preserved the original submission.
 - A restored array's preparation ID could display a live scheduler job
   with the same number. `f005f3c` resolves that lookup from saved history.
   The regression test checks that no scheduler command runs and that the

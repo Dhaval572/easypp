@@ -72,12 +72,12 @@ def benchmark(binary, count, base, trace, archive):
         (project / "src/bin").mkdir(parents=True)
         (project / "src/bin/check.c").write_text("int main(void){return 0;}")
         env = dict(PATH=str(tools), HOME=str(root))
-        submit = [binary, "submit", "--backend", "slurm", "--array", f"0-{count-1}"]
+        submit = [binary, "jobs", "submit", "--backend", "slurm", "--array", f"0-{count-1}"]
         ms, rss = measure(submit, project, env)
         print(f"{count},submit,{ms:.2f},{rss:.1f},", flush=True)
         (directory,) = (project / ".easypp-experiments").glob("slurm-*")
         populate(directory, count, archive)
-        status = [binary, "status", "--json"]
+        status = [binary, "jobs", "--json"]
         single = [*status, f"42_{count-1}"]
         before = subprocess.check_output(single, cwd=project, env=env)
         (row,) = json.loads(before)
@@ -142,11 +142,11 @@ def benchmark(binary, count, base, trace, archive):
         if archive:
             path = root / "experiment.tar.zst"
             entries = sum(1 + len(files) for _, _, files in os.walk(directory))
-            ms, rss = measure([binary, "archive", "42", "--remove", "-o", path], project, env)
+            ms, rss = measure([binary, "jobs", "archive", "42", "--remove", "-o", path], project, env)
             print(f"{count},archive_remove,{ms:.2f},{rss:.1f},", flush=True)
             assert not directory.exists()
             print(f"{entries} submission entries to {path.stat().st_size} bytes", file=sys.stderr)
-            ms, rss = measure([binary, "restore", path], project, env)
+            ms, rss = measure([binary, "jobs", "restore", path], project, env)
             print(f"{count},restore,{ms:.2f},{rss:.1f},", flush=True)
             (restored,) = json.loads(subprocess.check_output(single, cwd=project, env=env))
             row["submission"]["restored"] = True

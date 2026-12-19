@@ -166,7 +166,7 @@ pub(super) fn slurm_log(
                     .map(|s| format!(" --submission {s}"))
                     .unwrap_or_default();
                 return Err(format!(
-                    "Slurm array {id} has a log per task. Try `easypp logs {id}_{first}{selector}`."
+                    "Slurm array {id} has a log per task. Try `easypp jobs logs {id}_{first}{selector}`."
                 ));
             }
             let base = if *preparation {
@@ -190,7 +190,7 @@ pub(super) fn slurm_log(
                     &job.cluster
                 };
                 message.push_str(&format!(
-                    "\n  easypp logs {id} --submission {name}  # {} submitted={}",
+                    "\n  easypp jobs logs {id} --submission {name}  # {} submitted={}",
                     cluster.as_deref().unwrap_or("unknown cluster"),
                     job.submitted
                 ));

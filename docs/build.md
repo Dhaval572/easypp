@@ -779,7 +779,7 @@ Easypp selects an environment in this order.
 2. `EASYPP_ENVIRONMENT` selects a profile for the shell or site.
 3. On Linux, an active Slurm job, an initialized Lmod shell (an absolute
    `LMOD_CMD`), or requesting Slurm selects `hpc` if it exists. This also
-   applies when `submit` detects a Slurm backend.
+   applies when `jobs submit` detects a Slurm backend.
 4. Otherwise, Easypp uses the defaults. Installing Spack alone does not
    activate a profile. Spack can also be the default provider.
 

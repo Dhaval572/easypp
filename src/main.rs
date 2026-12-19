@@ -1,6 +1,8 @@
 mod cli;
 mod doctor;
 mod invocation_env;
+#[cfg(target_os = "linux")]
+mod jobs;
 mod project_templates;
 mod template_catalog;
 mod tools;
@@ -122,67 +124,8 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     #[cfg(target_os = "linux")]
-    match action {
-        Actions::Clean {
-            unused: true,
-            dry_run,
-        } => {
-            if build.target.is_some() || build.environment.is_some() {
-                return Err(
-                    "clean --unused applies to the whole project. Omit --target and --environment."
-                        .into(),
-                );
-            }
-            return experiment::clean(dry_run);
-        }
-        Actions::Submit {
-            backend,
-            array,
-            program,
-        } => {
-            let mut request = build.submission(backend, array, program, env)?;
-            if request.environment.is_none() {
-                let current = std::env::current_dir().map_err(|e| e.to_string())?;
-                request.environment = invocation_env::assignments(
-                    layout::find_root(&current).ok().as_deref(),
-                    request.env_file.as_deref(),
-                )?
-                .remove(project_config::ENVIRONMENT);
-            }
-            let id = experiment::submit(request)?;
-            println!("{id}");
-            return Ok(ExitCode::SUCCESS);
-        }
-        Actions::Archive {
-            job,
-            submission,
-            output,
-            remove,
-        } => {
-            let path = experiment::archive(&job, submission.as_deref(), output, remove)
-                .map_err(|e| format!("cannot archive experiment: {e}"))?;
-            println!("{}", path.display());
-            return Ok(ExitCode::SUCCESS);
-        }
-        Actions::Restore { archive } => {
-            let path = experiment::restore(&archive)
-                .map_err(|e| format!("cannot restore experiment: {e}"))?;
-            println!("{}", path.display());
-            return Ok(ExitCode::SUCCESS);
-        }
-        Actions::Status {
-            storage: true,
-            json,
-            ..
-        } => return experiment::usage(json),
-        Actions::Status {
-            job, json, builds, ..
-        } => return experiment::status(job.as_deref(), json, builds),
-        Actions::Logs { job, submission } => {
-            return experiment::logs(job.as_deref(), submission.as_deref());
-        }
-        Actions::Cancel { job } => return experiment::cancel(&job),
-        _ => {}
+    if let Actions::Jobs(jobs) = action {
+        return jobs.run(build, env);
     }
     // A probe inherits the candidate module stack, including any changes to .env settings.
     if !reapplied && !matches!(action, Actions::HpcProbe { .. }) {
@@ -284,7 +227,7 @@ fn run_action(
     // Neither operation needs a working compiler or resolved dependencies.
     // Keep the project lock so they cannot race a build.
     let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
-    if matches!(action, Actions::Clean { .. } | Actions::Fmt { .. }) {
+    if matches!(action, Actions::Clean | Actions::Fmt { .. }) {
         let root = layout::find_root(&invoked_from)?;
         opts.lock_project(&root)?;
         if let Actions::Fmt { check } = action {

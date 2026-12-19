@@ -120,7 +120,7 @@ fn pack(tar: &mut tar::Builder<impl Write>, dir: &Path, path: &Path) -> io::Resu
             pack(tar, dir, &file)?;
         } else if kind.is_file() {
             let mut input = generated::open_generated(&file)?;
-            // `easypp logs` uses subsecond mtimes to order tasks in a batch.
+            // `easypp jobs logs` uses subsecond mtimes to order tasks in a batch.
             if path == dir && file.extension().is_some_and(|s| s == "out") {
                 let meta = input.metadata()?;
                 if meta.mtime() >= 0 && meta.mtime_nsec() != 0 {

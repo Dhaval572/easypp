@@ -4,18 +4,18 @@ You can submit a native C or C++ program from `src/bin` on a laptop or
 a Slurm cluster. For a project with one executable, run
 
 ```sh
-job=$(easypp submit --release)
-easypp status
-easypp status "$job"
-easypp logs "$job"
-easypp status "$job" --json
+job=$(easypp jobs submit --release)
+easypp jobs
+easypp jobs "$job"
+easypp jobs logs "$job"
+easypp jobs "$job" --json
 ```
 
 Submission returns the job ID after saving the project inputs and starting
 a background supervisor or receiving a Slurm job ID. A successful submission
 can still have a failed build or program. Check the exit code in the record.
 For projects with several executables, name one and pass arguments after
-`--`, as in `easypp submit --release simulation -- "case one"`.
+`--`, as in `easypp jobs submit --release simulation -- "case one"`.
 
 If `sbatch` succeeds but its output is ambiguous, easypp keeps the frozen
 snapshot and reports its path. Check `squeue` before resubmitting. For an
@@ -27,9 +27,9 @@ submit the dependent tasks.
 | Command | Behaviour |
 | --- | --- |
 | `easypp run` | Run in the foreground. Use an existing Slurm allocation, request one for a selected Slurm profile, or run locally. |
-| `easypp submit` | Select Slurm when a profile, allocation, `SLURM_CLUSTER_NAME`, `SLURM_CONF`, or an executable `sbatch` is present. Otherwise run locally in the background. |
-| `easypp submit --backend local` | Start a local job even when Slurm is configured. |
-| `easypp submit --backend slurm` | Require `sbatch` and submit using the [Slurm resource settings](hpc.md#slurm-batch-jobs). |
+| `easypp jobs submit` | Select Slurm when a profile, allocation, `SLURM_CLUSTER_NAME`, `SLURM_CONF`, or an executable `sbatch` is present. Otherwise run locally in the background. |
+| `easypp jobs submit --backend local` | Start a local job even when Slurm is configured. |
+| `easypp jobs submit --backend slurm` | Require `sbatch` and submit using the [Slurm resource settings](hpc.md#slurm-batch-jobs). |
 
 Both commands accept `--backend local` and `--backend slurm`. Slurm requires
 a native program in `src/bin`. An explicit Slurm request for a cross target
@@ -42,9 +42,9 @@ follow site policy on where computation may run.
 ## Arrays and cancellation
 
 ```sh
-job=$(easypp submit --array 0-9%2 --release simulation)
-easypp status "${job}_2"
-easypp logs "${job}_2"
+job=$(easypp jobs submit --array 0-9%2 --release simulation)
+easypp jobs "${job}_2"
+easypp jobs logs "${job}_2"
 ```
 
 This queues ten tasks with at most two running concurrently. Read
@@ -65,12 +65,12 @@ requests the full resource profile.
 
 Slurm arrays have a separate [preparation job](hpc.md#slurm-batch-jobs).
 Submission prints the array ID on standard output and the build job ID on
-standard error. Use `easypp logs BUILD_ID` for compiler diagnostics. The
+standard error. Use `easypp jobs logs BUILD_ID` for compiler diagnostics. The
 array starts only after the preparation job succeeds. For local arrays,
 the first worker builds and subsequent workers reuse that executable.
 
-- `easypp cancel "${job}_2"` requests cancellation of just task 2.
-- **`easypp cancel "$job"` cancels the entire array.** The local supervisor
+- `easypp jobs cancel "${job}_2"` requests cancellation of just task 2.
+- **`easypp jobs cancel "$job"` cancels the entire array.** The local supervisor
   stops the running process groups and skips queued tasks. Slurm accepts
   numeric IDs and restricts cancellation to jobs named `easypp`. Check the
   cluster and ID first because other projects use the same job name.
@@ -181,7 +181,7 @@ Its input files are hard links to the frozen files. Changing only program
 arguments allows reuse across submissions. Before reusing a workspace,
 easypp checks for added or missing inputs and verifies that the files still
 link to the frozen snapshot. If the check fails, wait for workers to finish,
-run `easypp clean --unused` and resubmit. Keep generated files under `build/`.
+run `easypp jobs clean` and resubmit. Keep generated files under `build/`.
 The cache key includes the effective user ID, snapshot digest, backend,
 easypp version, build arguments, toolchain environment and CPU identity.
 Keep `PATH` and `EASYBUILD_PREFIX` consistent across submissions. Changing
@@ -207,10 +207,10 @@ and [Lustre](compatibility.md#shared-lustre-storage-on-december-19-2026) results
 ### Measuring and reclaiming space
 
 ```sh
-easypp status --storage
-easypp status --storage --json
-easypp clean --unused --dry-run
-easypp clean --unused
+easypp jobs --storage
+easypp jobs --storage --json
+easypp jobs clean --dry-run
+easypp jobs clean
 ```
 
 The storage report scans regular files under `.easypp-experiments/` without
@@ -223,7 +223,7 @@ submission. They exclude directories, older logs in the project root and
 external EasyBuild installations. A large history can take time to scan.
 Treat the totals as estimates while workers are creating or consolidating files.
 
-`clean --unused` removes idle, marked experiment build caches and frozen
+`jobs clean` removes idle, marked experiment build caches and frozen
 files with no remaining links from snapshots, launches or other directories.
 It covers all project environments and rejects `--environment` and `--target`.
 Preview it with `--dry-run`. Collection skips a busy history while a worker
@@ -245,7 +245,7 @@ locate results.
 
 Array workers start with individual state files. A local array's supervisor
 groups them after the workers finish. For new Slurm arrays, run
-`easypp status ID --json` or `easypp status` to group completed records.
+`easypp jobs ID --json` or `easypp jobs` to group completed records.
 Easypp considers ranges of 256 indices independently. It combines a range
 only when at least two tasks were submitted in it and every worker in that
 range recorded a finish time. A pending, interrupted or missing worker can
@@ -256,7 +256,7 @@ The first full read spends time writing the groups and reclaiming the
 individual files. Later reads use the groups directly. Requeued tasks
 update their own entries under a lock. Logs, work directories and results
 remain separate per task. Completed `sacct` records have their own cache.
-`easypp status ID_INDEX --json` reads one task without triggering compaction.
+`easypp jobs ID_INDEX --json` reads one task without triggering compaction.
 
 **Treat experiment files as private.** Copies of environment files, program
 arguments, logs and compiler flags can contain secrets. Review them before
@@ -264,7 +264,7 @@ sharing a record or archiving a project.
 
 ### Archiving finished experiments
 
-Run `easypp archive ID` to keep the original and print the path to a private
+Run `easypp jobs archive ID` to keep the original and print the path to a private
 `.tar.zst` file under `.easypp-experiments/archives/`. The archive contains
 the whole submission, including the frozen source, environment file if used,
 worker, launch files, logs, task outputs and recorded provenance. It stores
@@ -277,14 +277,14 @@ outside the project and explicitly remove the original in the same command.
 For example, after checking that Slurm job 123 will not be requeued, run
 
 ```sh
-easypp status 123 --json > /dev/null
-easypp archive 123 --remove -o ../experiment-123.tar.zst
-easypp clean --unused --dry-run
+easypp jobs 123 --json > /dev/null
+easypp jobs archive 123 --remove -o ../experiment-123.tar.zst
+easypp jobs clean --dry-run
 ```
 
 Reading status first caches available Slurm accounting. Archive and restore
 work offline. Use the whole job ID, including for arrays. For a reused ID,
-pass `--submission NAME` with the directory name shown by `status --json`.
+pass `--submission NAME` with the directory name shown by `jobs --json`.
 Every task and any preparation job must have a worker finish record. Older
 Slurm jobs that wrote logs in the checkout cannot be archived this way.
 Easypp rejects special files and links outside the submission.
@@ -298,17 +298,17 @@ it compares the executable hash with the build report and checks the
 executable, project libraries and generated data against the plan. It
 writes the archive and reads it back through the zstd checksum before
 removing the submission. Run
-`easypp clean --unused` to reclaim unused cache files after reviewing the
+`easypp jobs clean` to reclaim unused cache files after reviewing the
 preview. Keeping archives in the default directory counts toward
-`status --storage`. A custom path inside the source tree can become part
+`jobs --storage`. A custom path inside the source tree can become part
 of the next snapshot.
 
 From an Easypp checkout, restore a trusted archive and inspect the results.
 
 ```sh
-easypp restore ../experiment-123.tar.zst
-easypp status 123 --json
-easypp logs 123_2
+easypp jobs restore ../experiment-123.tar.zst
+easypp jobs 123 --json
+easypp jobs logs 123_2
 ```
 
 Neither command overwrites an existing destination. Restore expects one
@@ -324,13 +324,13 @@ authenticate the sender or encrypt the contents.
 
 ## Reading logs
 
-`easypp logs` prints the most recently modified log in the project.
+`easypp jobs logs` prints the most recently modified log in the project.
 Restoring an archive preserves log modification times, including fractions
 of a second for new archives. Older archives record only whole seconds.
-Use `easypp logs 123` for a single job or a preparation job, and
-`easypp logs 123_2` for task 2 of an array. If you enter the array ID
+Use `easypp jobs logs 123` for a single job or a preparation job, and
+`easypp jobs logs 123_2` for task 2 of an array. If you enter the array ID
 alone, Easypp suggests a command for its first task. Slurm may create
-the log only when the job starts. Check `easypp status 123` while waiting.
+the log only when the job starts. Check `easypp jobs 123` while waiting.
 
 Slurm writes each new submission's logs under
 `.easypp-experiments/slurm-<name>/`. Even if two clusters assign the
@@ -339,11 +339,11 @@ more than one submission, easypp lists the choices with their cluster
 and submission time. Copy the command for the run you want, for example
 
 ```sh
-easypp logs 16864373_1 --submission slurm-d7wfJvnYYpHd
+easypp jobs logs 16864373_1 --submission slurm-d7wfJvnYYpHd
 ```
 
 The selector is the directory name from the `directory` field in
-`easypp status ID --json`. The `preparation.log` and `tasks[].log` fields
+`easypp jobs ID --json`. The `preparation.log` and `tasks[].log` fields
 give the full paths. Log lookup works offline. Jobs queued by older
 versions still use `slurm-*.out` in the project root. If older jobs
 overwrote a shared file, easypp cannot recover the earlier contents.
@@ -355,7 +355,7 @@ uses the [Slurm restart count](https://slurm.schedmd.com/sbatch.html#OPT_SLURM_R
 to give it a fresh work directory and log. The program starts again from
 the frozen inputs. Application checkpoints require application support.
 
-`easypp logs ID` reads the latest attempt. In `status --json`, see
+`easypp jobs logs ID` reads the latest attempt. In `jobs --json`, see
 `execution.restart_count` and `execution.previous_attempts` on the task
 or preparation job. Each earlier attempt records its execution, work
 directory and log. An unfinished worker is marked `INTERRUPTED` when the
@@ -367,9 +367,9 @@ easypp leaves usage unknown for retries.
 ## Inspecting provenance
 
 ```sh
-easypp status --builds
-easypp status "$job" --builds
-easypp status "${job}_2" --builds --json
+easypp jobs --builds
+easypp jobs "$job" --builds
+easypp jobs "${job}_2" --builds --json
 ```
 
 `--builds` reads saved reports without contacting the scheduler. It lists
@@ -384,15 +384,15 @@ full `build_key`, a `preparation` boolean and the saved `build` report.
 Use this view to count compilation across an array without summing a
 shared report once per task.
 
-`easypp status` shows project history. For a numeric ID with Slurm available,
-`easypp status ID` queries the active scheduler's queue and falls back to
+`easypp jobs` shows project history. For a numeric ID with Slurm available,
+`easypp jobs ID` queries the active scheduler's queue and falls back to
 accounting unless all matching submissions are restored. Use
-`easypp status ID --json` to see all matching submissions
+`easypp jobs ID --json` to see all matching submissions
 for your user ID in a shared project, including ones from other clusters.
 
-`easypp status ID --json` streams a JSON array with one record per matching
+`easypp jobs ID --json` streams a JSON array with one record per matching
 submission. Omit the ID to include project history. For a large array,
-specify a task such as `easypp status 321_7 --json` to request only that task
+specify a task such as `easypp jobs 321_7 --json` to request only that task
 and its preparation job from Slurm. For a full export, check the command's
 exit status before using the file, since a read error can interrupt the
 stream. The first schema version provides these fields.
@@ -434,7 +434,7 @@ Use the source digest to distinguish uncommitted changes at the same Git
 revision. For local jobs usage includes any build work performed by that task,
 with CPU times in microseconds and peak resident memory in KiB. Slurm
 usage comes from `sacct` and preserves the scheduler's time and memory
-units for each step. Run `status --json` on the submitting cluster after
+units for each step. Run `jobs --json` on the submitting cluster after
 completion to save available accounting data before the site expires it.
 Easypp matches jobs and steps by cluster and ID. For older submissions,
 it looks for the cluster in the allocation or cached accounting. If the

@@ -360,7 +360,7 @@ selection, source downloads and shared filesystem contention.
 #pagebreak(weak: true)
 == Queued revisions and storage <sec-retention>
 
-We compared `easypp submit` with three ways to stage Spectral for Slurm.
+We compared `easypp jobs submit` with three ways to stage Spectral for Slurm.
 A Bash script used a live link to the checkout, a full copy with reflinks
 disabled, or `rsync -ac --link-dest` to hard-link unchanged files to the
 previous snapshot @rsync. The script used the CMake baseline. #easypp
@@ -450,6 +450,6 @@ index, successful exit, recorded resource use and absence of build work.
 Median completion time in milliseconds (interquartile range) fell from
 #completion(polling) to #completion(notified). The median paired saving
 was #saving ms over the entire array and #submit-saving ms through the
-return of `easypp submit` alone. The serial workload makes delays between
+return of `easypp jobs submit` alone. The serial workload makes delays between
 short local tasks especially visible. It gives no estimate of Slurm queue times or speedups
 for long computations.

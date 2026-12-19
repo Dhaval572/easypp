@@ -48,7 +48,7 @@ def prepare(project, count):
         (project / f"sample{i}").write_text(str(i))
     (project / "dataset.bin").write_bytes(b"x" * (16 * 1024 * 1024))
     subprocess.run(
-        [binary, "submit", "--release", "--backend", "slurm", "--array", "0-1"],
+        [binary, "jobs", "submit", "--release", "--backend", "slurm", "--array", "0-1"],
         cwd=project, check=True, timeout=60,
     )
     job, = (project / ".easypp-experiments").glob("*/job.json")

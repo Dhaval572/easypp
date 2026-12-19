@@ -21,7 +21,7 @@ int main(void) { puts(getenv("SLURM_ARRAY_TASK_ID")); }
 def sample(exe, home, block):
     project = home / "project"
     env = dict(PATH=os.environ["PATH"], HOME=str(home), LC_ALL="C", CC="clang", CCACHE_DISABLE="1")
-    args = [exe, "submit", "--backend", "local", "--release", "--array", f"0-{TASKS-1}%1"]
+    args = [exe, "jobs", "submit", "--backend", "local", "--release", "--array", f"0-{TASKS-1}%1"]
     start = time.perf_counter_ns()
     job = command(args, project, env)
     submitted = time.perf_counter_ns()
@@ -31,7 +31,7 @@ def sample(exe, home, block):
         fcntl.flock(log, fcntl.LOCK_SH)
     done = time.perf_counter_ns()
 
-    tasks = json.loads(command([exe, "status", job, "--json"], project, env))[0]["tasks"]
+    tasks = json.loads(command([exe, "jobs", job, "--json"], project, env))[0]["tasks"]
     if len(tasks) != TASKS:
         raise ValueError("incomplete array")
     for i, task in enumerate(tasks):

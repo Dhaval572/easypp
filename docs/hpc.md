@@ -181,20 +181,20 @@ running on the node.
 
 ### Slurm batch jobs
 
-On Linux, use `easypp submit` on a login node to queue a native executable
+On Linux, use `easypp jobs submit` on a login node to queue a native executable
 from `src/bin`. For a project with one executable, try
 
 ```sh
-job=$(easypp submit --backend slurm --release --no-provision)
-easypp status "$job"
-easypp logs "$job"
-easypp status "$job" --json
+job=$(easypp jobs submit --backend slurm --release --no-provision)
+easypp jobs "$job"
+easypp jobs logs "$job"
+easypp jobs "$job" --json
 ```
 
 Submission prints the job ID as soon as `sbatch` accepts the request.
 The build starts on a compute node when the allocation begins. With
 multiple executables, name one and pass its arguments after `--`, as in
-`easypp submit --release simulation -- "case one"`.
+`easypp jobs submit --release simulation -- "case one"`.
 
 The request uses the same `[environment.hpc.slurm]` resources as `easypp run`. Without that
 section it requests one node, one task and one CPU. Choose a partition,
@@ -214,26 +214,26 @@ versions still need the original easypp installation.
 See [batch experiments](experiments.md) for backend selection, storage
 requirements and the limits of reproducibility.
 
-- `easypp status` shows project history. With a numeric ID it queries
+- `easypp jobs` shows project history. With a numeric ID it queries
   `squeue` and falls back to `sacct` after the job leaves the queue.
   If all matches are restored submissions, it reads the saved records
   offline. This also applies to a restored array's preparation job ID.
   Use `--json` to see build provenance and available per-step accounting
   for all matching submissions, including IDs shared by different clusters.
-- `easypp logs 123` reads `slurm-123.out` in the submission directory.
+- `easypp jobs logs 123` reads `slurm-123.out` in the submission directory.
   Older submissions still use the project root. If a number was reused,
   [select a submission](experiments.md#reading-logs) with `--submission`.
   Without an ID, easypp shows the most recently modified log.
-- `easypp cancel 123` asks Slurm to cancel job 123 if it is named `easypp`.
+- `easypp jobs cancel 123` asks Slurm to cancel job 123 if it is named `easypp`.
   In a project, easypp checks for duplicate IDs and verifies the recorded
   cluster when known. [Check the ID first](experiments.md#arrays-and-cancellation).
   The name is shared across projects.
-- [`easypp archive 123`](experiments.md#archiving-finished-experiments)
+- [`easypp jobs archive 123`](experiments.md#archiving-finished-experiments)
   saves a finished submission in a private compressed file. Use the
   array ID for all tasks and their preparation job. The original stays
   in place unless you pass `--remove`.
 
-For a parameter sweep, `easypp submit --array 0-15%4 --release simulation`
+For a parameter sweep, `easypp jobs submit --array 0-15%4 --release simulation`
 queues one preparation job followed by 16 tasks with at most four running
 at once. The preparation job uses one node and one task, keeping the
 profile's CPU count per task, GPU settings, constraints and time limit.
@@ -245,14 +245,14 @@ the already submitted build remains visible by its own job ID.
 Each array task requests the full profile. When its build key differs,
 for example on a different CPU model, one worker prepares the new
 executable under a lock. Other compatible tasks can then launch it.
-Run [`easypp status --builds 123`](experiments.md#inspecting-provenance)
+Run [`easypp jobs --builds 123`](experiments.md#inspecting-provenance)
 to see which CPUs prepared builds for array 123 and whether easypp reused
 the outputs. The command reads the project history and works without Slurm.
 
 Read `SLURM_ARRAY_TASK_ID` in the program to select inputs. For array 123, use
-`easypp logs 123_2` to read `slurm-123_2.out` and `easypp status 123_2`
-to inspect task 2. **`easypp cancel 123` cancels the entire array.**
-Use `easypp cancel 123_2` for just task 2.
+`easypp jobs logs 123_2` to read `slurm-123_2.out` and `easypp jobs 123_2`
+to inspect task 2. **`easypp jobs cancel 123` cancels the entire array.**
+Use `easypp jobs cancel 123_2` for just task 2.
 
 ### Testing with ReFrame
 
@@ -503,7 +503,7 @@ plan must include that exact module among the pending installations.
 If another job has already installed it, easypp retries the load and
 continues checking the remaining modules. It runs the installation at
 most once for the listed recipes during replay.
-Easypp uses an explicit `EASYBUILD_PREFIX` unchanged. `easypp submit`
+Easypp uses an explicit `EASYBUILD_PREFIX` unchanged. `easypp jobs submit`
 preserves the exported value across Slurm login shell initialization.
 A project `.env` or `--env` file can still override it. The default is
 `~/.local/easybuild` outside Slurm. Inside a Slurm job the default adds

@@ -1,13 +1,34 @@
 use super::support::*;
 use std::time::{Duration, Instant};
 
+#[test]
+fn jobs_distinguishes_queries_from_actions_and_accepts_build_flags_before_submit() {
+    let p = Project::new("jobs-help");
+    assert!(p.ok(&["jobs", "--help"]).contains("jobs submit"));
+    for args in [
+        &["--release", "jobs", "submit", "--help"][..],
+        &["jobs", "--release", "submit", "--help"],
+        &["help", "jobs", "submit"],
+    ] {
+        assert!(p.ok(args).contains("--array"));
+    }
+    for args in [
+        &["jobs", "--json", "submit"][..],
+        &["jobs", "123", "cancel", "321"],
+        &["jobs", "--builds", "logs"],
+    ] {
+        assert!(p.fails(args).contains("after the subcommand"));
+    }
+    assert!(!p.exists(".easypp-experiments"));
+}
+
 fn submit(p: &Project, args: &[&str]) -> String {
     let output = Command::new(easypp())
         .current_dir(&p.dir)
         .env_remove("SLURM_JOB_ID")
         .env_remove("SLURM_CLUSTER_NAME")
         .env_remove("SLURM_CONF")
-        .arg("submit")
+        .args(["jobs", "submit"])
         .args(args)
         .output()
         .unwrap();
@@ -18,14 +39,14 @@ fn submit(p: &Project, args: &[&str]) -> String {
 fn wait(p: &Project, id: &str, state: &str) -> String {
     let start = Instant::now();
     loop {
-        let out = p.ok(&["status", id]);
+        let out = p.ok(&["jobs", id]);
         if out.contains(state) {
             return out;
         }
         assert!(
             start.elapsed() < Duration::from_secs(30) && !out.contains("FAILED"),
             "{out}\n{:?}",
-            text(&p.run(&["logs", id]))
+            text(&p.run(&["jobs", "logs", id]))
         );
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -45,11 +66,11 @@ int main(int argc, char **argv){printf("%s/%d\n",argv[1],argc);return 7;}"#,
     );
     assert!(id.starts_with("local-"));
     assert!(wait(&p, &id, "FAILED").contains("exit=7"));
-    assert!(p.ok(&["logs", &id]).contains("two words/3"));
-    assert!(p.ok(&["logs"]).contains("two words/3"));
-    assert!(p.ok(&["status"]).contains(&id));
-    p.fails(&["cancel", &id]);
-    p.fails(&["cancel", "local-../../bad"]);
+    assert!(p.ok(&["jobs", "logs", &id]).contains("two words/3"));
+    assert!(p.ok(&["jobs", "logs"]).contains("two words/3"));
+    assert!(p.ok(&["jobs"]).contains(&id));
+    p.fails(&["jobs", "cancel", &id]);
+    p.fails(&["jobs", "cancel", "local-../../bad"]);
 }
 
 #[test]
@@ -83,15 +104,25 @@ int main(void){
     let first = format!("{id}_0");
     let last = format!("{id}_4");
     wait(&p, &first, "RUNNING");
-    p.fails(&["archive", &id, "--remove"]);
-    assert!(p.ok(&["status", &last]).contains("PENDING"));
-    p.fails(&["cancel", &format!("{id}_1")]);
-    p.ok(&["cancel", &last]);
-    p.ok(&["cancel", &first]);
+    p.fails(&["jobs", "archive", &id, "--remove"]);
+    assert!(p.ok(&["jobs", &last]).contains("PENDING"));
+    p.fails(&["jobs", "cancel", &format!("{id}_1")]);
+    p.ok(&["jobs", "cancel", &last]);
+    p.ok(&["jobs", "cancel", &first]);
     wait(&p, &last, "CANCELLED");
-    assert!(p.ok(&["status", &first]).contains("CANCELLED"));
-    assert!(p.ok(&["logs", &format!("{id}_2")]).contains("task 2"));
-    p.fails(&["submit", "--backend", "local", "--array", "1-100000000"]);
+    assert!(p.ok(&["jobs", &first]).contains("CANCELLED"));
+    assert!(
+        p.ok(&["jobs", "logs", &format!("{id}_2")])
+            .contains("task 2")
+    );
+    p.fails(&[
+        "jobs",
+        "submit",
+        "--backend",
+        "local",
+        "--array",
+        "1-100000000",
+    ]);
 }
 
 #[test]
@@ -111,9 +142,9 @@ fn slurm_errors_never_fall_back_to_local_execution() {
             text(&out)
         );
     };
-    missing(&["submit", "--backend", "slurm"]);
+    missing(&["jobs", "submit", "--backend", "slurm"]);
     p.write("easypp.conf", "[environment.hpc.slurm]\nnodes=1\n");
-    missing(&["submit", "--environment", "hpc"]);
+    missing(&["jobs", "submit", "--environment", "hpc"]);
     assert!(!p.exists("build"));
     p.ok(&["run", "--backend", "local", "--release"]);
 }
@@ -163,10 +194,13 @@ int main(void){
     p.write("src/bin/check.c", "#error changed after submit");
     p.write("settings", "FROM_FILE=after\n");
     p.write("data/input", "B");
-    p.ok(&["cancel", &format!("{id}_0")]);
+    p.ok(&["jobs", "cancel", &format!("{id}_0")]);
     let second = format!("{id}_1");
     wait(&p, &second, "COMPLETED");
-    assert!(p.ok(&["logs", &second]).contains("input=A env=before"));
+    assert!(
+        p.ok(&["jobs", "logs", &second])
+            .contains("input=A env=before")
+    );
 
     p.write(
         "src/bin/check.c",
@@ -184,9 +218,12 @@ int main(void){
     )
     .unwrap();
     let second = format!("{id}_1");
-    p.ok(&["cancel", &first]);
+    p.ok(&["jobs", "cancel", &first]);
     wait(&p, &second, "FAILED");
-    assert!(p.ok(&["logs", &second]).contains("SHA-256 verification"));
+    assert!(
+        p.ok(&["jobs", "logs", &second])
+            .contains("SHA-256 verification")
+    );
 }
 
 #[test]
@@ -199,7 +236,7 @@ fn queued_tasks_reject_replaced_launch_files() {
     let id = submit(&p, &["--release", "--backend", "local", "--array", "0-1%1"]);
     let first = format!("{id}_0");
     let start = Instant::now();
-    while !text(&p.run(&["logs", &first])).contains("Running") {
+    while !text(&p.run(&["jobs", "logs", &first])).contains("Running") {
         assert!(start.elapsed() < Duration::from_secs(30));
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -213,11 +250,11 @@ fn queued_tasks_reject_replaced_launch_files() {
     // Replace the directory entry without changing a running executable.
     fs::copy("/bin/true", bundle.join("replacement")).unwrap();
     fs::rename(bundle.join("replacement"), bundle.join("bin/check")).unwrap();
-    p.ok(&["cancel", &first]);
+    p.ok(&["jobs", "cancel", &first]);
     let second = format!("{id}_1");
     wait_for_idle(&p);
-    assert!(p.ok(&["status", &second]).contains("FAILED"));
-    let log = p.ok(&["logs", &second]);
+    assert!(p.ok(&["jobs", &second]).contains("FAILED"));
+    let log = p.ok(&["jobs", "logs", &second]);
     assert!(
         log.contains("SHA-256 verification") && log.contains("bin/check"),
         "{log}"
@@ -230,7 +267,7 @@ fn broken_source_links_fail_before_queueing() {
     p.write("src/bin/test.c", "int main(void){}");
     std::os::unix::fs::symlink("/missing", p.dir.join("src/external")).unwrap();
     assert!(
-        p.fails(&["submit", "--backend", "local"])
+        p.fails(&["jobs", "submit", "--backend", "local"])
             .contains("symlink")
     );
 }
@@ -247,7 +284,15 @@ fn worker_snapshot_failure_never_publishes_a_job() {
     let worker = history.join(&id).join("easypp");
     fs::set_permissions(worker, fs::Permissions::from_mode(0o400)).unwrap();
     for jobs in ["2", "1"] {
-        let error = p.fails(&["submit", "--backend", "local", "--release", "--jobs", jobs]);
+        let error = p.fails(&[
+            "jobs",
+            "submit",
+            "--backend",
+            "local",
+            "--release",
+            "--jobs",
+            jobs,
+        ]);
         assert!(error.contains("invalid experiment object"), "{error}");
     }
     let jobs = fs::read_dir(history)
@@ -275,7 +320,7 @@ fn provenance_tracks_actual_build_and_source_changes() {
             ],
         );
         wait(&p, &id, "COMPLETED");
-        let out = p.run(&["status", &id, "--json"]);
+        let out = p.run(&["jobs", &id, "--json"]);
         assert!(out.status.success(), "{}", text(&out));
         let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         let job = &data[0]["submission"];
@@ -309,7 +354,7 @@ fn provenance_tracks_actual_build_and_source_changes() {
     assert_ne!(original, inspect());
     p.ok(&["clean"]);
     let history: serde_json::Value =
-        serde_json::from_slice(&p.run(&["status", "--json"]).stdout).unwrap();
+        serde_json::from_slice(&p.run(&["jobs", "--json"]).stdout).unwrap();
     assert_eq!(history.as_array().unwrap().len(), 3);
 }
 
@@ -363,10 +408,10 @@ echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
         out.stdout
     };
     for site in ["iris", "aion"] {
-        assert_eq!(run(site, &["submit", "--array", "0"]), b"51\n");
+        assert_eq!(run(site, &["jobs", "submit", "--array", "0"]), b"51\n");
     }
     let fetch = || -> serde_json::Value {
-        serde_json::from_slice(&run("", &["status", "51_0", "--json"])).unwrap()
+        serde_json::from_slice(&run("", &["jobs", "51_0", "--json"])).unwrap()
     };
     let live = fetch();
     let jobs = live.as_array().unwrap();
@@ -391,7 +436,7 @@ echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
 
     // Reusing a number on the same cluster leaves no unique match, even
     // if sacct only returns one result. Preserve the earlier terminal state.
-    assert_eq!(run("iris", &["submit", "--array", "0"]), b"51\n");
+    assert_eq!(run("iris", &["jobs", "submit", "--array", "0"]), b"51\n");
     p.write("tools/sacct", "#!/bin/sh\necho '50|FAILED|1:0|3|0||1|easypp|iris'\necho '51_0|CANCELLED|1:0|2|0||1|easypp|iris'\n");
     fs::set_permissions(p.dir.join("tools/sacct"), fs::Permissions::from_mode(0o755)).unwrap();
     let history = fetch();
@@ -432,25 +477,31 @@ fn slurm_cancel_checks_the_project_cluster_before_invoking_scancel() {
             .output()
             .unwrap()
     };
-    let submit = || assert!(run("iris", &["submit", "--array", "0-2"]).status.success());
+    let submit = || {
+        assert!(
+            run("iris", &["jobs", "submit", "--array", "0-2"])
+                .status
+                .success()
+        )
+    };
     submit();
     for job in ["88", "89", "89_0"] {
-        let out = run("aion", &["cancel", job]);
+        let out = run("aion", &["jobs", "cancel", job]);
         assert!(!out.status.success());
         assert!(text(&out).contains("iris") && text(&out).contains("aion"));
     }
     for target in ["", "iris,aion", "all"] {
-        assert!(!run(target, &["cancel", "89"]).status.success());
+        assert!(!run(target, &["jobs", "cancel", "89"]).status.success());
     }
     // Unknown and older jobs have no recorded cluster to compare against.
     for target in ["iris,aion", "ALL"] {
-        assert!(!run(target, &["cancel", "123"]).status.success());
+        assert!(!run(target, &["jobs", "cancel", "123"]).status.success());
     }
-    assert!(!run("iris", &["cancel", "89_3"]).status.success());
+    assert!(!run("iris", &["jobs", "cancel", "89_3"]).status.success());
     assert!(!p.exists("cancelled"));
-    assert!(run("iris", &["cancel", "89_0"]).status.success());
+    assert!(run("iris", &["jobs", "cancel", "89_0"]).status.success());
     submit();
-    let out = run("iris", &["cancel", "89_0"]);
+    let out = run("iris", &["jobs", "cancel", "89_0"]);
     assert!(!out.status.success() && text(&out).contains("ambiguous"));
     assert_eq!(
         fs::read_to_string(p.dir.join("cancelled")).unwrap(),
@@ -495,9 +546,9 @@ echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
         assert!(result.status.success(), "{}", text(&result));
         String::from_utf8(result.stdout).unwrap()
     };
-    assert_eq!(run(&["submit", "--array", "0-2,300"]), "321\n");
+    assert_eq!(run(&["jobs", "submit", "--array", "0-2,300"]), "321\n");
     let first: serde_json::Value =
-        serde_json::from_str(&run(&["status", "321_0", "--json"])).unwrap();
+        serde_json::from_str(&run(&["jobs", "321_0", "--json"])).unwrap();
     let dir = Path::new(first[0]["directory"].as_str().unwrap());
     assert_eq!(
         first[0]["preparation"].get("build"),
@@ -526,7 +577,7 @@ echo '321_300|COMPLETED|0:0|23|00:00:10||2|easypp|iris'
     );
     for _ in 0..2 {
         let data: serde_json::Value =
-            serde_json::from_str(&run(&["status", "321", "--json"])).unwrap();
+            serde_json::from_str(&run(&["jobs", "321", "--json"])).unwrap();
         assert_eq!(
             data[0]["preparation"]["execution"]["usage"]["total_cpu"],
             "00:02.321"
@@ -557,7 +608,7 @@ fn automatic_local_selection_and_interrupted_worker_history() {
         .env_clear()
         .env("PATH", p.dir.join("empty"))
         .env("HOME", &p.dir)
-        .arg("submit")
+        .args(["jobs", "submit"])
         .arg("--no-provision")
         .output()
         .unwrap();
@@ -571,7 +622,7 @@ fn automatic_local_selection_and_interrupted_worker_history() {
         r#"{"state":"RUNNING"}"#,
     );
     wait(&p, &id, "INTERRUPTED");
-    p.fails(&["cancel", &id]);
+    p.fails(&["jobs", "cancel", &id]);
 
     // Older submitters could be killed after publishing job.json but before
     // creating worker.log. Other submissions must still be readable.
@@ -582,7 +633,7 @@ fn automatic_local_selection_and_interrupted_worker_history() {
         ".easypp-experiments/local-unstarted/job.json",
         &job.to_string(),
     );
-    let report = p.run(&["status", "--json"]);
+    let report = p.run(&["jobs", "--json"]);
     assert!(report.status.success(), "{}", text(&report));
     let jobs: Vec<serde_json::Value> = serde_json::from_slice(&report.stdout).unwrap();
     assert_eq!(jobs.len(), 2);
@@ -590,8 +641,8 @@ fn automatic_local_selection_and_interrupted_worker_history() {
         jobs.iter()
             .all(|job| job["tasks"][0]["execution"]["state"] == "INTERRUPTED")
     );
-    p.fails(&["cancel", "local-unstarted"]);
-    p.fails(&["archive", "local-unstarted", "--remove"]);
+    p.fails(&["jobs", "cancel", "local-unstarted"]);
+    p.fails(&["jobs", "archive", "local-unstarted", "--remove"]);
 }
 
 #[test]
@@ -623,7 +674,7 @@ fn ambiguous_sbatch_success_retains_the_queued_snapshot() {
             .current_dir(&p.dir)
             .env("PATH", p.dir.join("tools"))
             .env("RESPONSE", response)
-            .args(["submit", "--array", "0-1"])
+            .args(["jobs", "submit", "--array", "0-1"])
             .output()
             .unwrap();
         assert!(
@@ -678,7 +729,7 @@ int main(void) {
     let dir = p.dir.join(".easypp-experiments").join(&id);
     assert!(!dir.join("0.json").exists() && !dir.join("256.json").exists());
     let report = |key: &str| -> serde_json::Value {
-        serde_json::from_slice(&p.run(&["status", key, "--json"]).stdout).unwrap()
+        serde_json::from_slice(&p.run(&["jobs", key, "--json"]).stdout).unwrap()
     };
     let all = report(&id);
     let tasks = all[0]["tasks"].as_array().unwrap();
@@ -688,11 +739,11 @@ int main(void) {
     assert!(tasks[3]["build"]["executable_sha256"].is_string());
     let key = format!("{id}_256");
     assert_eq!(report(&key)[0]["tasks"][0], tasks[3]);
-    assert!(p.ok(&["logs", &key]).contains("index 256"));
+    assert!(p.ok(&["jobs", "logs", &key]).contains("index 256"));
     let builds: serde_json::Value =
-        serde_json::from_slice(&p.run(&["status", "--builds", &key, "--json"]).stdout).unwrap();
+        serde_json::from_slice(&p.run(&["jobs", "--builds", &key, "--json"]).stdout).unwrap();
     assert_eq!(builds[0]["build"], tasks[3]["build"]);
-    assert_eq!(p.ok(&["status", "--builds", &id]).lines().count(), 1);
+    assert_eq!(p.ok(&["jobs", "--builds", &id]).lines().count(), 1);
     // Older reports have no counters. Never interpret missing data as a cache hit.
     let path = dir
         .join("launches")
@@ -701,7 +752,7 @@ int main(void) {
     let mut legacy = builds[0]["build"].clone();
     legacy.as_object_mut().unwrap().remove("work");
     fs::write(path, legacy.to_string()).unwrap();
-    assert!(p.ok(&["status", "--builds", &id]).contains("work unknown"));
+    assert!(p.ok(&["jobs", "--builds", &id]).contains("work unknown"));
 }
 
 #[test]
@@ -780,7 +831,7 @@ int main(void) {
     let executable = launch[0].path().join("bin/check");
     assert!(executable.metadata().unwrap().permissions().readonly());
     for i in 0..3 {
-        let log = p.ok(&["logs", &format!("{id}_{i}")]);
+        let log = p.ok(&["jobs", "logs", &format!("{id}_{i}")]);
         assert!(log.contains(&executable.display().to_string()), "{log}");
     }
     let builds = p.dir.join(".easypp-experiments/builds");
@@ -800,7 +851,7 @@ int main(void) {
     wait(&p, &next, "COMPLETED");
     assert_eq!(fs::read_dir(&builds).unwrap().count(), 1);
     assert!(
-        !p.ok(&["logs", &format!("{next}_0")])
+        !p.ok(&["jobs", "logs", &format!("{next}_0")])
             .contains("Compiling src/")
     );
     p.write("data/input", "B");
@@ -816,17 +867,20 @@ fn history_and_log_readers_reject_symlinks() {
     p.write("src/bin/check.c", "int main(void){return 0;}");
     p.write("private", "unrelated output");
     symlink("private", p.dir.join("slurm-42.out")).unwrap();
-    assert!(!p.fails(&["logs", "42"]).contains("unrelated output"));
+    assert!(
+        !p.fails(&["jobs", "logs", "42"])
+            .contains("unrelated output")
+    );
     let id = submit(&p, &["--backend", "local", "--release"]);
     wait(&p, &id, "COMPLETED");
     let dir = p.dir.join(".easypp-experiments").join(&id);
     fs::rename(dir.join("job.json"), dir.join("saved.json")).unwrap();
     symlink("saved.json", dir.join("job.json")).unwrap();
-    p.fails(&["status", &id, "--json"]);
+    p.fails(&["jobs", &id, "--json"]);
     fs::rename(dir.join("saved.json"), dir.join("job.json")).unwrap();
     fs::rename(&dir, p.dir.join("moved")).unwrap();
     symlink("../moved", &dir).unwrap();
-    p.fails(&["logs", &id]);
+    p.fails(&["jobs", "logs", &id]);
 }
 
 #[test]
@@ -857,7 +911,7 @@ echo "123;$SITE"
             .env("SITE", site)
             .env("RUN", run)
             .env("PATH", p.dir.join("tools"))
-            .arg("submit")
+            .args(["jobs", "submit"])
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", text(&out));
@@ -867,16 +921,16 @@ echo "123;$SITE"
         fs::read_to_string(p.dir.join("slurm-123.out")).unwrap(),
         "old log"
     );
-    assert_eq!(p.ok(&["logs", "123"]), "first\n");
+    assert_eq!(p.ok(&["jobs", "logs", "123"]), "first\n");
     submit("aion", "second");
     submit("iris", "pending");
-    let err = p.fails(&["logs", "123"]);
+    let err = p.fails(&["jobs", "logs", "123"]);
     assert!(
         err.contains("ambiguous") && err.contains("iris") && err.contains("aion"),
         "{err}"
     );
     let history: serde_json::Value =
-        serde_json::from_slice(&p.run(&["status", "123", "--json"]).stdout).unwrap();
+        serde_json::from_slice(&p.run(&["jobs", "123", "--json"]).stdout).unwrap();
     let mut contents = Vec::new();
     for row in history.as_array().unwrap() {
         let dir = Path::new(row["directory"].as_str().unwrap());
@@ -884,14 +938,14 @@ echo "123;$SITE"
         assert!(err.contains(key));
         let log = dir.join("slurm-123.out");
         assert_eq!(row["tasks"][0]["log"], log.to_str().unwrap());
-        let args = ["logs", "123", "--submission", key];
+        let args = ["jobs", "logs", "123", "--submission", key];
         if log.exists() {
             let content = p.ok(&args);
             assert_eq!(content, fs::read_to_string(log).unwrap());
             contents.push(content);
         } else {
             let missing = p.fails(&args);
-            assert!(missing.contains("easypp status 123"), "{missing}");
+            assert!(missing.contains("easypp jobs 123"), "{missing}");
             assert!(!missing.contains("old log"));
             // A job queued by an older binary still writes to the checkout.
             let mut legacy = row["submission"].clone();
@@ -899,7 +953,7 @@ echo "123;$SITE"
             fs::write(dir.join("job.json"), legacy.to_string()).unwrap();
             assert_eq!(p.ok(&args), "old log");
             let history: serde_json::Value =
-                serde_json::from_slice(&p.run(&["status", "123", "--json"]).stdout).unwrap();
+                serde_json::from_slice(&p.run(&["jobs", "123", "--json"]).stdout).unwrap();
             let old = history
                 .as_array()
                 .unwrap()
@@ -914,8 +968,8 @@ echo "123;$SITE"
     }
     contents.sort();
     assert_eq!(contents, ["first\n", "second\n"]);
-    p.fails(&["logs", "123", "--submission", ".."]);
-    p.fails(&["logs", "../../other"]);
+    p.fails(&["jobs", "logs", "123", "--submission", ".."]);
+    p.fails(&["jobs", "logs", "../../other"]);
 }
 
 #[test]
@@ -942,9 +996,9 @@ fn slurm_groups_finished_ranges_without_touching_live_tasks_or_older_jobs() {
         assert!(out.status.success(), "{}", text(&out));
         out.stdout
     };
-    run(&["submit", "--array", "1,5,256-257,600"]);
+    run(&["jobs", "submit", "--array", "1,5,256-257,600"]);
     let history = || -> serde_json::Value {
-        serde_json::from_slice(&run(&["status", "89", "--json"])).unwrap()
+        serde_json::from_slice(&run(&["jobs", "89", "--json"])).unwrap()
     };
     let submitted = history();
     let dir = Path::new(submitted[0]["directory"].as_str().unwrap());
@@ -953,7 +1007,7 @@ fn slurm_groups_finished_ranges_without_touching_live_tasks_or_older_jobs() {
         fs::write(dir.join(format!("{i}.json")), finished).unwrap();
     }
     fs::write(dir.join("257.json"), r#"{"state":"RUNNING","started":1}"#).unwrap();
-    run(&["status", "89_1", "--json"]);
+    run(&["jobs", "89_1", "--json"]);
     assert!(dir.join("1.json").exists());
     let first = history();
     assert!(dir.join("tasks-0.json").is_file());
@@ -979,7 +1033,7 @@ fn slurm_groups_finished_ranges_without_touching_live_tasks_or_older_jobs() {
     *elapsed = live["elapsed_seconds"].clone();
     assert_eq!(first, again);
     let single: serde_json::Value =
-        serde_json::from_slice(&run(&["status", "89_5", "--json"])).unwrap();
+        serde_json::from_slice(&run(&["jobs", "89_5", "--json"])).unwrap();
     assert_eq!(single[0]["tasks"][0], first[0]["tasks"][1]);
     fs::write(dir.join("257.json"), finished).unwrap();
     // Frozen workers predating grouped storage must still find their files.
@@ -1043,7 +1097,7 @@ else
     # A user can reclaim build caches before the queued array starts.
     cache=(.easypp-experiments/builds/*)
     [[ -d ${cache[0]} ]]
-    "$TEST_EASYPP" clean --unused
+    "$TEST_EASYPP" jobs clean
     [[ ! -e ${cache[0]} ]]
     for i in 0 1 2; do
         if [[ $i == 2 ]]; then export SLURM_CLUSTER_NAME=two; fi
@@ -1097,10 +1151,10 @@ exec "$@"
         .env_remove("SLURM_RESTART_COUNT")
         .env("TEST_EASYPP", easypp())
         .env("EASYBUILD_PREFIX", p.dir.join("tools/my stack"))
-        .args(["submit", "--release", "--array", "0-2"])
+        .args(["jobs", "submit", "--release", "--array", "0-2"])
         .output()
         .unwrap();
-    let log = |id: &str| text(&p.run(&["logs", id]));
+    let log = |id: &str| text(&p.run(&["jobs", "logs", id]));
     assert!(
         result.status.success(),
         "{} {} {}",
@@ -1109,10 +1163,10 @@ exec "$@"
         log("102_0")
     );
     assert_eq!(result.stdout, b"102\n");
-    let array = p.fails(&["logs", "102"]);
-    assert!(array.contains("easypp logs 102_0"), "{array}");
+    let array = p.fails(&["jobs", "logs", "102"]);
+    assert!(array.contains("easypp jobs logs 102_0"), "{array}");
     for id in ["101_0", "102_3"] {
-        assert!(p.fails(&["logs", id]).contains("unknown task"));
+        assert!(p.fails(&["jobs", "logs", id]).contains("unknown task"));
     }
     // Only the two builds need to choose a plugin for dependency discovery.
     // Tasks 102 and 103 reuse the serial launch plan.
@@ -1125,7 +1179,7 @@ exec "$@"
         fs::read_to_string(p.dir.join("tools/prefixes")).unwrap(),
         format!("{0}\n{0}\n", prefix.display())
     );
-    assert!(p.ok(&["logs"]).contains("simulation 2"));
+    assert!(p.ok(&["jobs", "logs"]).contains("simulation 2"));
     assert!(log("101").contains("Compiling src/"));
     assert!(!log("101").contains("simulation"));
     for i in 0..3 {
@@ -1133,7 +1187,7 @@ exec "$@"
         assert!(log.contains(&format!("simulation {i}")), "{log}");
         assert_eq!(log.contains("Compiling src/"), i == 2, "{log}");
     }
-    let out = p.run(&["status", "102", "--json"]);
+    let out = p.run(&["jobs", "102", "--json"]);
     let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(data[0]["submission"]["build_job_id"], 101);
     for (id, record) in [
@@ -1143,7 +1197,7 @@ exec "$@"
         assert!(!p.exists(&format!("slurm-{id}.out")));
         assert_eq!(
             fs::read_to_string(record["log"].as_str().unwrap()).unwrap(),
-            p.ok(&["logs", id])
+            p.ok(&["jobs", "logs", id])
         );
     }
     let prepared = &data[0]["preparation"]["build"];
@@ -1154,12 +1208,12 @@ exec "$@"
         data[0]["tasks"][2]["build"]["allocation"]["SLURM_JOB_ID"],
         "104"
     );
-    let task = p.run(&["status", "102_2", "--json"]);
+    let task = p.run(&["jobs", "102_2", "--json"]);
     let task: serde_json::Value = serde_json::from_slice(&task.stdout).unwrap();
     assert_eq!(&task[0]["preparation"]["build"], prepared);
     assert_eq!(task[0]["tasks"][0], data[0]["tasks"][2]);
     let builds = |id| -> serde_json::Value {
-        serde_json::from_slice(&p.run(&["status", id, "--builds", "--json"]).stdout).unwrap()
+        serde_json::from_slice(&p.run(&["jobs", id, "--builds", "--json"]).stdout).unwrap()
     };
     let all = builds("102");
     let rows = all.as_array().unwrap();
@@ -1224,7 +1278,7 @@ exec "$@"
     group["1"] = interrupted;
     fs::write(&path_group, group.to_string()).unwrap();
     assert!(
-        p.fails(&["archive", "102", "--remove"])
+        p.fails(&["jobs", "archive", "102", "--remove"])
             .contains("102_1 has no finish record")
     );
     // Simulate cleanup interrupted after publication. A leftover individual
@@ -1250,7 +1304,7 @@ exec "$@"
     }
     assert!(!restart(true, 1).status.success());
     let rerun: serde_json::Value =
-        serde_json::from_slice(&p.run(&["status", "102_1", "--json"]).stdout).unwrap();
+        serde_json::from_slice(&p.run(&["jobs", "102_1", "--json"]).stdout).unwrap();
     let prep = &rerun[0]["preparation"]["execution"];
     assert_eq!(prep["state"], "COMPLETED");
     assert_eq!(
@@ -1278,15 +1332,19 @@ exec "$@"
         );
     }
     assert_eq!(
-        p.ok(&["logs", "102_1"]),
+        p.ok(&["jobs", "logs", "102_1"]),
         fs::read_to_string(current["log"].as_str().unwrap()).unwrap()
     );
-    let archive = p.ok(&["archive", "102"]);
+    let archive = p.ok(&["jobs", "archive", "102"]);
     let restored = Project::temporary("archive-slurm");
     restored.write("src/bin/check.c", "int main(void){}");
-    let imported = restored.ok(&["restore", archive.trim()]);
-    assert_eq!(restored.ok(&["logs", "102_1"]), log("102_1"));
-    assert!(restored.fails(&["cancel", "102"]).contains("restored"));
+    let imported = restored.ok(&["jobs", "restore", archive.trim()]);
+    assert_eq!(restored.ok(&["jobs", "logs", "102_1"]), log("102_1"));
+    assert!(
+        restored
+            .fails(&["jobs", "cancel", "102"])
+            .contains("restored")
+    );
     for name in ["squeue", "sacct"] {
         let path = format!("tools/{name}");
         restored.write(&path, "#!/bin/sh\necho called > contacted\nexit 1\n");
@@ -1302,14 +1360,14 @@ exec "$@"
         assert!(out.status.success(), "{}", text(&out));
         text(&out)
     };
-    assert!(offline(&["status", "101"]).contains("101 slurm build COMPLETED for 102"));
+    assert!(offline(&["jobs", "101"]).contains("101 slurm build COMPLETED for 102"));
     let build: serde_json::Value =
-        serde_json::from_str(&offline(&["status", "101", "--json"])).unwrap();
+        serde_json::from_str(&offline(&["jobs", "101", "--json"])).unwrap();
     assert_eq!(build[0]["preparation"]["id"], 101);
     assert_eq!(build[0]["tasks"], serde_json::json!([]));
-    restored.fails(&["archive", "101", "--remove"]);
+    restored.fails(&["jobs", "archive", "101", "--remove"]);
     let report: serde_json::Value =
-        serde_json::from_str(&offline(&["status", "102_1", "--json"])).unwrap();
+        serde_json::from_str(&offline(&["jobs", "102_1", "--json"])).unwrap();
     assert!(!restored.exists("contacted"));
     let previous = &report[0]["tasks"][0]["execution"]["previous_attempts"][0];
     for key in ["work", "log"] {
@@ -1321,9 +1379,12 @@ exec "$@"
     fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!restart(true, 2).status.success());
     assert!(!dir.join("hijacked").exists());
-    assert!(p.ok(&["logs", "102_1"]).contains("SHA-256 verification"));
+    assert!(
+        p.ok(&["jobs", "logs", "102_1"])
+            .contains("SHA-256 verification")
+    );
     let failed: serde_json::Value =
-        serde_json::from_slice(&p.run(&["status", "102_1", "--json"]).stdout).unwrap();
+        serde_json::from_slice(&p.run(&["jobs", "102_1", "--json"]).stdout).unwrap();
     let failed = &failed[0]["tasks"][0]["execution"];
     assert_eq!(failed["state"], "FAILED");
     assert_eq!(failed["restart_count"], 2);
@@ -1349,21 +1410,21 @@ fn cached_build_inputs_must_match_the_frozen_submission() {
         let id = submit(&p, &["--backend", "local", "--release"]);
         wait(&p, &id, state);
         wait_for_idle(&p);
-        p.ok(&["logs", &id])
+        p.ok(&["jobs", "logs", &id])
     };
     run("COMPLETED");
     let history = p.dir.join(".easypp-experiments");
     let cache = cache_dirs(&history).pop().unwrap().join("src/bin");
     let extra = cache.join("extra.h");
     fs::write(&extra, "#error unexpected cached header").unwrap();
-    assert!(run("FAILED").contains("clean --unused"));
+    assert!(run("FAILED").contains("jobs clean"));
     fs::remove_file(extra).unwrap();
     let main = cache.join("check.c");
     fs::remove_file(&main).unwrap();
-    assert!(run("FAILED").contains("clean --unused"));
+    assert!(run("FAILED").contains("jobs clean"));
     fs::write(main, "#error stale cached source").unwrap();
-    assert!(run("FAILED").contains("clean --unused"));
-    p.ok(&["clean", "--unused"]);
+    assert!(run("FAILED").contains("jobs clean"));
+    p.ok(&["jobs", "clean"]);
     run("COMPLETED");
 }
 
@@ -1380,7 +1441,7 @@ fn experiment_build_work_distinguishes_compiling_reusing_and_relinking() {
     let work = |id: String| {
         wait(&p, &id, "COMPLETED");
         let report: serde_json::Value =
-            serde_json::from_slice(&p.run(&["status", &id, "--json"]).stdout).unwrap();
+            serde_json::from_slice(&p.run(&["jobs", &id, "--json"]).stdout).unwrap();
         report[0]["tasks"][0]["build"]["work"].clone()
     };
     let first = work(start());
@@ -1404,12 +1465,12 @@ fn experiment_build_work_distinguishes_compiling_reusing_and_relinking() {
             assert!(
                 since.elapsed() < Duration::from_secs(30),
                 "{}",
-                p.ok(&["logs", id])
+                p.ok(&["jobs", "logs", id])
             );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    assert!(p.ok(&["clean", "--unused"]).contains("busy"));
+    assert!(p.ok(&["jobs", "clean"]).contains("busy"));
     drop(writer);
     let mut results = jobs.map(work);
     results.sort_by_key(|r| r["executable_links"].as_u64().unwrap());
@@ -1419,12 +1480,12 @@ fn experiment_build_work_distinguishes_compiling_reusing_and_relinking() {
     assert_eq!(relink["compiler_jobs"], 0);
     assert_eq!(relink["archives"], 0);
     assert_eq!(relink["executable_links"], 1);
-    let summary = p.ok(&["status", "--builds"]);
+    let summary = p.ok(&["jobs", "--builds"]);
     assert_eq!(summary.lines().count(), 3);
     assert_eq!(summary.matches("reused").count(), 1);
     assert_eq!(summary.matches("compiler_jobs=2").count(), 1);
     assert_eq!(summary.matches("executable_links=1").count(), 2);
-    p.fails(&["status", "--storage", "--builds"]);
+    p.fails(&["jobs", "--storage", "--builds"]);
 }
 
 #[test]
@@ -1484,7 +1545,7 @@ fn submissions_share_frozen_executables_and_libraries_but_never_build_outputs() 
         );
     }
     wait_for_idle(&p);
-    p.ok(&["clean", "--unused"]);
+    p.ok(&["jobs", "clean"]);
     assert!(!build.exists());
     assert!(
         Command::new(first.join("bin/check"))
@@ -1560,7 +1621,7 @@ fn storage_counts_unique_files_and_ignores_symlinks() {
     p.write("src/bin/check.c", "int main(void){return 0;}");
     let history = p.dir.join(".easypp-experiments");
     let usage = || -> serde_json::Value {
-        serde_json::from_slice(&p.run(&["status", "--storage", "--json"]).stdout).unwrap()
+        serde_json::from_slice(&p.run(&["jobs", "--storage", "--json"]).stdout).unwrap()
     };
     assert_eq!(usage()["files"], 0);
     assert!(!history.exists());
@@ -1578,8 +1639,8 @@ fn storage_counts_unique_files_and_ignores_symlinks() {
         data["allocated_bytes"],
         file.metadata().unwrap().blocks() * 512
     );
-    assert!(p.ok(&["status", "--storage"]).contains("4.0 KiB"));
-    p.fails(&["status", "--storage", "123"]);
+    assert!(p.ok(&["jobs", "--storage"]).contains("4.0 KiB"));
+    p.fails(&["jobs", "--storage", "123"]);
 }
 
 fn cache_dirs(history: &Path) -> Vec<PathBuf> {
@@ -1619,14 +1680,14 @@ int main(void) {
         assert!(
             start.elapsed() < Duration::from_secs(30),
             "{}",
-            p.ok(&["logs", &id])
+            p.ok(&["jobs", "logs", &id])
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(p.ok(&["clean", "--unused"]).contains("busy"));
+    assert!(p.ok(&["jobs", "clean"]).contains("busy"));
     let cache = cache_dirs(&history).pop().unwrap();
     assert!(cache.is_dir());
-    p.ok(&["cancel", &id]);
+    p.ok(&["jobs", "cancel", &id]);
     wait(&p, &id, "CANCELLED");
     wait_for_idle(&p);
 
@@ -1641,26 +1702,23 @@ int main(void) {
     p.write("build/preserve", "do not clean ordinary builds");
     p.fails(&["clean", "--dry-run"]);
     for args in [
-        &["clean", "--unused", "--environment", "local"][..],
-        &["--environment", "hpc", "clean", "--unused", "--dry-run"],
+        &["jobs", "clean", "--environment", "local"][..],
+        &["--environment", "hpc", "jobs", "clean", "--dry-run"],
     ] {
         assert!(p.fails(args).contains("--environment"));
         assert!(cache.exists() && orphan.exists());
     }
     assert!(
-        p.ok(&["clean", "--unused", "--dry-run"])
+        p.ok(&["jobs", "clean", "--dry-run"])
             .contains("Would remove 1 build cache and 1 unreferenced file")
     );
     assert!(cache.exists() && orphan.exists());
-    p.ok(&["clean", "--unused"]);
+    p.ok(&["jobs", "clean"]);
     assert!(!cache.exists() && !orphan.exists());
     assert!(other.is_dir() && link.is_symlink() && p.exists("build/preserve"));
     assert!(result.exists() && dir.join("source/src/bin/check.c").is_file());
-    assert!(
-        p.ok(&["status", &id, "--json"])
-            .contains("executable_sha256")
-    );
-    assert!(p.ok(&["logs", &id]).contains("Running"));
+    assert!(p.ok(&["jobs", &id, "--json"]).contains("executable_sha256"));
+    assert!(p.ok(&["jobs", "logs", &id]).contains("Running"));
 }
 
 #[test]
@@ -1694,10 +1752,7 @@ fn automatic_collection_expires_only_old_disposable_builds() {
     assert_eq!(cache_dirs(&history).len(), 1);
     for id in [first, recent] {
         assert!(history.join(&id).join("source/src/bin/check.c").exists());
-        assert!(
-            p.ok(&["status", &id, "--json"])
-                .contains("executable_sha256")
-        );
+        assert!(p.ok(&["jobs", &id, "--json"]).contains("executable_sha256"));
     }
 }
 
@@ -1721,8 +1776,8 @@ int main(void) {
     wait(&p, &last, "COMPLETED");
     wait_for_idle(&p);
     let dir = p.dir.join(".easypp-experiments").join(&id);
-    let posted = p.ok(&["status", &id, "--json"]);
-    let log = p.ok(&["logs", &last]);
+    let posted = p.ok(&["jobs", &id, "--json"]);
+    let log = p.ok(&["jobs", "logs", &last]);
     // Both tasks finish in the same second. The first index wrote last.
     let second = std::time::UNIX_EPOCH + Duration::from_secs(1_750_000_000);
     for (name, millis) in [("0.out", 700), ("1.out", 100)] {
@@ -1731,9 +1786,9 @@ int main(void) {
             .set_modified(second + Duration::from_millis(millis))
             .unwrap();
     }
-    let newest = p.ok(&["logs", &id]);
-    assert_eq!(newest, p.ok(&["logs", &format!("{id}_0")]));
-    p.fails(&["archive", &last, "--remove"]);
+    let newest = p.ok(&["jobs", "logs", &id]);
+    assert_eq!(newest, p.ok(&["jobs", "logs", &format!("{id}_0")]));
+    p.fails(&["jobs", "archive", &last, "--remove"]);
     // A readable tar can still contain the wrong binary. An unsuccessful
     // export must not remove the only copy of a submission's results.
     let bundle = fs::read_dir(dir.join("launches"))
@@ -1746,54 +1801,62 @@ int main(void) {
     fs::rename(&executable, dir.join("original")).unwrap();
     fs::write(&executable, "changed").unwrap();
     assert!(
-        p.fails(&["archive", &id, "--remove"])
+        p.fails(&["jobs", "archive", &id, "--remove"])
             .contains("launch file failed SHA-256")
     );
     assert!(dir.join("1.work/result").exists());
     fs::rename(dir.join("original"), &executable).unwrap();
     let plan = bundle.join("plan.json");
     fs::rename(&plan, dir.join("saved-plan")).unwrap();
-    p.fails(&["archive", &id, "--remove"]);
+    p.fails(&["jobs", "archive", &id, "--remove"]);
     fs::rename(dir.join("saved-plan"), &plan).unwrap();
     let link = dir.join("1.work/outside");
     symlink(&p.dir, &link).unwrap();
     assert!(
-        p.fails(&["archive", &id, "--remove"])
+        p.fails(&["jobs", "archive", &id, "--remove"])
             .contains("unsafe experiment link")
     );
     fs::remove_file(link).unwrap();
     p.fails(&[
+        "jobs",
         "archive",
         &id,
         "--remove",
         "-o",
         dir.join("self").to_str().unwrap(),
     ]);
-    let saved = p.ok(&["archive", &id]);
+    let saved = p.ok(&["jobs", "archive", &id]);
     let archive = saved.trim();
     assert_eq!(
         fs::metadata(archive).unwrap().permissions().mode() & 0o077,
         0
     );
     assert!(dir.is_dir());
-    p.fails(&["archive", &id, "--remove"]);
-    p.fails(&["restore", archive]);
-    assert_eq!(posted, p.ok(&["status", &id, "--json"]));
-    p.ok(&["archive", &id, "-o", "../export.tar.zst", "--remove"]);
+    p.fails(&["jobs", "archive", &id, "--remove"]);
+    p.fails(&["jobs", "restore", archive]);
+    assert_eq!(posted, p.ok(&["jobs", &id, "--json"]));
+    p.ok(&[
+        "jobs",
+        "archive",
+        &id,
+        "-o",
+        "../export.tar.zst",
+        "--remove",
+    ]);
     assert!(!dir.exists());
-    p.ok(&["clean", "--unused"]);
+    p.ok(&["jobs", "clean"]);
     let other = Project::temporary("restored");
     other.write("src/bin/other.c", "int main(void){}");
     let mut broken = fs::read(archive).unwrap();
     broken.pop();
     fs::write(other.dir.join("broken"), broken).unwrap();
-    other.fails(&["restore", "broken"]);
+    other.fails(&["jobs", "restore", "broken"]);
     assert!(!other.dir.join(".easypp-experiments").join(&id).exists());
-    let restored = other.ok(&["restore", archive]);
+    let restored = other.ok(&["jobs", "restore", archive]);
     let base = Path::new(restored.trim());
     // Re-archival must verify the imported files even though the absolute
     // path recorded by the compute node no longer exists.
-    other.ok(&["archive", &id]);
+    other.ok(&["jobs", "archive", &id]);
     assert_eq!(
         fs::read_to_string(base.join("1.work/result")).unwrap(),
         "task 1"
@@ -1802,15 +1865,15 @@ int main(void) {
         fs::read_to_string(base.join("0.work/inputs/data")).unwrap(),
         "frozen"
     );
-    assert_eq!(other.ok(&["logs", &last]), log);
-    assert_eq!(other.ok(&["logs"]), newest);
+    assert_eq!(other.ok(&["jobs", "logs", &last]), log);
+    assert_eq!(other.ok(&["jobs", "logs"]), newest);
     assert_eq!(
         base.join("0.out").metadata().unwrap().modified().unwrap(),
         second + Duration::from_millis(700)
     );
     let original: serde_json::Value = serde_json::from_str(&posted).unwrap();
     let data: serde_json::Value =
-        serde_json::from_str(&other.ok(&["status", &id, "--json"])).unwrap();
+        serde_json::from_str(&other.ok(&["jobs", &id, "--json"])).unwrap();
     assert_eq!(data[0]["submission"]["restored"], true);
     assert_eq!(
         data[0]["submission"]["sha256"],
@@ -1837,7 +1900,7 @@ fn local_source_dependencies_are_frozen_before_submission() {
     .write("../nested/include/nested.h", "#define RESULT 42\n")
     .write("easypp.conf", "[dependencies]\nlib = {path='../library'}\n");
     assert!(
-        p.fails(&["submit", "--backend", "local", "--no-provision"])
+        p.fails(&["jobs", "submit", "--backend", "local", "--no-provision"])
             .contains("deps install")
     );
     let id = submit(&p, &["--backend", "local", "--release"]);

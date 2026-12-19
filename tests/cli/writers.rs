@@ -175,7 +175,10 @@ fn waiting_submission_checks_the_current_source_dependency_declaration() {
         .write("easypp.conf", "[dependencies]\nold = {path='../old'}\n");
     let held = fs::File::open(&p.dir).unwrap();
     held.lock().unwrap();
-    let submit = waiting_writer(&p, &["submit", "--backend", "local", "--no-provision"]);
+    let submit = waiting_writer(
+        &p,
+        &["jobs", "submit", "--backend", "local", "--no-provision"],
+    );
     p.write(
         "easypp.conf",
         "[dependencies]\ncurrent = {path='../current'}\n",

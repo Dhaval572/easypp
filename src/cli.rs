@@ -267,60 +267,9 @@ pub enum Actions {
         #[command(flatten)]
         program: ProgramArgs,
     },
-    /// Queue a local or Slurm job that builds and runs a native executable.
+    /// List background jobs, inspect a job ID or manage local and Slurm runs.
     #[cfg(target_os = "linux")]
-    Submit {
-        /// Override automatic local or Slurm selection.
-        #[arg(long)]
-        backend: Option<Backend>,
-        /// Array indices, for example 0-15%4 for up to four concurrent tasks.
-        #[arg(long, value_name = "INDICES")]
-        array: Option<String>,
-        #[command(flatten)]
-        program: ProgramArgs,
-    },
-    /// Save a finished submission, including inputs, logs and results, as a private tar.zst.
-    #[cfg(target_os = "linux")]
-    Archive {
-        job: String,
-        /// Select the submission directory name when a Slurm job ID is ambiguous.
-        #[arg(long, value_name = "NAME")]
-        submission: Option<String>,
-        /// Write a new file here. Defaults to .easypp-experiments/archives/.
-        #[arg(short, long, value_name = "FILE")]
-        output: Option<PathBuf>,
-        /// Remove the original after verification. Ensure Slurm will not requeue it.
-        #[arg(long)]
-        remove: bool,
-    },
-    /// Import an archived experiment into this project's offline history.
-    #[cfg(target_os = "linux")]
-    Restore { archive: PathBuf },
-    /// List experiments or inspect a job or array task.
-    #[cfg(target_os = "linux")]
-    Status {
-        job: Option<String>,
-        /// Measure experiment storage, counting hard-linked files only once.
-        #[arg(long, conflicts_with = "job")]
-        storage: bool,
-        /// Show each recorded build once per submission, including incremental work.
-        #[arg(long, conflicts_with = "storage")]
-        builds: bool,
-        /// Print storage statistics, build reports or detailed job provenance as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Print the project's latest log or a specific job's log.
-    #[cfg(target_os = "linux")]
-    Logs {
-        job: Option<String>,
-        /// Select the submission directory name when a Slurm job ID is ambiguous.
-        #[arg(long, requires = "job", value_name = "NAME")]
-        submission: Option<String>,
-    },
-    /// Cancel a local or Slurm job, array or array task by ID.
-    #[cfg(target_os = "linux")]
-    Cancel { job: String },
+    Jobs(crate::jobs::Jobs),
     /// Build and debug a program or test with LLDB or GDB.
     #[command(after_help = "Example: easypp debug hello")]
     Debug(ProgramArgs),
@@ -377,16 +326,7 @@ pub enum Actions {
     /// Update compile_commands.json and generated sources as files change.
     Watch,
     /// Remove build artifacts and generated dependency metadata.
-    Clean {
-        /// Reclaim idle experiment build caches and unreferenced frozen files only.
-        #[cfg(target_os = "linux")]
-        #[arg(long)]
-        unused: bool,
-        /// Preview experiment cleanup without removing files.
-        #[cfg(target_os = "linux")]
-        #[arg(long, requires = "unused")]
-        dry_run: bool,
-    },
+    Clean,
 }
 
 #[cfg(target_os = "linux")]

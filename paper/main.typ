@@ -360,7 +360,7 @@ ranks can share the build and avoid launching nested steps.
 Batch submission raises a separate question. Slurm transfers the batch
 script, while files named by the script ordinarily remain in place
 @sbatch. A queued compilation can therefore see a later source revision.
-`easypp submit` captures the project inputs and a copy of the running
+`easypp jobs submit` captures the project inputs and a copy of the running
 worker. The first copy of each file goes into a private store indexed by
 its SHA-256 digest and executable permission. Subsequent snapshots link
 to matching objects. Each task has a private working directory.

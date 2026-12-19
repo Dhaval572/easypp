@@ -415,7 +415,7 @@ pub fn logs(id: Option<&str>, submission: Option<&str>) -> Result<ExitCode, Stri
     };
     let mut log = generated::open_generated(&path).map_err(|e| {
         if let Some(job) = slurm_id && e.kind() == io::ErrorKind::NotFound {
-            return format!("No log found for Slurm job {job}. Output may be unavailable until it starts. Check `easypp status {job}`.");
+            return format!("No log found for Slurm job {job}. Output may be unavailable until it starts. Check `easypp jobs {job}`.");
         }
         format!("cannot read {}: {e}", path.display())
     })?;

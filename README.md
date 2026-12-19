@@ -38,15 +38,15 @@ nlohmann/json, and GoogleTest together.
 
 ## Batch experiments on Linux
 
-Run `easypp submit --release` for a background job or add `--array 0-9%2`
+Run `easypp jobs submit --release` for a background job or add `--array 0-9%2`
 for ten runs with up to two active at once. Compatible tasks share a verified
-input snapshot and a single executable. Each has a private output directory. Use [`easypp status ID --json`](docs/experiments.md)
+input snapshot and a single executable. Each has a private output directory. Use [`easypp jobs ID --json`](docs/experiments.md)
 to inspect the inputs, toolchain, results and resource usage.
 Identical inputs, executables and project libraries are shared across submissions. Run
-[`easypp status --storage`](docs/experiments.md#measuring-and-reclaiming-space)
-to measure disk use and `easypp clean --unused --dry-run` to preview cleanup.
-Use [`easypp archive ID`](docs/experiments.md#archiving-finished-experiments)
-to save a finished submission in one compressed file and `easypp restore FILE`
+[`easypp jobs --storage`](docs/experiments.md#measuring-and-reclaiming-space)
+to measure disk use and `easypp jobs clean --dry-run` to preview cleanup.
+Use [`easypp jobs archive ID`](docs/experiments.md#archiving-finished-experiments)
+to save a finished submission in one compressed file and `easypp jobs restore FILE`
 to inspect it in another checkout.
 
 ## On a cluster
@@ -55,7 +55,7 @@ Easypp can find and load missing libraries through Lmod and, when there is a
 unique compatible recipe, provision a missing package through EasyBuild.
 Inside a Slurm allocation, `easypp run` builds once on a compute task and
 launches MPI programs across the allocated ranks. From a Linux login node,
-[`easypp submit --backend slurm`](docs/hpc.md#slurm-batch-jobs) queues
+[`easypp jobs submit --backend slurm`](docs/hpc.md#slurm-batch-jobs) queues
 the same build and run.
 
 The [spectral heat diffusion example](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/mpi/hpc-spectral/) uses MPI, FFTW,

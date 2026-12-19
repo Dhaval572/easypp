@@ -218,13 +218,13 @@ fn target_options_are_validated_across_the_subcommand_boundary() {
     for args in [
         &["--board", "demo", "test", "--list"][..],
         &["uninstall", "--board", "demo", "--prefix", "/nonexistent"],
-        &["clean", "--unused", "--dry-run", "--board", "demo"],
+        &["jobs", "clean", "--dry-run", "--board", "demo"],
     ] {
         assert!(p.fails(args).contains("--board"));
     }
-    let out = p.fails(&[target, ["clean", "--unused"]].concat());
+    let out = p.fails(&[target, ["jobs", "clean"]].concat());
     assert!(
-        out.contains("--target") && out.contains("--unused"),
+        out.contains("--target") && out.contains("jobs clean"),
         "{out}"
     );
     assert!(!p.exists("build"));

@@ -45,7 +45,7 @@ def receive(name):
 
 
 def status(job):
-    row, = json.loads(run("status", job, "--json"))
+    row, = json.loads(run("jobs", job, "--json"))
     return row
 
 
@@ -77,11 +77,11 @@ print("[]")
 """)
 else:
     assert receive("entered") != host
-    assert "busy" in run("clean", "--unused")
-    assert "RUNNING" in run("status")
+    assert "busy" in run("jobs", "clean")
+    assert "RUNNING" in run("jobs")
 
 # Use local workers inside the allocation so each submission runs on its assigned node.
-job = run("submit", "--release", "--backend", "local", "--", host)
+job = run("jobs", "submit", "--release", "--backend", "local", "--", host)
 directory = history / job
 if rank == 0:
     wait(lambda: list(history.glob("builds/*/build/entered")))
@@ -92,7 +92,7 @@ else:
     gate, = history.glob("builds/*/build/entered")
     gate.with_name("released").touch()
 
-wait(lambda: "COMPLETED" in run("status", job))
+wait(lambda: "COMPLETED" in run("jobs", job))
 work = status(job)["tasks"][0]["build"]["work"]
 print(host, job, work, flush=True)
 assert work["compiler_jobs"] == work["executable_links"] == 1 - rank
@@ -104,16 +104,16 @@ assert (directory / source).samefile(history / peer / source)
 assert len(list((history / "builds").iterdir())) == 1
 
 if rank == 1:
-    wait(lambda: "busy" not in run("clean", "--unused", "--dry-run"))
-    signal("archive", run("archive", peer, "--remove"))
+    wait(lambda: "busy" not in run("jobs", "clean", "--dry-run"))
+    signal("archive", run("jobs", "archive", peer, "--remove"))
     receive("restored")
     assert status(peer)["submission"]["restored"]
 else:
     archive = receive("archive")
     assert not directory.exists()
-    run("clean", "--unused")
+    run("jobs", "clean")
     assert not list((history / "builds").iterdir())
-    run("restore", archive)
+    run("jobs", "restore", archive)
     assert (directory / "main.work/result").read_text() == host
     signal("restored", job)
 print(host, "verified", flush=True)

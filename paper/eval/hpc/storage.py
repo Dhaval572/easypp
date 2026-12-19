@@ -60,7 +60,7 @@ def experiment(base, src, binary, policy, mib):
             job = command(
                 [
                     binary,
-                    "submit",
+                    "jobs", "submit",
                     "--backend",
                     "slurm",
                     "--release",
