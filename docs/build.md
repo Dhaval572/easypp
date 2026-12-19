@@ -922,6 +922,11 @@ Easypp installs into `build/vcpkg/` and selects Debug or Release pkg-config
 files from the same triplet installation. It defaults to the native Linux or
 macOS triplet. Use `VCPKG_DEFAULT_TRIPLET` to select a compatible triplet.
 
+If you prepared dependencies with Easypp before `4fc35fd`, run
+`easypp deps install` once per vcpkg environment before the next
+`--no-provision` build. This refreshes the installation record, which
+now has a separate filename from the generated `vcpkg.json`.
+
 ### Spack
 
 Put `spack` on PATH and commit `spack.yaml` together with `spack.lock` if

@@ -76,6 +76,25 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### Managed headers and Lmod discovery on December 19, 2026
+
+On Aion, job `16900917` tested the static executable from `27d7012`
+(SHA-256 `8d25c97aa1108221c49ab069a6e205d36badead9fd8efcdc2c9036663b39b04e`).
+The spectral project pinned only `toolchain/gompi/2023b`. With OpenMPI
+already loaded, setting `PKG_CONFIG_PATH=` in `.env` made MPI selection
+ambiguous. Easypp identified the loaded module, suggested checking the
+overridden paths and left no `easypp.lock`.
+
+With the site's initial package paths in `.env`, the same job ran
+`build --release --no-provision --report` twice. Easypp discovered FFTW,
+Szip, HDF5 and xxHash, then replayed them without changing the lockfile.
+Both reports matched on the selected environment, loaded modules and HPC
+metadata, including 105 modulefiles and 103 EasyBuild recipes.
+
+On the workstation, the Conan, vcpkg and Spack examples below ran with
+`LMOD_CMD=/usr/bin/false` and `--no-provision`. All three matched their
+earlier output without calling the Lmod catalog.
+
 #### Local and named environments on December 19, 2026
 
 We tested the Linux release executable built from `602b463` (SHA-256
