@@ -1,6 +1,31 @@
 use super::support::*;
 
 #[test]
+fn clean_static_preserves_shared_builds_sdks_and_other_environments() {
+    let p = Project::new("clean-static");
+    p.write("easypp.conf", "[environment.lab]\n")
+        .write("build/debug/program", "")
+        .write("build/release/program", "")
+        .write("build/shared/debug/program", "")
+        .write("build/environment/lab/debug/program", "")
+        .write("build/environment/lab/shared/release/program", "")
+        .write("build/aarch64-linux-gnu/sdk/release/program", "")
+        .write("build/deps/manifest", "");
+    assert!(p.ok(&["clean", "--help"]).contains("--linkage <LINKAGE>"));
+    p.ok(&["--linkage", "static", "clean"]);
+    assert!(!p.exists("build/debug") && !p.exists("build/release"));
+    assert!(p.exists("build/shared/debug/program"));
+    assert!(p.exists("build/environment/lab/debug/program"));
+    assert!(p.exists("build/aarch64-linux-gnu/sdk/release/program"));
+    assert!(p.exists("build/deps/manifest"));
+    p.ok(&["clean", "--environment", "lab", "--linkage", "static"]);
+    assert!(!p.exists("build/environment/lab/debug"));
+    assert!(p.exists("build/environment/lab/shared/release/program"));
+    p.ok(&["clean"]);
+    assert!(!p.exists("build"));
+}
+
+#[test]
 fn clean_never_descends_through_a_linked_build_directory() {
     use std::os::unix::fs::symlink;
 
@@ -11,10 +36,12 @@ fn clean_never_descends_through_a_linked_build_directory() {
     fs::write(&marker, "keep").unwrap();
     let build = p.dir.join("build");
     symlink(outside.path(), &build).unwrap();
+    for linkage in ["static", "shared"] {
+        let result = p.run(&["clean", "--linkage", linkage]);
+        assert!(marker.exists(), "clean followed the build link");
+        assert!(!result.status.success(), "{}", text(&result));
+    }
     let clean = ["clean", "--linkage", "shared"];
-    let result = p.run(&clean);
-    assert!(marker.exists(), "clean followed the build link");
-    assert!(!result.status.success(), "{}", text(&result));
     fs::remove_file(&build).unwrap();
     p.ok(&clean);
     p.write("build/shared/debug/obj/demo.o", "temporary")

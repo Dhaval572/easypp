@@ -48,10 +48,12 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
             "new" => false,
             _ if group => false,
             "uninstall" | "fmt" | "doc" => flag == "env",
-            "clean" => matches!(
-                flag,
-                "env" | "environment" | "target" | "sysroot" | "linkage"
-            ),
+            "clean" if flag == "linkage" => {
+                return arg
+                    .hide(false)
+                    .help("Limit cleanup to the selected library linkage");
+            }
+            "clean" => matches!(flag, "env" | "environment" | "target" | "sysroot"),
             "cuda-arch" => matches!(flag, "env" | "environment" | "verbose" | "no_cache"),
             _ => {
                 let visible = match flag {
@@ -166,9 +168,9 @@ pub struct BuildArgs {
     /// Disable AddressSanitizer and UBSan in Debug builds.
     #[arg(long, global = true)]
     no_sanitize: bool,
-    /// Build project libraries as static archives or shared objects.
-    #[arg(long, global = true, default_value = "static", value_enum)]
-    linkage: Linkage,
+    /// Build static archives (default) or shared objects.
+    #[arg(long, global = true, value_enum)]
+    pub linkage: Option<Linkage>,
     /// Cross-compile for a target triple such as aarch64-linux-gnu.
     #[arg(long, global = true, value_name = "TRIPLE")]
     pub(crate) target: Option<String>,
@@ -211,7 +213,7 @@ impl BuildArgs {
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-enum Linkage {
+pub enum Linkage {
     Static,
     Shared,
 }
@@ -243,7 +245,7 @@ impl BuildArgs {
         if let Some(jobs) = self.jobs {
             args.extend(["--jobs".into(), jobs.to_string().into()]);
         }
-        if matches!(self.linkage, Linkage::Shared) {
+        if matches!(self.linkage, Some(Linkage::Shared)) {
             args.extend(["--linkage".into(), "shared".into()]);
         }
         args.extend(program.name.iter().map(OsString::from));
@@ -285,7 +287,7 @@ impl TryFrom<BuildArgs> for Options {
         options.cache &= !args.no_cache;
         options.provision = !args.no_provision;
         options.sanitize &= !args.no_sanitize;
-        options.shared = matches!(args.linkage, Linkage::Shared);
+        options.shared = matches!(args.linkage, Some(Linkage::Shared));
         options.board = args.board;
         options.kernel_build = args
             .kernel_build
@@ -405,6 +407,9 @@ pub enum Actions {
     /// Update compile_commands.json and generated sources as files change.
     Watch,
     /// Remove build artifacts and generated dependency metadata.
+    #[command(
+        after_help = "Without a selection, clean removes the whole build directory.\nExamples\n  easypp clean --linkage static\n  easypp clean --target aarch64-linux-gnu --sysroot DIR\n  easypp clean --environment lab"
+    )]
     Clean,
     /// List background jobs, inspect a job ID or manage local and Slurm runs.
     #[cfg(target_os = "linux")]

@@ -602,8 +602,16 @@ fn remove_build_dir(path: &Path) -> std::io::Result<()> {
     fs::remove_dir_all(path)
 }
 
-pub fn clean(opts: &Options) -> Result<(), String> {
+pub fn clean(opts: &Options, linkage_selected: bool) -> Result<(), String> {
     let build = opts.cache_dir();
+    // Native static profiles share their parent with other linkages, targets,
+    // package metadata and named environments. Never remove that parent here.
+    if linkage_selected && !opts.shared && opts.cross.is_none() {
+        for profile in ["debug", "release"] {
+            clean_directory(&build.join(profile))?;
+        }
+        return Ok(());
+    }
     if opts.environment.as_deref() == Some("local")
         && build == Path::new(easypp_core::layout::BUILD_DIR)
     {
@@ -614,7 +622,11 @@ pub fn clean(opts: &Options) -> Result<(), String> {
             return Ok(());
         }
     }
-    if let Err(error) = remove_build_dir(&build)
+    clean_directory(&build)
+}
+
+fn clean_directory(build: &Path) -> Result<(), String> {
+    if let Err(error) = remove_build_dir(build)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         return Err(format!("cannot remove {}: {error}", build.display()));

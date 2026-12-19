@@ -696,8 +696,11 @@ easypp test --linkage shared
 
 Build both ways to produce both variants. The flag also works with
 `--release`, Linux cross targets, and `export-cmake`. Use
-`easypp clean --linkage shared` to remove just the shared build for the
-selected target. Plain `easypp clean` removes the entire `build/` tree.
+`easypp clean --linkage shared` to remove the shared build tree.
+`easypp clean --linkage static` removes the native static Debug and Release
+profiles while keeping shared builds, cross builds and dependency installations.
+Add `--target` to select a cross build or `--environment NAME` to select a
+named environment. Plain `easypp clean` removes the entire `build/` tree.
 Keep `build/` and the directories leading to the selected target as real
 directories. Cleanup refuses to follow symbolic links along that path.
 CUDA projects currently use static linkage.

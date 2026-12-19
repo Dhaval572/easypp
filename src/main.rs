@@ -194,6 +194,7 @@ fn run_action(
         return Ok(ExitCode::SUCCESS);
     }
     let requested = build.environment.clone();
+    let linkage_selected = build.linkage.is_some();
     let mut opts = Options::try_from(build)?;
     opts.explain = matches!(action, Actions::Build { explain: true, .. });
     #[cfg(not(target_os = "linux"))]
@@ -235,7 +236,7 @@ fn run_action(
             opts.environment =
                 project_config::select_environment(&root, requested.as_deref(), false)?;
         }
-        builder::clean(&opts)?;
+        builder::clean(&opts, linkage_selected)?;
         return Ok(ExitCode::SUCCESS);
     }
     toolchain::validate_flags(&opts)?;
