@@ -1,6 +1,8 @@
 //! Preflight and recoverable publication of one installation prefix.
 use super::LAUNCHER;
-use easypp_core::generated::{FileLock, create_new_at, is_gpfs, open_subdirectory};
+use easypp_core::generated::{
+    FileLock, create_new_at, is_gpfs, needs_lock_file, open_subdirectory,
+};
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, RenameFlags, Stat, chownat, fchown, fstat, linkat, mkdirat,
     open, openat, readlinkat, renameat, renameat_with, statat, symlinkat, unlinkat,
@@ -65,7 +67,7 @@ fn lock_directory(
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<LockedPrefix> {
     let root = File::from(fd);
-    if is_gpfs(&root)? {
+    if needs_lock_file(&root)? {
         return lock_distributed(root, cancelled);
     }
     // A second flock on our own project directory would wait forever.

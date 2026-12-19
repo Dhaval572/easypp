@@ -1,5 +1,5 @@
-//! On GPFS, flock only coordinates processes on the same node. Linux OFD
-//! locks on regular files cross nodes and survive dup, fork and exec.
+//! Directory flock can be node-local on GPFS and Lustre. Linux OFD locks
+//! on regular files cross nodes and survive dup, fork and exec.
 use super::{open_directory, open_lockfile, open_lockfile_at};
 use std::fs::{File, TryLockError};
 use std::io;
@@ -8,6 +8,14 @@ use std::path::Path;
 
 pub fn is_gpfs(file: &File) -> io::Result<bool> {
     Ok(rustix::fs::fstatfs(file)?.f_type == super::GPFS_MAGIC)
+}
+
+pub fn needs_lock_file(dir: &File) -> io::Result<bool> {
+    const LUSTRE_MAGIC: rustix::fs::FsWord = 0x0bd00bd0;
+    Ok(matches!(
+        rustix::fs::fstatfs(dir)?.f_type,
+        super::GPFS_MAGIC | LUSTRE_MAGIC
+    ))
 }
 
 pub enum FileLock {
@@ -21,7 +29,7 @@ impl FileLock {
     }
 
     pub fn for_directory(dir: File) -> io::Result<Self> {
-        if is_gpfs(&dir)? {
+        if needs_lock_file(&dir)? {
             return Ok(Self::Distributed(open_lockfile_at(
                 &dir,
                 ".easypp.lock".as_ref(),
@@ -33,7 +41,7 @@ impl FileLock {
     // The verified tree can be read-only. Keep its lock with the digest cache.
     pub fn verification(tree: &Path, cache: &Path) -> io::Result<Self> {
         let dir = File::from(open_directory(tree, false)?);
-        if is_gpfs(&dir)? {
+        if needs_lock_file(&dir)? {
             return Ok(Self::Distributed(open_lockfile(
                 &cache.join(".easypp-verified.lock"),
             )?));
