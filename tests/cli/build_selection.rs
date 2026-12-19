@@ -24,6 +24,18 @@ fn list_tests_previews_the_filter_without_preparing_a_build() {
     let output = list(&[]);
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(output.stdout, b"alpha\ngroup\n");
+    let output = list(&["--verbose", "--environment", "local"]);
+    assert_eq!(output.stdout, b"alpha\ngroup\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Environment"));
+    for args in [
+        &["--jobs", "2", "test", "--list"][..],
+        &["test", "--list", "--no-sanitize"],
+        &["--no-provision", "test", "--list"],
+    ] {
+        let out = p.run(args);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+        assert!(text(&out).contains("does not apply to easypp test --list"));
+    }
     let output = list(&["rou"]);
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(output.stdout, b"group\n");

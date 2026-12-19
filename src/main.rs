@@ -167,31 +167,6 @@ fn run_action(
         )?;
         return Ok(ExitCode::SUCCESS);
     }
-    if let Actions::Test(args) = &action
-        && args.list
-    {
-        let current = std::env::current_dir().map_err(|error| error.to_string())?;
-        let root = layout::find_root(&current)?;
-        let environment =
-            project_config::select_environment(&root, build.environment.as_deref(), false)?;
-        let mut opts = Options::try_from(build)?;
-        opts.environment = environment;
-        let mut names = project::test_names(&root, &opts, &args.name_filter())?;
-        if let Some(checks) = args.reframe(&root, &opts)? {
-            names.extend(
-                checks
-                    .iter()
-                    .map(|file| file.strip_prefix(&root).unwrap().display().to_string()),
-            );
-        }
-        if names.is_empty() {
-            eprintln!("{}", args.no_matches());
-        }
-        for name in names {
-            println!("{name}");
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
     let requested = build.environment.clone();
     let linkage_selected = build.linkage.is_some();
     let mut opts = Options::try_from(build)?;
@@ -213,9 +188,38 @@ fn run_action(
     if opts.shared {
         return Err("--linkage shared currently requires Linux".into());
     }
-    // These operations do not need a working compiler or resolved dependencies.
-    // Keep the project lock so they cannot race a build.
     let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
+    let select_environment = |opts: &mut Options, root: &Path, slurm| -> Result<(), String> {
+        opts.environment = project_config::select_environment(root, requested.as_deref(), slurm)?;
+        if opts.verbose
+            && let Some(name) = &opts.environment
+        {
+            ui::status("Environment", name);
+        }
+        Ok(())
+    };
+    if let Actions::Test(args) = &action
+        && args.list
+    {
+        let root = layout::find_root(&invoked_from)?;
+        select_environment(&mut opts, &root, false)?;
+        let mut names = project::test_names(&root, &opts, &args.name_filter())?;
+        if let Some(checks) = args.reframe(&root, &opts)? {
+            names.extend(
+                checks
+                    .iter()
+                    .map(|file| file.strip_prefix(&root).unwrap().display().to_string()),
+            );
+        }
+        if names.is_empty() {
+            eprintln!("{}", args.no_matches());
+        }
+        for name in names {
+            println!("{name}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Serialize project changes without requiring a toolchain or resolved dependencies.
     if matches!(
         action,
         Actions::Clean | Actions::Fmt { .. } | Actions::Doc { .. }
@@ -273,15 +277,6 @@ fn run_action(
     };
     // Everything below works from the project root, with paths relative to it.
     easypp_deps::system::validate_header_providers()?;
-    let select_environment = |opts: &mut Options, root: &Path, slurm| -> Result<(), String> {
-        opts.environment = project_config::select_environment(root, requested.as_deref(), slurm)?;
-        if opts.verbose
-            && let Some(name) = &opts.environment
-        {
-            ui::status("Environment", name);
-        }
-        Ok(())
-    };
     if let Actions::Info { check, explain } = action
         && (check || explain || opts.board.is_some() || opts.kernel_build.is_some())
     {

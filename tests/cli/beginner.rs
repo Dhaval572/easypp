@@ -67,6 +67,9 @@ fn help_exposes_nested_commands_and_command_specific_options() {
         p.fails(&["info", "--no-provision"])
             .contains("does not apply to easypp info")
     );
+    for action in ["lint", "export-cmake", "watch"] {
+        assert!(!p.ok(&[action, "--help"]).contains("--no-provision"));
+    }
     let build = p.ok(&["build", "--help"]);
     assert!(build.contains("--kernel-build"));
     for section in ["Build options:", "Environment:", "Targets:"] {

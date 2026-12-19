@@ -76,7 +76,9 @@ Pass program or test arguments after `--`.
   filter fails. An unfiltered project with no tests can succeed without running
   anything. Use `--results` to require a suite for grading.
 - `test --list` lists matching names without building and succeeds with an
-  empty list when no names match.
+  empty list when no names match. Omit `--jobs`, `--no-sanitize` and
+  `--no-provision` when listing. Use `--verbose` to see the selected
+  environment on standard error.
 
 Use exit codes and versioned reports in scripts. Human-readable diagnostics and
 progress output may change.

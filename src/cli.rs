@@ -55,7 +55,7 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
             "new" | "jobs" => false,
             _ if group => false,
             "uninstall" | "fmt" | "doc" => flag == "env",
-            "info" if flag == "no_provision" => false,
+            "info" | "lint" | "export-cmake" | "watch" if flag == "no_provision" => false,
             "clean" if flag == "linkage" => {
                 return arg
                     .hide(false)
@@ -129,15 +129,22 @@ impl Cli {
         if let Err(error) = cli.build.validate_targets() {
             error.exit();
         }
+        let listing = matches!(&cli.command, Actions::Test(args) if args.list);
         if let Some(arg) = current.get_arguments().find(|arg| {
             arg.is_global_set()
-                && arg.is_hide_set()
+                && (arg.is_hide_set()
+                    || listing
+                        && matches!(
+                            arg.get_id().as_str(),
+                            "jobs" | "no_sanitize" | "no_provision"
+                        ))
                 && selected.value_source(arg.get_id().as_str())
                     == Some(clap::parser::ValueSource::CommandLine)
         }) {
             let flag = arg.get_long().unwrap();
             let command = current.get_bin_name().unwrap_or(current.get_name());
             let message = match (current.get_name(), flag) {
+                ("test", _) if listing => format!("--{flag} does not apply to easypp test --list"),
                 ("install" | "add", "no-provision") => "The deps command installs packages and cannot be used with --no-provision.".into(),
                 ("uninstall", "target") => "Use your packaging tool to remove staged cross-target files.".into(),
                 ("debug", "target") => "Cross-target debugging needs QEMU's remote debugger. Use easypp run or test with this target.".into(),
