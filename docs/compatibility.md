@@ -76,6 +76,24 @@ for examples and report paths.
 
 ### HPC qualification results
 
+#### CUDA with MPI on Iris on December 19, 2026
+
+Job `6552224` ran the [fractal example](https://github.com/tcanabrava/easypp-examples/tree/a65e0f0b918cd581dd7652d0388e9eeb64a982f7/hpc/cuda/hpc-fractal)
+on `iris-196` with the static binary from `f4b3538`. We used the example's
+Slurm profile and pinned `toolchain/gompi/2023b` and `system/CUDA/12.6.0`
+under `[environment.hpc.lmod]`.
+
+```sh
+easypp submit --release --no-provision -- 321 241 smoke.ppm
+```
+
+Easypp selected `hpc`, detected `sm_70` and performed one CUDA device
+link. Two MPI ranks with four OpenMP threads in total shared one Volta
+GPU. Slurm recorded 17 seconds and exit code zero. The image matched
+the local `sm_86` run byte for byte, including the uneven split of 241
+rows between ranks. The PPM file's SHA-256 was
+`1d544c70c66bc92ac652e8fbfae038411307c43705a50fca507641ceec7c57d1`.
+
 #### Lmod replay on Aion on December 19, 2026
 
 Job `16899762` compared static builds `810aec7` (one module per load)
