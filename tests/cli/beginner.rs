@@ -45,7 +45,11 @@ fn help_exposes_nested_commands_and_command_specific_options() {
     assert!(p.fails(&["build", "-j0"]).contains("0"));
     let root = p.ok(&[]);
     assert!(!root.contains("--kernel-build"));
-    assert!(p.ok(&["build", "--help"]).contains("--kernel-build"));
+    let build = p.ok(&["build", "--help"]);
+    assert!(build.contains("--kernel-build"));
+    for section in ["Build options:", "Environment:", "Targets:"] {
+        assert!(build.contains(section), "{build}");
+    }
     assert!(!p.ok(&["help", "new"]).contains("--release"));
     assert!(!p.ok(&["jobs", "logs", "--help"]).contains("--jobs"));
     assert!(p.ok(&["jobs", "submit", "--help"]).contains("--jobs"));

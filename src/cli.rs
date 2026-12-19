@@ -38,14 +38,22 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
             "uninstall" | "fmt" | "doc" => flag == "env",
             "clean" => matches!(flag, "env" | "environment" | "target" | "linkage"),
             "cuda-arch" => matches!(flag, "env" | "environment" | "verbose" | "no_cache"),
-            _ => match flag {
-                "board" => matches!(name.as_str(), "build" | "run" | "info"),
-                "kernel_build" => matches!(name.as_str(), "build" | "test"),
-                "target" | "sysroot" => {
-                    !matches!(name.as_str(), "debug" | "export-cmake" | "submit")
-                }
-                _ => true,
-            },
+            _ => {
+                let visible = match flag {
+                    "board" => matches!(name.as_str(), "build" | "run" | "info"),
+                    "kernel_build" => matches!(name.as_str(), "build" | "test"),
+                    "target" | "sysroot" => {
+                        !matches!(name.as_str(), "debug" | "export-cmake" | "submit")
+                    }
+                    _ => true,
+                };
+                let heading = match flag {
+                    "target" | "sysroot" | "kernel_build" | "board" => "Targets",
+                    "environment" | "env" | "no_provision" => "Environment",
+                    _ => "Build options",
+                };
+                return arg.hide(!visible).help_heading(heading);
+            }
         };
         arg.hide(!visible)
     })
@@ -329,24 +337,6 @@ pub enum Actions {
         #[arg(long = "tests")]
         test: bool,
     },
-    /// Build and install programs, libraries, headers, package metadata, and XDG data.
-    #[command(
-        after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release\nCross-target installs require DESTDIR."
-    )]
-    Install {
-        /// Install under this absolute prefix. DESTDIR stages it for packaging.
-        #[arg(long, value_name = "DIR")]
-        prefix: Option<PathBuf>,
-        /// Replace existing files in directories you own. Also prune obsolete files in managed installations.
-        #[arg(long = "override")]
-        overwrite: bool,
-    },
-    /// Remove files installed from this checkout.
-    Uninstall {
-        /// Use the same explicit installation prefix as easypp install.
-        #[arg(long, value_name = "DIR")]
-        prefix: Option<PathBuf>,
-    },
     /// Build and run an executable from src/bin.
     #[command(after_help = "Example: easypp run hello -- --greeting Alice")]
     Run {
@@ -357,12 +347,6 @@ pub enum Actions {
         #[command(flatten)]
         program: ProgramArgs,
     },
-    /// List background jobs, inspect a job ID or manage local and Slurm runs.
-    #[cfg(target_os = "linux")]
-    Jobs(crate::jobs::Jobs),
-    /// Build and debug a program or test with LLDB or GDB.
-    #[command(after_help = "Example: easypp debug hello")]
-    Debug(ProgramArgs),
     /// Run tests from src/tests or boot kernel modules in QEMU.
     #[command(
         after_help = "Examples\n  easypp test zipjson -- --gtest_filter=ZipJson.*\n  easypp test --target aarch64-linux-gnu --kernel-build DIR --program roll"
@@ -373,14 +357,9 @@ pub enum Actions {
         program: Option<String>,
         timeout: u64,
     },
-    /// Manage project dependencies.
-    #[command(
-        after_help = "Find more help with `easypp help deps add` or `easypp help deps install`."
-    )]
-    Deps {
-        #[command(subcommand)]
-        action: DependencyAction,
-    },
+    /// Build and debug a program or test with LLDB or GDB.
+    #[command(after_help = "Example: easypp debug hello")]
+    Debug(ProgramArgs),
     /// Show targets, dependencies and generators, or check the toolchain.
     Info {
         /// Check the toolchain and dependencies. Also works outside a project.
@@ -390,12 +369,13 @@ pub enum Actions {
         #[arg(long)]
         explain: bool,
     },
-    /// Change the CUDA architecture saved for this project.
-    #[command(after_help = "Example: easypp cuda-arch sm_86")]
-    CudaArch {
-        /// nvcc target such as sm_86, or default. Omit to choose the detected recommendation.
-        #[arg(value_name = "ARCHITECTURE")]
-        architecture: Option<String>,
+    /// Manage project dependencies.
+    #[command(
+        after_help = "Find more help with `easypp help deps add` or `easypp help deps install`."
+    )]
+    Deps {
+        #[command(subcommand)]
+        action: DependencyAction,
     },
     /// Extract C and C++ documentation into build/doc with Doxygen, QDoc or Sphinx.
     #[command(
@@ -414,16 +394,44 @@ pub enum Actions {
     },
     /// Check the project's code with clang-tidy.
     Lint,
+    /// Update compile_commands.json and generated sources as files change.
+    Watch,
+    /// Remove build artifacts and generated dependency metadata.
+    Clean,
+    /// List background jobs, inspect a job ID or manage local and Slurm runs.
+    #[cfg(target_os = "linux")]
+    Jobs(crate::jobs::Jobs),
+    /// Build and install programs, libraries, headers, package metadata, and XDG data.
+    #[command(
+        after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release\nCross-target installs require DESTDIR."
+    )]
+    Install {
+        /// Install under this absolute prefix. DESTDIR stages it for packaging.
+        #[arg(long, value_name = "DIR")]
+        prefix: Option<PathBuf>,
+        /// Replace existing files in directories you own. Also prune obsolete files in managed installations.
+        #[arg(long = "override")]
+        overwrite: bool,
+    },
+    /// Remove files installed from this checkout.
+    Uninstall {
+        /// Use the same explicit installation prefix as easypp install.
+        #[arg(long, value_name = "DIR")]
+        prefix: Option<PathBuf>,
+    },
     /// Generate CMake build files for the discovered project.
     ExportCmake {
         /// Replace existing files at the generated CMake paths.
         #[arg(long)]
         force: bool,
     },
-    /// Update compile_commands.json and generated sources as files change.
-    Watch,
-    /// Remove build artifacts and generated dependency metadata.
-    Clean,
+    /// Change the CUDA architecture saved for this project.
+    #[command(after_help = "Example: easypp cuda-arch sm_86")]
+    CudaArch {
+        /// nvcc target such as sm_86, or default. Omit to choose the detected recommendation.
+        #[arg(value_name = "ARCHITECTURE")]
+        architecture: Option<String>,
+    },
 }
 
 #[cfg(target_os = "linux")]
