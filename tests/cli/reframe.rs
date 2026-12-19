@@ -80,6 +80,7 @@ int main(int argc, char **argv) {
     assert_eq!(tests[0]["exit_code"], 9, "{}", text(&out));
     assert_eq!(tests[1]["outcome"], "passed");
     assert_eq!(tests[2]["outcome"], "timed_out");
+    assert!(text(&out).contains("ReFrame job timed out"));
     assert!(!p.exists("surprise"));
     let ok = run(&["pass", "--results", "one.md"]);
     assert!(ok.status.success(), "{}", text(&ok));

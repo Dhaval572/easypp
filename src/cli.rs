@@ -412,12 +412,12 @@ pub struct TestArgs {
     pub backend: Option<String>,
     #[command(flatten)]
     pub environment: ReportArgs,
-    /// Select only test executables whose names contain this text.
+    /// Select matching test executables and skip project ReFrame checks.
     pub filter: Option<String>,
-    /// List matching test executables without building.
+    /// List matching executables and ReFrame check paths without building.
     #[arg(long, conflicts_with_all = ["report", "frozen", "timeout", "results", "args"])]
     pub list: bool,
-    /// Time limit per test, in seconds.
+    /// Time limit per test executable in seconds. ReFrame checks set their own.
     #[arg(long, default_value_t = 60, value_name = "SECS", value_parser = value_parser!(u64).range(1..))]
     pub timeout: u64,
     /// Write test outcomes to a new file. Use .md for Markdown or .json for JSON.

@@ -356,6 +356,7 @@ fn summarize(
         let why = match &r.outcome {
             Outcome::Failed { code, signal } => describe(*code, *signal),
             Outcome::Error(message) => message.clone(),
+            Outcome::TimedOut if r.reframe.is_some() => "ReFrame job timed out".into(),
             Outcome::TimedOut => format!("killed after {}s; see --timeout", timeout.as_secs()),
             Outcome::Interrupted => {
                 cancelled += 1;
