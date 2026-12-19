@@ -253,6 +253,7 @@ fn job_log(dir: &Path, case: &Value, field: &str) -> Option<std::fs::File> {
 fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestResult, String> {
     let code = case["job_exitcode"]
         .as_i64()
+        .or_else(|| case["easypp_exitcode"].as_i64())
         .and_then(|v| v.try_into().ok());
     let reason = case["fail_reason"].as_str();
     let phase = case["fail_phase"].as_str();
@@ -272,6 +273,11 @@ fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestR
         }
         ("fail", Some(state @ ("OUT_OF_MEMORY" | "NODE_FAIL" | "BOOT_FAIL" | "DEADLINE"))) => {
             Outcome::Error(format!("scheduler reported {state}"))
+        }
+        ("fail", _)
+            if phase == Some("sanity") && case["easypp_test"].is_string() && code.is_none() =>
+        {
+            Outcome::Error(reason.unwrap_or("missing test exit code").into())
         }
         ("fail", _) if phase == Some("setup") || (phase == Some("run") && code.is_none()) => {
             Outcome::Error(reason.unwrap_or("ReFrame job failed to start").into())

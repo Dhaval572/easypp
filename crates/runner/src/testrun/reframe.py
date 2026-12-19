@@ -33,6 +33,7 @@ class EasyppTest(rfm.RunOnlyRegressionTest):
     valid_prog_environs = ["*"]
     sourcesdir = None
     easypp_test = parameter(list(suite["tests"]))
+    easypp_exitcode = variable(int, type(None), value=None, loggable=True)
     time_limit = suite["timeout"]
 
     @run_after("init")
@@ -52,6 +53,15 @@ class EasyppTest(rfm.RunOnlyRegressionTest):
         # allocation. Give sbatch and srun the same CPU count.
         if scheduler in ("slurm", "squeue") and self.num_cpus_per_task is None:
             self.num_cpus_per_task = 1
+        if scheduler == "squeue":
+            # A job disappearing from squeue tells us nothing about its exit
+            # code. Keep the launcher's status separate for each retry.
+            stage = shlex.quote(self.stagedir)
+            self.postrun_cmds = [
+                'rc=$?',
+                f'echo "$rc" > {stage}/easypp.exit."$SLURM_JOB_ID"',
+                'exit "$rc"',
+            ]
         if scheduler != "local":
             return
         if hasattr(os, "waitid") and hasattr(os, "WNOWAIT"):
@@ -69,6 +79,12 @@ class EasyppTest(rfm.RunOnlyRegressionTest):
 
     @sanity_function
     def passed(self):
+        if self.job.scheduler.registered_name == "squeue":
+            status = Path(self.stagedir) / f"easypp.exit.{self.job.jobid}"
+            if not status.is_file():
+                return sn.assert_true(False, msg="squeue job ended without a launcher exit code")
+            self.easypp_exitcode = int(status.read_text())
+            return sn.assert_eq(self.easypp_exitcode, 0)
         # Slurm can record exit code zero even when it killed the job.
         if self.job.scheduler.registered_name == "slurm":
             return sn.all([

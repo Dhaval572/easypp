@@ -186,26 +186,32 @@ exec "$@"
     assert!(out.status.success(), "{}", text(&out));
 }
 
-#[test]
-fn reframe_batch_tests_request_one_cpu_and_check_slurm_job_states() {
-    if !have("reframe") {
-        return;
-    }
+fn batch_project(scheduler: &str) -> Project {
     let p = Project::temporary("reframe-batch");
-    let site =
-        include_str!("../fixtures/mpi-openmp/easypp/allocation.py").replace("'local'", "'slurm'");
+    let site = include_str!("../fixtures/mpi-openmp/easypp/allocation.py")
+        .replace("'local'", &format!("'{scheduler}'"));
     // Slurm can stop a job with exit code zero. Simulate both sacct
     // formats (ReFrame 4.11 also asks for the start time).
-    p.write("src/tests/serial.c", "int main(void) { return 0; }\n")
-        .write("site.py", &site)
-        .write(
-            "sbatch",
-            r#"#!/bin/sh
+    p.write(
+        "src/tests/serial.c",
+        "int main(int argc, char **argv) { (void)argv; return argc == 1 ? 0 : 9; }\n",
+    )
+    .write("site.py", &site)
+    .write(
+        "sbatch",
+        r#"#!/bin/sh
 case "${0##*/}" in
-    srun) echo "slurm 25.11.8" ;;
+    srun)
+        if [ "$1" = --version ]; then echo "slurm 25.11.8"; exit 0; fi
+        shift
+        exec "$@" ;;
     sbatch)
         cp "$1" "$EASYPP_PROJECT_ROOT/request.sh"
-        touch rfm_job.out rfm_job.err
+        if [ "$TEST_STATE" = run ]; then
+            SLURM_JOB_ID=12345 bash "$1" >rfm_job.out 2>rfm_job.err
+        else
+            touch rfm_job.out rfm_job.err
+        fi
         echo "Submitted batch job 12345" ;;
     sacct)
         case "$*" in
@@ -215,10 +221,30 @@ case "${0##*/}" in
         echo "12345|$TEST_STATE|0:0|${start}1700000060|node" ;;
 esac
 "#,
-        );
+    );
     for name in ["srun", "sacct", "squeue", "scancel", "scontrol"] {
         std::os::unix::fs::symlink("sbatch", p.dir.join(name)).unwrap();
     }
+    p
+}
+
+fn batch_command(p: &Project, state: &str, report: &str) -> Command {
+    let mut cmd = with_wrapper(p, "sbatch");
+    cmd.env("RFM_CONFIG_FILES", p.dir.join("site.py"))
+        .env("RFM_SYSTEM", "allocation:cpu")
+        .env("SLURM_CPUS_PER_TASK", "2")
+        .env("SLURM_TRES_PER_TASK", "cpu=2")
+        .env("TEST_STATE", state)
+        .args(["--backend", "reframe", "--results", report]);
+    cmd
+}
+
+#[test]
+fn reframe_batch_tests_request_one_cpu_and_check_slurm_job_states() {
+    if !have("reframe") {
+        return;
+    }
+    let p = batch_project("slurm");
     for (state, outcome) in [
         ("COMPLETED", "passed"),
         ("TIMEOUT", "timed_out"),
@@ -227,15 +253,7 @@ esac
         ("NODE_FAIL", "error"),
     ] {
         let report = format!("{state}.json");
-        let out = with_wrapper(&p, "sbatch")
-            .env("RFM_CONFIG_FILES", p.dir.join("site.py"))
-            .env("RFM_SYSTEM", "allocation:cpu")
-            .env("SLURM_CPUS_PER_TASK", "2")
-            .env("SLURM_TRES_PER_TASK", "cpu=2")
-            .env("TEST_STATE", state)
-            .args(["--backend", "reframe", "--results", &report])
-            .output()
-            .unwrap();
+        let out = batch_command(&p, state, &report).output().unwrap();
         assert_eq!(out.status.success(), outcome == "passed", "{}", text(&out));
         let results = read_json(p.dir.join(&report));
         let case = &results["tests"][0];
@@ -253,6 +271,32 @@ esac
     let script = fs::read_to_string(p.dir.join("request.sh")).unwrap();
     assert!(script.contains("#SBATCH --cpus-per-task=1"), "{script}");
     assert!(script.contains("srun --cpus-per-task=1"), "{script}");
+}
+
+#[test]
+fn reframe_squeue_requires_a_launcher_exit_code() {
+    if !have("reframe") {
+        return;
+    }
+    let p = batch_project("squeue");
+    for (mode, outcome, code) in [
+        ("pass", "passed", Some(0)),
+        ("fail", "failed", Some(9)),
+        ("missing", "error", None),
+    ] {
+        let report = format!("{mode}.json");
+        let state = if mode == "missing" { "skip" } else { "run" };
+        let mut cmd = batch_command(&p, state, &report);
+        if mode == "fail" {
+            cmd.args(["--", "fail"]);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.success(), outcome == "passed", "{}", text(&out));
+        let results = read_json(p.dir.join(report));
+        let case = &results["tests"][0];
+        assert_eq!(case["outcome"], outcome, "{results}");
+        assert_eq!(case["exit_code"].as_i64(), code, "{results}");
+    }
 }
 
 #[test]

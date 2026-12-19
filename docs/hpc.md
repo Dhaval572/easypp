@@ -308,6 +308,14 @@ boot or misses its scheduling deadline, Easypp reports an execution error
 during the run. The JSON field `reframe.job_state` keeps the scheduler
 state when ReFrame reports it.
 
+On sites without Slurm accounting, ReFrame's `squeue` scheduler can tell
+when a job leaves the queue but cannot recover its exit code. For portable
+tests, Easypp saves the launcher's exit code in the shared stage for that
+job. A missing exit record is an execution error. Read `outcome` and
+`exit_code` together. With `squeue`, `reframe.job_state` can say `COMPLETED`
+even when the test failed. Leave ReFrame's `trap_job_errors` disabled for
+this scheduler because it checks the unavailable scheduler exit code.
+
 For MPI layouts, output checks or performance measurements, add Python
 checks under `easypp/reframe/`. See the [two-node hybrid check](../tests/fixtures/mpi-openmp/easypp/reframe/hybrid.py).
 An unfiltered ReFrame run discovers these files recursively, builds the
