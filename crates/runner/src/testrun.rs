@@ -71,6 +71,27 @@ struct TestResult {
     took: Duration,
 }
 
+impl TestResult {
+    fn location(&self) -> Option<(&str, &str, &str)> {
+        let site = self.reframe.as_ref()?;
+        Some((
+            site["system"].as_str()?,
+            site["partition"].as_str()?,
+            site["environment"].as_str()?,
+        ))
+    }
+}
+
+impl std::fmt::Display for TestResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)?;
+        if let Some((system, partition, environment)) = self.location() {
+            write!(f, " @{system}:{partition}+{environment}")?;
+        }
+        Ok(())
+    }
+}
+
 pub struct Suite {
     results: Vec<TestResult>,
     selected: usize,
@@ -103,7 +124,7 @@ impl Suite {
                 Outcome::Interrupted => (&mut interrupted, "Interrupted"),
             };
             *count += 1;
-            let name = markdown_text(&result.name);
+            let name = markdown_text(&result.to_string());
             write!(details, "### {name}\n\n{label}").unwrap();
             if let Outcome::Failed { code, signal } = result.outcome {
                 write!(details, " ({})", describe(code, signal)).unwrap();
@@ -236,7 +257,7 @@ impl ResultFile {
                 test["reframe"] = details.clone();
             }
             if let Outcome::Error(message) = &result.outcome {
-                errors.push(format!("{}: {message}", result.name));
+                errors.push(format!("{result}: {message}"));
                 test["error"] = serde_json::json!(message);
             }
             tests.push(test);
@@ -350,7 +371,11 @@ fn summarize(
     timeout: Duration,
     interrupted: bool,
 ) -> Suite {
-    results.sort_by(|a, b| a.name.cmp(&b.name));
+    results.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.location().cmp(&b.location()))
+    });
     let mut passed = 0;
     let mut cancelled = 0;
     for r in &results {
@@ -368,7 +393,7 @@ fn summarize(
                 continue;
             }
         };
-        eprintln!("\n---- {} ({why}) ----", r.name);
+        eprintln!("\n---- {r} ({why}) ----");
         eprint!("{}", String::from_utf8_lossy(&r.output));
     }
 

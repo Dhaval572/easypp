@@ -157,6 +157,57 @@ exec "$@"
 }
 
 #[test]
+fn reframe_reports_identify_each_programming_environment() {
+    if !have("reframe") {
+        return;
+    }
+    let p = Project::temporary("reframe-matrix");
+    p.write(
+        "src/tests/check.c",
+        "#include <stdlib.h>\nint main(void) { return getenv(\"FAIL_CHECK\") ? 8 : 0; }\n",
+    )
+    .write(
+        "site.py",
+        r#"site_configuration = {
+    "systems": [{"name": "matrix", "hostnames": [".*"], "partitions": [{
+        "name": "cpu", "scheduler": "local", "launcher": "local", "environs": ["opt", "debug"]
+    }]}],
+    "environments": [{"name": "opt", "env_vars": [["FAIL_CHECK", "yes"]]}, {"name": "debug"}]
+}
+"#,
+    );
+    for path in ["cases.json", "cases.md"] {
+        let out = command(&p)
+            .env_remove("FAIL_CHECK")
+            .env("RFM_CONFIG_FILES", p.dir.join("site.py"))
+            .env("RFM_SYSTEM", "matrix")
+            .args(["--backend", "reframe", "--results", path])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            text(&out).contains("---- check @matrix:cpu+opt (exit code 8)"),
+            "{}",
+            text(&out)
+        );
+    }
+    let report = read_json(p.dir.join("cases.json"));
+    let cases = report["tests"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    for (case, env, code) in [(&cases[0], "debug", 0), (&cases[1], "opt", 8)] {
+        assert_eq!(case["name"], "check");
+        assert_eq!(case["reframe"]["environment"], env);
+        assert_eq!(case["exit_code"], code);
+    }
+    let md = fs::read_to_string(p.dir.join("cases.md")).unwrap();
+    assert!(
+        md.contains("check \\@matrix\\:cpu\\+debug\n\nPassed"),
+        "{md}"
+    );
+    assert!(md.contains("check \\@matrix\\:cpu\\+opt\n\nFailed"), "{md}");
+}
+
+#[test]
 fn reframe_project_checks_use_the_built_program_and_are_frozen() {
     let p = Project::temporary("reframe-project");
     let file = "easypp/reframe/accuracy.py";
