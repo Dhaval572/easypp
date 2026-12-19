@@ -59,6 +59,8 @@ fn waiting_writer(p: &Project, args: &[&str]) -> std::process::Child {
 
     let mut child = Command::new(easypp())
         .args(args)
+        .env_remove("EASYPP_ENVIRONMENT")
+        .env_remove("SLURM_JOB_ID")
         .current_dir(p.dir.join("src/bin"))
         .stderr(Stdio::piped())
         .spawn()
@@ -71,6 +73,58 @@ fn waiting_writer(p: &Project, args: &[&str]) -> std::process::Child {
         "{message}"
     );
     child
+}
+
+#[test]
+fn waiting_build_selects_the_environment_published_under_the_lock() {
+    let p = Project::temporary("waiting-environment");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n")
+        .write(".env", "SLURM_JOB_ID=123\n");
+    let held = fs::File::open(&p.dir).unwrap();
+    held.lock().unwrap();
+    let build = waiting_writer(&p, &["build", "--release", "--report"]);
+    p.write("easypp.conf", "[environment.hpc]\n");
+    drop(held);
+    let out = build.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(p.exists("build/environment/hpc/release/build-report.json"));
+    assert!(!p.exists("build/release/bin/main"));
+}
+
+#[test]
+fn waiting_run_uses_the_current_slurm_profile_and_releases_the_lock() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("waiting-slurm");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n")
+        .write(
+            ".env",
+            &format!(
+                "LMOD_CMD=/bin/false\nPATH={}/tools:/usr/bin:/bin\n",
+                p.dir.display()
+            ),
+        )
+        .write(
+            "tools/salloc",
+            "#!/bin/sh\nflock -n ../.. true || exit 1\nprintf '%s\\n' \"$@\" > ../../allocation\n",
+        );
+    fs::set_permissions(
+        p.dir.join("tools/salloc"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let held = fs::File::open(&p.dir).unwrap();
+    held.lock().unwrap();
+    let run = waiting_writer(&p, &["run", "--release"]);
+    p.write("easypp.conf", "[environment.hpc.slurm]\nnodes = 3\n");
+    drop(held);
+    let out = run.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        fs::read_to_string(p.dir.join("allocation"))
+            .unwrap()
+            .contains("--nodes=3")
+    );
 }
 
 #[test]

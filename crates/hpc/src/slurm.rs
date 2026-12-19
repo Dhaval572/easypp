@@ -2,7 +2,7 @@
 use crate::config::{Config, Profile};
 use crate::hpc::replay_stack;
 use crate::{objects, progress};
-use easypp_core::{generated, ui};
+use easypp_core::{generated, options::Options, ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
@@ -598,19 +598,18 @@ pub fn configured(root: &Path, environment: Option<&str>) -> Result<bool, String
     Ok(job_id().is_some() || Config::read(root, environment)?.slurm.is_some())
 }
 
-pub fn run(
-    root: &Path,
-    force: bool,
-    environment: Option<&str>,
-) -> Result<Option<ExitStatus>, String> {
+/// Release the project lock before waiting for a child that must build here.
+/// A local build keeps the lock it used to select its environment.
+pub fn run(root: &Path, force: bool, opts: &mut Options) -> Result<Option<ExitStatus>, String> {
     let Some(job) = job_id() else {
         if env::var_os(ALLOCATING).is_some() {
             return Err("salloc started easypp without a Slurm job ID".into());
         }
-        if let Some(profile) = Config::read(root, environment)?
+        if let Some(profile) = Config::read(root, opts.environment.as_deref())?
             .slurm
             .or_else(|| force.then(Profile::default))
         {
+            opts.release_project();
             return profile.allocate(&current_program()?).map(Some);
         }
         return Ok(None);
@@ -620,7 +619,11 @@ pub fn run(
         return Ok(None);
     }
 
-    let profile = Config::read(root, environment)?.slurm.unwrap_or_default();
+    let profile = Config::read(root, opts.environment.as_deref())?
+        .slurm
+        .unwrap_or_default();
+    opts.release_project();
+    let environment = opts.environment.as_deref();
     let program = current_program()?;
     let temporary;
     let bundle = experiment_bundle(root);

@@ -46,8 +46,9 @@ flowchart TD
 ## From command to executable
 
 1. **Dispatch.** For a hosted build, `run` parses build options, finds the
-   project root, and takes the project lock. When a native `run` uses Slurm,
-   the job step starts before the lock so its ranks can enter the build path.
+   project root, and selects the environment under the project lock. A native
+   `run` releases the lock before starting Slurm so the build step can acquire
+   it. Ranks with a prepared executable bypass the lock.
    `clean` and `fmt` take the same lock and skip compiler and dependency
    discovery. [CLI dispatch](src/main.rs)
 2. **Discovery.** The CLI prepares Git and local source dependencies before

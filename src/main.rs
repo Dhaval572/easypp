@@ -335,28 +335,19 @@ fn run_action(
 
     // Everything below works from the project root, with paths relative to it.
     easypp_deps::system::validate_header_providers()?;
-    if !matches!(action, Actions::Watch) {
-        #[cfg(not(target_os = "linux"))]
-        let slurm = false;
-        #[cfg(target_os = "linux")]
-        let slurm = matches!(
-            action,
-            Actions::Run {
-                backend: Some(cli::Backend::Slurm),
-                ..
-            }
-        );
-        if let Ok(root) = layout::find_root(&invoked_from) {
-            opts.environment =
-                project_config::select_environment(&root, requested.as_deref(), slurm)?;
-            if opts.verbose
-                && let Some(name) = &opts.environment
-            {
-                ui::status("Environment", name);
-            }
+    let select_environment = |opts: &mut Options, root: &Path, slurm| -> Result<(), String> {
+        opts.environment = project_config::select_environment(root, requested.as_deref(), slurm)?;
+        if opts.verbose
+            && let Some(name) = &opts.environment
+        {
+            ui::status("Environment", name);
         }
-    }
+        Ok(())
+    };
     if let Actions::Doctor { explain } = action {
+        if let Ok(root) = layout::find_root(&invoked_from) {
+            select_environment(&mut opts, &root, false)?;
+        }
         let ok = match &opts.board {
             Some(board) => doctor::board(&invoked_from, board)?,
             None => doctor::run(&invoked_from, &opts, explain)?,
@@ -372,7 +363,32 @@ fn run_action(
     if selected_build && opts.board.is_some() {
         return Err("--board cannot be combined with --libs, --binaries, or --test".into());
     }
-    // Slurm must start its build step before we take the project lock.
+    // Ranks with a prepared executable can launch without waiting for a writer.
+    #[cfg(target_os = "linux")]
+    if let Actions::Run { program: args, .. } = &action
+        && opts.cross.is_none()
+        && opts.board.is_none()
+        && root.join(BIN_DIR).is_dir()
+        && let Some(plan) = slurm::prepared(&root)?
+    {
+        return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
+    }
+
+    // Select the environment and backend from the same project state as the build.
+    opts.lock_project(&root)?;
+    #[cfg(target_os = "linux")]
+    let force_slurm = matches!(
+        action,
+        Actions::Run {
+            backend: Some(cli::Backend::Slurm),
+            ..
+        }
+    );
+    #[cfg(not(target_os = "linux"))]
+    let force_slurm = false;
+    if !matches!(action, Actions::Watch) {
+        select_environment(&mut opts, &root, force_slurm)?;
+    }
     #[cfg(target_os = "linux")]
     if let Actions::Run {
         program: args,
@@ -380,32 +396,22 @@ fn run_action(
     } = &action
     {
         if opts.cross.is_some() || opts.board.is_some() || !root.join(BIN_DIR).is_dir() {
-            if *backend == Some(cli::Backend::Slurm) {
+            if force_slurm {
                 return Err(
                     "--backend slurm requires a native user-space program in src/bin".into(),
                 );
             }
-        } else if let Some(plan) = slurm::prepared(&root)? {
+        } else if slurm::experiment_bundle(&root).is_some()
+            && let Some(plan) = slurm::prepared(&root)?
+        {
+            // A concurrent local task may have published the plan while we waited.
+            opts.release_project();
             return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
         } else if *backend != Some(cli::Backend::Local)
-            && let Some(status) = slurm::run(&root, backend.is_some(), opts.environment.as_deref())?
+            && let Some(status) = slurm::run(&root, force_slurm, &mut opts)?
         {
             return Ok(process::exit_code(status));
         }
-    }
-
-    // A waiting command must select targets, dependencies and generators
-    // from the same project state it will build.
-    opts.lock_project(&root)?;
-    // A concurrent local task may have published the launch plan while
-    // we waited. Recheck before installing dependencies or running hooks.
-    #[cfg(target_os = "linux")]
-    if let Actions::Run { program: args, .. } = &action
-        && slurm::experiment_bundle(&root).is_some()
-        && let Some(plan) = slurm::prepared(&root)?
-    {
-        opts.release_project();
-        return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
     }
 
     let debug = matches!(action, Actions::Debug(_));
