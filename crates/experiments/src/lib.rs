@@ -35,6 +35,11 @@ pub const WORKER: &str = "--easypp-worker";
 const HISTORY: &str = ".easypp-experiments";
 const LOCAL: &str = "local-";
 
+fn user_id() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+#[cfg_attr(test, derive(Default))]
 #[derive(Serialize, Deserialize)]
 struct Job {
     id: String,

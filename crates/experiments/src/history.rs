@@ -2,6 +2,7 @@ use super::accounting::Accounting;
 use super::records::Records;
 use super::*;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 
 const UNKNOWN: &str = "unknown job or array task in this project";
 
@@ -32,7 +33,7 @@ pub(super) fn records(
     root: &Path,
     filter: Option<&str>,
 ) -> io::Result<Vec<(PathBuf, Job, Option<u32>)>> {
-    let rows = matching(root, filter, false)?;
+    let rows = matching(root, filter, false, user_id())?;
     if rows.is_empty() && filter.is_some() {
         return Err(io::Error::other(UNKNOWN));
     }
@@ -45,6 +46,7 @@ fn matching(
     root: &Path,
     filter: Option<&str>,
     include_restored_preparations: bool,
+    uid: u32,
 ) -> io::Result<Vec<(PathBuf, Job, Option<u32>)>> {
     let history = root.join(HISTORY);
     let mut jobs = Vec::new();
@@ -55,6 +57,13 @@ fn matching(
             };
             if !name.starts_with(LOCAL) && !name.starts_with("slurm-") {
                 continue;
+            }
+            // Shared checkouts can contain another user's private submissions.
+            match dir.symlink_metadata() {
+                Ok(meta) if meta.uid() != uid => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+                _ => {}
             }
             let job: Job = match read(&dir.join("job.json")) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -94,6 +103,17 @@ fn matching(
     }
     jobs.sort_by_key(|(_, job, _)| job.submitted);
     Ok(jobs)
+}
+
+#[test]
+fn history_skips_foreign_submissions_before_reading_their_records() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(HISTORY).join("local-example");
+    fs::create_dir_all(&dir).unwrap();
+    write(&dir.join("job.json"), &Job::default()).unwrap();
+    let jobs = |uid| matching(root.path(), None, false, uid).unwrap();
+    assert_eq!(jobs(user_id()).len(), 1);
+    assert!(jobs(user_id() ^ 1).is_empty());
 }
 
 pub(super) fn tasks(job: &Job, index: Option<u32>) -> io::Result<Vec<Option<u32>>> {
@@ -229,7 +249,7 @@ pub fn status(id: Option<&str>, json: bool, builds: bool) -> Result<ExitCode, St
     let local = id.is_some_and(|s| s.starts_with(LOCAL));
     match project() {
         Ok(root) => {
-            let jobs = matching(&root, id, true).map_err(|e| e.to_string())?;
+            let jobs = matching(&root, id, true, user_id()).map_err(|e| e.to_string())?;
             let scheduler = !json && !local && process::in_path("squeue");
             let use_history =
                 !jobs.is_empty() && (id.is_none() || jobs.iter().all(|(_, job, _)| job.restored));

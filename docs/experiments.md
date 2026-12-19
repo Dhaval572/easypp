@@ -182,10 +182,10 @@ arguments allows reuse across submissions. Before reusing a workspace,
 easypp checks for added or missing inputs and verifies that the files still
 link to the frozen snapshot. If the check fails, wait for workers to finish,
 run `easypp clean --unused` and resubmit. Keep generated files under `build/`.
-The cache key includes the snapshot digest, backend, easypp version,
-build arguments, toolchain environment and CPU identity. Keep `PATH` and
-`EASYBUILD_PREFIX` consistent across submissions. Changing either selects
-a separate workspace. CUDA builds also check the visible GPU
+The cache key includes the effective user ID, snapshot digest, backend,
+easypp version, build arguments, toolchain environment and CPU identity.
+Keep `PATH` and `EASYBUILD_PREFIX` consistent across submissions. Changing
+either selects a separate workspace. CUDA builds also check the visible GPU
 and use separate workspaces when its identity is unavailable. The regular
 builder checks compiled dependencies on the first build for a submission.
 Changes to any snapshot inputs, including datasets, can trigger a new build.
@@ -202,11 +202,12 @@ easypp clean --unused
 The storage report scans regular files under `.easypp-experiments/` without
 following symlinks. **Allocated** counts filesystem blocks once per file.
 **Unique data** counts the length of each file once. **Logical size** adds
-the lengths of all paths, including repeated hard links. The totals include
-Slurm logs stored with each submission. They exclude directories, older
-logs in the project root and external EasyBuild installations.
-A large history can take time to scan. Treat the
-totals as estimates while workers are creating or consolidating files.
+the lengths of all paths, including repeated hard links. In shared checkouts,
+history and storage reports cover your own submissions, frozen file store
+and build caches. The totals include Slurm logs stored with each
+submission. They exclude directories, older logs in the project root and
+external EasyBuild installations. A large history can take time to scan.
+Treat the totals as estimates while workers are creating or consolidating files.
 
 `clean --unused` removes idle, marked experiment build caches and frozen
 files with no remaining links from snapshots, launches or other directories.
@@ -369,7 +370,7 @@ shared report once per task.
 `easypp status ID` queries the active scheduler's queue and falls back to
 accounting unless all matching submissions are restored. Use
 `easypp status ID --json` to see all matching submissions
-in a shared project, including ones from other clusters.
+for your user ID in a shared project, including ones from other clusters.
 
 `easypp status ID --json` streams a JSON array with one record per matching
 submission. Omit the ID to include project history. For a large array,

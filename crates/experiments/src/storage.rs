@@ -70,7 +70,11 @@ pub fn clean(dry_run: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn visit_files(dir: &Path, visit: &mut impl FnMut(fs::Metadata)) -> io::Result<()> {
+fn visit_files(
+    dir: &Path,
+    owner: Option<u32>,
+    visit: &mut impl FnMut(fs::Metadata),
+) -> io::Result<()> {
     // A worker can publish a temporary file or compact task state between
     // readdir and stat. Count the entries still present on this scan.
     let entries = match fs::read_dir(dir) {
@@ -83,8 +87,18 @@ fn visit_files(dir: &Path, visit: &mut impl FnMut(fs::Metadata)) -> io::Result<(
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             other => other?,
         };
-        if meta.is_dir() {
-            visit_files(&entry.path(), visit)?;
+        // The builds container may have been created by any collaborator.
+        // Check ownership at its children and the top level of the history.
+        if owner.is_some()
+            && meta.is_dir()
+            && dir.ends_with(HISTORY)
+            && entry.file_name() == "builds"
+        {
+            visit_files(&entry.path(), owner, visit)?;
+        } else if owner.is_some_and(|uid| meta.uid() != uid) {
+            continue;
+        } else if meta.is_dir() {
+            visit_files(&entry.path(), None, visit)?;
         } else if meta.is_file() {
             visit(meta);
         }
@@ -127,7 +141,7 @@ fn storage_scan_tolerates_disappearing_task_files() {
         fs::write(path, "{}").unwrap();
     }
     let mut count = 0;
-    visit_files(dir.path(), &mut |_| {
+    visit_files(dir.path(), None, &mut |_| {
         count += 1;
         for path in &files {
             fs::remove_file(path).unwrap();
@@ -147,7 +161,7 @@ struct Usage {
     allocated_bytes: u64,
 }
 
-fn measure(history: &Path) -> io::Result<Usage> {
+fn measure(history: &Path, uid: u32) -> io::Result<Usage> {
     let mut usage = Usage {
         schema_version: 1,
         ..Usage::default()
@@ -155,7 +169,7 @@ fn measure(history: &Path) -> io::Result<Usage> {
     if generated::directory_exists(history)? {
         let _lease = lease(history)?;
         let mut linked = std::collections::HashSet::new();
-        visit_files(history, &mut |meta| {
+        visit_files(history, Some(uid), &mut |meta| {
             usage.files += 1;
             usage.logical_bytes += meta.len();
             if meta.nlink() == 1 || linked.insert((meta.dev(), meta.ino())) {
@@ -166,6 +180,19 @@ fn measure(history: &Path) -> io::Result<Usage> {
         })?;
     }
     Ok(usage)
+}
+
+#[test]
+fn usage_only_counts_private_trees_owned_by_the_requesting_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path().join(HISTORY);
+    for tree in ["builds/cache", "local-example", "objects-123"] {
+        let path = history.join(tree);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("input"), "data").unwrap();
+    }
+    assert_eq!(measure(&history, user_id()).unwrap().files, 3);
+    assert_eq!(measure(&history, user_id() ^ 1).unwrap().files, 0);
 }
 
 fn size(bytes: u64) -> String {
@@ -180,7 +207,7 @@ fn size(bytes: u64) -> String {
 }
 
 pub fn usage(json: bool) -> Result<ExitCode, String> {
-    let usage = measure(&project()?.join(HISTORY))
+    let usage = measure(&project()?.join(HISTORY), user_id())
         .map_err(|e| format!("cannot measure experiment storage: {e}"))?;
     if json {
         println!("{}", json!(usage));
@@ -235,7 +262,7 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
             let root = entry.path();
             let marker = root.join(MARKER);
             if !entry.file_type()?.is_dir()
-                || entry.metadata()?.uid() != rustix::process::geteuid().as_raw()
+                || entry.metadata()?.uid() != user_id()
                 || !generated::directory_exists(&root.join("build"))?
                 || !marker
                     .symlink_metadata()
@@ -251,7 +278,7 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
             };
             if dry_run {
                 // Preview the link counts after all selected caches are gone.
-                visit_files(&root, &mut |meta| {
+                visit_files(&root, None, &mut |meta| {
                     if meta.nlink() > 1 {
                         *pending.entry((meta.dev(), meta.ino())).or_default() += 1;
                     }

@@ -149,9 +149,11 @@ fn freeze_inputs(
 
 // Ignore runtime arguments and job IDs. The regular incremental builder checks
 // headers, discovered packages, compiler identities and generated inputs.
-fn build_key(job: &Job, files: &[(PathBuf, fs::FileType)], base: &Path) -> String {
+fn build_key(job: &Job, files: &[(PathBuf, fs::FileType)], base: &Path, uid: u32) -> String {
     use easypp_core::toolchain;
     let mut sha = Sha256::new();
+    // Workspace hard links must belong to the same per-user object store.
+    sha.update(uid.to_le_bytes());
     for field in [
         &job.sha256,
         &job.backend,
@@ -249,7 +251,7 @@ fn snapshot_entries(source: &Path) -> io::Result<Vec<(PathBuf, fs::FileType)>> {
 fn workspace(job: &Job, dir: &Path, base: &Path) -> io::Result<(PathBuf, String)> {
     let source = dir.join("source");
     let mut entries = snapshot_entries(&source)?;
-    let key = build_key(job, &entries, base);
+    let key = build_key(job, &entries, base, user_id());
     let bundle = dir.join("launches").join(&key);
     generated::ensure_directory(&bundle)?;
     let cache = dir.parent().unwrap().join("builds");
@@ -496,6 +498,13 @@ pub(super) fn prepare(
     }
     cmd.args(args);
     Ok(cmd)
+}
+
+#[test]
+fn identical_builds_use_separate_workspaces_for_different_users() {
+    let job = Job::default();
+    let key = |uid| build_key(&job, &[], Path::new("main"), uid);
+    assert_ne!(key(1000), key(1001));
 }
 
 #[test]
