@@ -210,7 +210,8 @@ pub fn generate(opts: &Options, root: &Path, config: Option<&Path>, tests: bool)
                 root,
                 opts.build_command(builder)
                     .env("EASYPP_DOXYGEN_XML", stage.join("xml"))
-                    .args(["-b", "html", "-d"])
+                    // Breathe reports missing C++ declarations as Sphinx warnings.
+                    .args(["-W", "-b", "html", "-d"])
                     .arg(scratch.path().join("doctrees"))
                     .arg(source)
                     .arg(&html),

@@ -172,6 +172,20 @@ fn sphinx_renders_cpp_and_preserves_previous_site_on_failure() {
     let index = p.dir.join("build/doc/html/index.html");
     let page = fs::read_to_string(&index).unwrap();
     assert!(page.contains("Total for all purchases"));
+    let xml = p.dir.join("build/doc/xml/index.xml");
+    let previous = fs::read(&xml).unwrap();
+    p.write(
+        "src/libs/money/money.hpp",
+        "int renamed_total(int price);\n",
+    );
+    let error = p.fails(&args);
+    assert!(
+        error.contains("total") && error.contains("sphinx-build"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(&index).unwrap(), page);
+    assert_eq!(fs::read(&xml).unwrap(), previous);
+    p.write("src/libs/money/money.hpp", HEADER);
     p.write("docs/conf.py", "raise RuntimeError('broken config')\n");
     assert!(p.fails(&args).contains("sphinx-build"));
     assert_eq!(fs::read_to_string(index).unwrap(), page);

@@ -399,8 +399,12 @@ Checkout
 ```
 
 Run `easypp doc --config docs/conf.py`. Easypp gives Sphinx the path to
-the new XML for this run. Each successful invocation replaces only the selected site.
-A generator failure or an empty Doxygen index leaves the previous site in place.
+the new XML for this run. Easypp passes `-W` to Sphinx so warnings, including
+a Breathe reference to a renamed or missing function, fail the build. Fix the
+reference or configure intentional warning suppressions in `conf.py`.
+
+Each successful invocation replaces only the selected site. A generator
+failure or an empty Doxygen index leaves the previous HTML and XML in place.
 `easypp clean` removes both sites.
 
 ### Project catalog
