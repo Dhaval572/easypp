@@ -194,7 +194,7 @@ pub(super) fn resolve(
             for module in visible {
                 let reject =
                     |why: &str| trace(format_args!("rejecting {module} for {label}: {why}"));
-                let proposed = match active.load(lmod, module, true) {
+                let proposed = match active.load(lmod, &[module], true) {
                     Ok(env) => env,
                     Err(reason) => {
                         reject(&reason);
@@ -277,7 +277,7 @@ pub(super) fn resolve(
                     let proposed = active
                         .clone()
                         .use_first(lmod, &easybuild.module_path())?
-                        .load(lmod, &recipe.module, false)?;
+                        .load(lmod, &[&recipe.module], false)?;
                     let (found, details) =
                         probe(&proposed, &missing, Some((index, &recipe.module)))?;
                     if !found.contains(&index) {

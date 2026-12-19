@@ -187,6 +187,56 @@ esac
 }
 
 #[test]
+fn lmod_replays_missing_modules_together_and_discards_partial_changes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("lmod-stack");
+    p.write("src/bin/check.c", "")
+        .write(
+            "easypp.conf",
+            "[environment.hpc.lmod]\nmodules = ['base/1', 'mpi/2', 'io/3']\n",
+        )
+        .write(
+            "lmod",
+            r#"#!/bin/sh
+set -eu
+echo "$*" >> calls
+case "$*" in
+    'bash load mpi/2 io/3')
+        if test -f partial; then
+            echo 'export LOADEDMODULES=base/1:mpi/2'
+        else
+            echo 'export LOADEDMODULES=base/1:mpi/2:io/3'
+        fi ;;
+    'bash load mpi/2'|'bash load io/3')
+        echo "export LOADEDMODULES=$LOADEDMODULES:$3" ;;
+    *) exit 1 ;;
+esac
+"#,
+        );
+    fs::set_permissions(p.dir.join("lmod"), fs::Permissions::from_mode(0o755)).unwrap();
+    let install = || {
+        p.write("calls", "");
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .args(["deps", "install", "--environment", "hpc"])
+            .env("LMOD_CMD", p.dir.join("lmod"))
+            .env("LOADEDMODULES", "base/1")
+            .env("EASYBUILD_PREFIX", p.dir.join("empty"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        fs::read_to_string(p.dir.join("calls")).unwrap()
+    };
+    assert_eq!(install(), "bash load mpi/2 io/3\n");
+    p.write("partial", "");
+    assert_eq!(
+        install(),
+        "bash load mpi/2 io/3\nbash load mpi/2\nbash load io/3\n"
+    );
+}
+
+#[test]
 fn saves_and_replays_hpc_module_choices() {
     use std::os::unix::fs::PermissionsExt;
 

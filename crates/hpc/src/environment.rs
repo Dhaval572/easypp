@@ -56,7 +56,7 @@ impl Environment {
         self.apply(lmod, [OsStr::new("use"), path.as_os_str()], false)
     }
 
-    pub fn apply(
+    fn apply(
         &self,
         lmod: &OsStr,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
@@ -137,10 +137,13 @@ impl Environment {
         })
     }
 
-    pub fn load(&self, lmod: &OsStr, name: &str, quiet: bool) -> Result<Self, String> {
-        let next = self.apply(lmod, ["load", name], quiet)?;
-        if !next.loaded().any(|item| item == name) {
-            return Err(format!("{name} is not active after Lmod load"));
+    pub fn load(&self, lmod: &OsStr, names: &[&str], quiet: bool) -> Result<Self, String> {
+        let args = std::iter::once("load").chain(names.iter().copied());
+        let next = self.apply(lmod, args, quiet)?;
+        for &name in names {
+            if !next.loaded().any(|item| item == name) {
+                return Err(format!("{name} is not active after Lmod load"));
+            }
         }
         Ok(next)
     }

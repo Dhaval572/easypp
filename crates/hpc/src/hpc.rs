@@ -11,12 +11,14 @@ impl Config {
         environment: &mut Environment,
         provision_root: Option<&Path>,
     ) -> Result<(), String> {
-        if self
+        let missing: Vec<_> = self
             .lmod
             .modules
             .iter()
-            .all(|name| environment.loaded().any(|item| item == name))
-        {
+            .map(String::as_str)
+            .filter(|name| !environment.loaded().any(|item| item == *name))
+            .collect();
+        if missing.is_empty() {
             return Ok(());
         }
         let lmod = environment
@@ -31,14 +33,24 @@ impl Config {
         {
             prepared = prepared.use_first(&lmod, &path)?;
         }
+        // Avoid one Lmod startup per module on every MPI rank. Retry an
+        // incomplete stack from the original environment to identify the
+        // failing module before considering any EasyBuild installation.
+        if missing.len() > 1 {
+            ui::status("Loading", &missing.join(" "));
+            if let Ok(next) = prepared.load(&lmod, &missing, false) {
+                *environment = next;
+                return Ok(());
+            }
+        }
         let mut ran_install = false;
         let mut active = prepared.clone();
-        for name in &self.lmod.modules {
+        for name in missing {
             if active.loaded().any(|item| item == name) {
                 continue;
             }
             ui::status("Loading", name);
-            active = match active.load(&lmod, name, false) {
+            active = match active.load(&lmod, &[name], false) {
                 Ok(next) => next,
                 Err(error) => {
                     if ran_install || self.easybuild.recipes.is_empty() {
@@ -55,9 +67,8 @@ impl Config {
                     // Run eb with the original toolchain, before any partial replay.
                     let easybuild = EasyBuild::new(&prepared, root)?;
                     ran_install = easybuild.provision(&self.easybuild.recipes, name)?;
-                    active
-                        .use_first(&lmod, &easybuild.module_path())?
-                        .load(&lmod, name, false)?
+                    let available = active.use_first(&lmod, &easybuild.module_path())?;
+                    available.load(&lmod, &[name], false)?
                 }
             };
         }
