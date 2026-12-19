@@ -1376,23 +1376,46 @@ fn experiment_build_work_distinguishes_compiling_reusing_and_relinking() {
         "src/bin/check.c",
         "#include <answer/answer.h>\nint main(void){return answer()!=42;}",
     );
-    let run = || {
-        let id = submit(&p, &["--backend", "local", "--release"]);
+    let start = || submit(&p, &["--backend", "local", "--release"]);
+    let work = |id: String| {
         wait(&p, &id, "COMPLETED");
-        wait_for_idle(&p);
         let report: serde_json::Value =
             serde_json::from_slice(&p.run(&["status", &id, "--json"]).stdout).unwrap();
         report[0]["tasks"][0]["build"]["work"].clone()
     };
-    let first = run();
+    let first = work(start());
+    wait_for_idle(&p);
     assert_eq!(first["compiler_jobs"], 2);
     assert_eq!(first["archives"], 1);
     assert_eq!(first["executable_links"], 1);
-    let cached = run();
+
+    // Queue two independent submissions behind a writer. Only the first
+    // worker to acquire the lock should need to restore the executable.
+    let history = p.dir.join(".easypp-experiments");
+    let cache = cache_dirs(&history).pop().unwrap();
+    let writer = fs::File::open(&cache).unwrap();
+    writer.lock().unwrap();
+    fs::remove_file(cache.join("build/release/bin/check")).unwrap();
+    let jobs = [start(), start()];
+    let since = Instant::now();
+    for id in &jobs {
+        let log = history.join(id).join("main.out");
+        while !fs::read_to_string(&log).is_ok_and(|s| s.contains("Waiting")) {
+            assert!(
+                since.elapsed() < Duration::from_secs(30),
+                "{}",
+                p.ok(&["logs", id])
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert!(p.ok(&["clean", "--unused"]).contains("busy"));
+    drop(writer);
+    let mut results = jobs.map(work);
+    results.sort_by_key(|r| r["executable_links"].as_u64().unwrap());
+    let [cached, relink] = results;
     assert!(cached.as_object().unwrap().values().all(|n| n == 0));
-    let builds = cache_dirs(&p.dir.join(".easypp-experiments"));
-    fs::remove_file(builds[0].join("build/release/bin/check")).unwrap();
-    let relink = run();
+    assert_eq!(cache_dirs(&history), [cache]);
     assert_eq!(relink["compiler_jobs"], 0);
     assert_eq!(relink["archives"], 0);
     assert_eq!(relink["executable_links"], 1);
