@@ -187,34 +187,50 @@ exec "$@"
 }
 
 #[test]
-fn reframe_batch_tests_request_their_own_cpu_count() {
+fn reframe_batch_tests_request_their_own_cpu_count_and_detect_slurm_timeouts() {
     if !have("reframe") {
         return;
     }
     let p = Project::temporary("reframe-batch");
     let site =
         include_str!("../fixtures/mpi-openmp/easypp/allocation.py").replace("'local'", "'slurm'");
-    // Capture the real ReFrame submission script without contacting Slurm.
+    // Slurm can record TIMEOUT with exit code zero. Simulate both sacct
+    // formats (ReFrame 4.11 also asks for the start time).
     p.write("src/tests/serial.c", "int main(void) { return 0; }\n")
         .write("site.py", &site)
         .write(
             "sbatch",
             r#"#!/bin/sh
-if [ "$1" = --version ]; then echo "slurm 25.11.8"; exit 0; fi
-cp "$1" "$EASYPP_PROJECT_ROOT/request.sh"
-exit 1
+case "${0##*/}" in
+    srun) echo "slurm 25.11.8" ;;
+    sbatch)
+        cp "$1" "$EASYPP_PROJECT_ROOT/request.sh"
+        touch rfm_job.out rfm_job.err
+        echo "Submitted batch job 12345" ;;
+    sacct)
+        case "$*" in
+            *start,end*) echo '12345|TIMEOUT|0:0|1700000000|1700000060|node' ;;
+            *) echo '12345|TIMEOUT|0:0|1700000060|node' ;;
+        esac ;;
+esac
 "#,
         );
-    std::os::unix::fs::symlink("sbatch", p.dir.join("srun")).unwrap();
+    for name in ["srun", "sacct", "squeue", "scancel", "scontrol"] {
+        std::os::unix::fs::symlink("sbatch", p.dir.join(name)).unwrap();
+    }
     let out = with_wrapper(&p, "sbatch")
         .env("RFM_CONFIG_FILES", p.dir.join("site.py"))
         .env("RFM_SYSTEM", "allocation:cpu")
         .env("SLURM_CPUS_PER_TASK", "2")
         .env("SLURM_TRES_PER_TASK", "cpu=2")
-        .args(["--backend", "reframe"])
+        .args(["--backend", "reframe", "--results", "results.json"])
         .output()
         .unwrap();
-    assert!(!out.status.success());
+    assert!(!out.status.success(), "{}", text(&out));
+    let results = read_json(p.dir.join("results.json"));
+    assert_eq!(results["tests"][0]["outcome"], "timed_out", "{results}");
+    assert_eq!(results["tests"][0]["reframe"]["job_state"], "TIMEOUT");
+    assert_eq!(results["tests"][0]["reframe"]["result"], "fail");
     let script = fs::read_to_string(p.dir.join("request.sh"))
         .unwrap_or_else(|e| panic!("{e}\n{}", text(&out)));
     assert!(script.contains("#SBATCH --cpus-per-task=1"), "{script}");

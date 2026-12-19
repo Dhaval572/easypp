@@ -61,6 +61,18 @@ class EasyppTest(rfm.RunOnlyRegressionTest):
         if self.job.launcher.registered_name == "srun":
             self.job.launcher.options.extend(["--nodes=1", "--ntasks=1"])
 
+    # ReFrame 4.7 omits this field from the report by default.
+    @loggable
+    @property
+    def job_state(self):
+        return self.job.state if self.job else None
+
     @sanity_function
     def passed(self):
+        # Slurm can record exit code zero even when it killed the job.
+        if self.job.scheduler.registered_name == "slurm":
+            return sn.all([
+                sn.assert_eq(self.job.state, "COMPLETED"),
+                sn.assert_eq(self.job.exitcode, 0),
+            ])
         return sn.assert_eq(self.job.exitcode, 0)

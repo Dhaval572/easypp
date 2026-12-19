@@ -317,6 +317,7 @@ fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestR
             "partition": case["partition"],
             "environment": case["environ"],
             "job_id": case.get("job_id").unwrap_or(&case["jobid"]),
+            "job_state": case["job_state"],
             "perfvalues": case["perfvalues"],
         })),
         outcome,

@@ -298,6 +298,13 @@ step so it runs once even in a multi-node allocation. It receives arguments
 after `--` and uses `--timeout` as its job time limit. A name filter selects
 only portable tests.
 
+Slurm can round a requested limit up to whole minutes. For example, on
+Aion a 20-second request became a one-minute limit. A portable test using
+ReFrame's `slurm` scheduler must reach `COMPLETED` and exit with code zero
+to pass. A job that reaches `TIMEOUT` has `outcome: "timed_out"` even when
+Slurm records exit code zero. The JSON field `reframe.job_state` keeps the
+scheduler state when ReFrame reports it.
+
 For MPI layouts, output checks or performance measurements, add Python
 checks under `easypp/reframe/`. See the [two-node hybrid check](../tests/fixtures/mpi-openmp/easypp/reframe/hybrid.py).
 An unfiltered ReFrame run discovers these files recursively, builds the
