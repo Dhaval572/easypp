@@ -396,7 +396,9 @@ any excerpt ReFrame included in its report.
 
 With `--report`, Easypp records the resolved ReFrame executable, selected
 check files and site configuration files from `RFM_CONFIG_PATH` and
-`RFM_CONFIG_FILES`. It hashes these files before and after compilation.
+`RFM_CONFIG_FILES`. When running project checks, Easypp also includes
+all visible Python sources under `easypp/`, including helpers that a
+check imports dynamically. It hashes these files before and after compilation.
 `--frozen` also compares the recorded `RFM_SYSTEM`, module settings, Python
 search path, Slurm MPI type and OpenMP thread settings. See
 `test_invocation.reframe` in the test build report for the exact values.

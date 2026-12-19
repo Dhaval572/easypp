@@ -430,10 +430,22 @@ fn test_files(root: &Path, checks: &[PathBuf]) -> Result<BTreeMap<String, String
     let mut files = BTreeMap::new();
     let dir = root.join(layout::TESTS_DIR);
     let portable = (checks.is_empty() || dir.exists()).then(|| layout::walk_checked(&dir));
+    // Checks can import helpers dynamically. Include Python files outside
+    // easypp/reframe without executing the checks to discover their imports.
+    let helpers = (!checks.is_empty()).then(|| {
+        let selected = root.join("easypp/reframe");
+        layout::walk_checked(&root.join("easypp")).filter(move |entry| match entry {
+            Ok(path) => {
+                !path.starts_with(&selected) && path.extension().is_some_and(|ext| ext == "py")
+            }
+            Err(_) => true,
+        })
+    });
     for path in portable
         .into_iter()
         .flatten()
         .chain(checks.iter().cloned().map(Ok))
+        .chain(helpers.into_iter().flatten())
     {
         let path = path.map_err(|error| format!("cannot enumerate test files: {error}"))?;
         let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;

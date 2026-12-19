@@ -423,14 +423,17 @@ fn reframe_project_checks_use_the_built_program_and_are_frozen() {
         "src/bin/solver.c",
         "#include <stdio.h>\nint main(void) { puts(\"answer=42\"); return 7; }\n",
     )
+    .write("easypp/solver_helper.py", "expected_answer = 42\n")
     .write(
         file,
-        r#"import os, shlex
+        r#"import os, shlex, sys
 import reframe as rfm
 import reframe.utility.sanity as sn
 from pathlib import Path
 
 Path(os.environ["EASYPP_PROJECT_ROOT"], "imported").touch()
+sys.path.insert(0, os.path.join(os.environ["EASYPP_PROJECT_ROOT"], "easypp"))
+from solver_helper import expected_answer
 
 @rfm.simple_test
 class CheckSolver(rfm.RunOnlyRegressionTest):
@@ -447,7 +450,7 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
 
     @sanity_function
     def answer(self):
-        return sn.all([sn.assert_eq(self.job.exitcode, 7), sn.assert_found("answer=42", self.stdout)])
+        return sn.all([sn.assert_eq(self.job.exitcode, 7), sn.assert_found(f"answer={expected_answer}", self.stdout)])
 "#,
     );
     let list = p.ok(&["test", "--backend", "reframe", "--list"]);
@@ -485,6 +488,17 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     assert!(ok.status.success(), "{}", text(&ok));
     let md = fs::read_to_string(p.dir.join("custom.md")).unwrap();
     assert_eq!(md.contains("Passed (expected failure)"), expected);
+    p.remove("imported");
+    p.write("easypp/solver_helper.py", "expected_answer = 43\n");
+    let changed = run(&frozen);
+    assert!(!changed.status.success(), "{}", text(&changed));
+    assert!(
+        text(&changed).contains("easypp/solver_helper.py"),
+        "{}",
+        text(&changed)
+    );
+    assert!(!p.exists("imported"));
+    p.write("easypp/solver_helper.py", "expected_answer = 42\n");
     p.write("src/tests/serial.c", "int main(void) { return 0; }\n");
     let other = "easypp/reframe/other.py";
     let check = fs::read_to_string(p.dir.join(file))
