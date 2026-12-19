@@ -284,7 +284,9 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
     p.write("easypp.conf", &recorded.replace("pmix_v6", "pmix_v99"));
     let unavailable = run(true, &["run", "--release", "parallel"]);
     assert!(
-        !unavailable.status.success() && text(&unavailable).contains("pmix_v99"),
+        !unavailable.status.success()
+            && text(&unavailable).contains("pmix_v99")
+            && text(&unavailable).contains("[environment.hpc.slurm]"),
         "{}",
         text(&unavailable)
     );

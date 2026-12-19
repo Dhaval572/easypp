@@ -500,7 +500,7 @@ fn plan_path(root: &Path, phase: &str) -> Result<Option<PathBuf>, String> {
 
 // Query Slurm without creating a job step. Some versions list PMIx versions
 // on a separate line on stderr, alongside the unversioned plugin.
-fn mpi_plugin(configured: Option<&str>) -> Result<String, String> {
+fn mpi_plugin(configured: Option<&str>, environment: Option<&str>) -> Result<String, String> {
     let output = Command::new("srun")
         .arg("--mpi=list")
         .env_remove("SLURM_MPI_TYPE")
@@ -521,7 +521,15 @@ fn mpi_plugin(configured: Option<&str>) -> Result<String, String> {
     let requested = configured.filter(|v| *v != "auto").or(inherited
         .as_deref()
         .filter(|v| !v.is_empty() && *v != "auto"));
-    choose_plugin(requested, &listing)
+    choose_plugin(requested, &listing).map_err(|error| {
+        let setting = match environment {
+            Some(name) if name != "local" => {
+                format!("mpi under [environment.{name}.slurm] in easypp.conf")
+            }
+            _ => "SLURM_MPI_TYPE".to_owned(),
+        };
+        format!("{error} Choose a plugin from srun --mpi=list and set {setting}.")
+    })
 }
 
 fn choose_plugin(requested: Option<&str>, listing: &str) -> Result<String, String> {
@@ -534,10 +542,14 @@ fn choose_plugin(requested: Option<&str>, listing: &str) -> Result<String, Strin
     };
     let plugin = match requested {
         Some(name) if !matches!(name, "none" | "list") && available(name) => name,
-        Some(name) => return Err(format!("Slurm MPI plugin {name} is unavailable for MPI launch. Check srun --mpi=list and [slurm] mpi.")),
+        Some(name) => {
+            return Err(format!(
+                "Slurm MPI plugin {name} is unavailable for MPI launch."
+            ));
+        }
         None if available("pmix") => "pmix",
         None if available("pmi2") => "pmi2",
-        None => return Err("Slurm lists neither pmix nor pmi2. Choose a plugin from srun --mpi=list in [slurm] mpi.".into()),
+        None => return Err("Slurm lists neither pmix nor pmi2.".into()),
     };
     Ok(plugin.to_owned())
 }
@@ -618,7 +630,7 @@ pub fn run(
     let cpus = cpus_per_task();
     // New builds need the plugin for MPI discovery. Array tasks reusing a
     // serial plan can skip srun --mpi=list entirely.
-    let mpi_type = std::cell::LazyCell::new(|| mpi_plugin(profile.mpi.as_deref()));
+    let mpi_type = std::cell::LazyCell::new(|| mpi_plugin(profile.mpi.as_deref(), environment));
     {
         // Only a new execution class needs a build. Release the lock before
         // launching so independently scheduled array tasks can overlap.

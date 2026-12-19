@@ -165,29 +165,28 @@ impl Config {
         config.validate().map_err(|e| format!("{source}: {e}"))
     }
 
-    fn validate(self) -> Result<Self, String> {
-        let mut config = self;
-        for name in &config.lmod.modules {
+    fn validate(mut self) -> Result<Self, String> {
+        for name in &self.lmod.modules {
             if !valid_name(name) || !name.contains('/') {
                 return Err(format!("invalid Lmod module name {name:?}"));
             }
         }
-        for recipe in &config.easybuild.recipes {
+        for recipe in &self.easybuild.recipes {
             if !valid_name(recipe) || recipe.contains('/') || !recipe.ends_with(".eb") {
                 return Err(format!("invalid EasyBuild recipe {recipe:?}"));
             }
         }
-        if !config.easybuild.recipes.is_empty() && config.lmod.modules.is_empty() {
+        if !self.easybuild.recipes.is_empty() && self.lmod.modules.is_empty() {
             return Err("list the modules produced by EasyBuild recipes in lmod.modules".into());
         }
-        if let Some(profile) = &config.slurm {
+        if let Some(profile) = &self.slurm {
             profile.validate()?;
         }
-        for entries in [&mut config.lmod.modules, &mut config.easybuild.recipes] {
+        for entries in [&mut self.lmod.modules, &mut self.easybuild.recipes] {
             let mut seen = HashSet::new();
             entries.retain(|entry| seen.insert(entry.clone()));
         }
-        Ok(config)
+        Ok(self)
     }
 }
 
@@ -199,7 +198,7 @@ impl Profile {
             ("cpus_per_task", self.cpus_per_task),
         ] {
             if value == 0 {
-                return Err(format!("[slurm] {name} must be positive"));
+                return Err(format!("slurm.{name} must be positive"));
             }
         }
         for (name, value) in [
@@ -217,16 +216,16 @@ impl Profile {
                 .as_ref()
                 .is_some_and(|value| value.trim().is_empty() || value.contains(['\0', '\n', '\r']))
             {
-                return Err(format!("invalid [slurm] {name}"));
+                return Err(format!("invalid slurm.{name}"));
             }
         }
         let required = self
             .tasks_per_node
             .checked_mul(self.gpus_per_task)
-            .ok_or_else(|| "[slurm] exceeds the per-node GPU count limit".to_owned())?;
+            .ok_or_else(|| "slurm.tasks_per_node times slurm.gpus_per_task exceeds the per-node GPU count limit".to_owned())?;
         if self.gpus_per_node != 0 && required > self.gpus_per_node {
             return Err(format!(
-                "[slurm] gpus_per_node cannot supply {required} GPUs per node requested via gpus_per_task"
+                "slurm.gpus_per_node cannot supply {required} GPUs per node requested via gpus_per_task"
             ));
         }
         self.tasks().map(|_| ())
@@ -234,7 +233,7 @@ impl Profile {
 
     pub(super) fn tasks(&self) -> Result<u32, String> {
         self.nodes.checked_mul(self.tasks_per_node).ok_or_else(|| {
-            "[slurm] nodes times tasks_per_node exceeds the task count limit".to_owned()
+            "slurm.nodes times slurm.tasks_per_node exceeds the task count limit".to_owned()
         })
     }
 }
