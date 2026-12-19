@@ -400,15 +400,20 @@ pub fn cancel(id: &str) -> Result<ExitCode, String> {
 
 pub fn logs(id: Option<&str>, submission: Option<&str>) -> Result<ExitCode, String> {
     let root = project()?;
-    let path = if let Some(job) = id.filter(|s| !s.starts_with(LOCAL)) {
+    let slurm_id = id.filter(|s| !s.starts_with(LOCAL));
+    let path = if let Some(job) = slurm_id {
         history::slurm_log(&root, job, submission)?
     } else if submission.is_some() {
         return Err("--submission requires a Slurm job ID".into());
     } else {
         latest_log(&root, id).map_err(|e| e.to_string())?
     };
-    let mut log = generated::open_generated(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut log = generated::open_generated(&path).map_err(|e| {
+        if let Some(job) = slurm_id && e.kind() == io::ErrorKind::NotFound {
+            return format!("No log found for Slurm job {job}. Output may be unavailable until it starts. Check `easypp status {job}`.");
+        }
+        format!("cannot read {}: {e}", path.display())
+    })?;
     io::copy(&mut log, &mut io::stdout().lock()).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }

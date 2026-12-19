@@ -891,7 +891,9 @@ echo "123;$SITE"
             assert_eq!(content, fs::read_to_string(log).unwrap());
             contents.push(content);
         } else {
-            p.fails(&args);
+            let missing = p.fails(&args);
+            assert!(missing.contains("easypp status 123"), "{missing}");
+            assert!(!missing.contains("old log"));
             // A job queued by an older binary still writes to the checkout.
             let mut legacy = row["submission"].clone();
             legacy.as_object_mut().unwrap().remove("submission_logs");
@@ -1108,6 +1110,11 @@ exec "$@"
         log("102_0")
     );
     assert_eq!(result.stdout, b"102\n");
+    let array = p.fails(&["logs", "102"]);
+    assert!(array.contains("easypp logs 102_0"), "{array}");
+    for id in ["101_0", "102_3"] {
+        assert!(p.fails(&["logs", id]).contains("unknown task"));
+    }
     // Only the two builds need to choose a plugin for dependency discovery.
     // Tasks 102 and 103 reuse the serial launch plan.
     assert_eq!(

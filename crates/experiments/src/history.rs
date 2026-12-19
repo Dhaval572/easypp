@@ -10,6 +10,22 @@ impl Job {
         self.build_job_id
             .is_some_and(|build| build.to_string() == id)
     }
+
+    fn slurm_task(&self, id: &str, preparation: bool) -> io::Result<Option<u32>> {
+        let Some((parent, task)) = id.split_once('_') else {
+            return Ok(None);
+        };
+        let index = task.parse().map_err(io::Error::other)?;
+        if !preparation
+            && let Some(spec) = &self.array
+            && Array::contains(spec, index)?
+        {
+            return Ok(Some(index));
+        }
+        Err(io::Error::other(format!(
+            "unknown task {id} for recorded Slurm job {parent}"
+        )))
+    }
 }
 
 pub(super) fn records(
@@ -121,7 +137,18 @@ pub(super) fn slurm_log(
     match jobs.as_slice() {
         [] => Ok(slurm::log_path(root, id)),
         [(dir, job, preparation)] => {
-            let index = id.split_once('_').and_then(|(_, n)| n.parse().ok());
+            let index = job
+                .slurm_task(id, *preparation)
+                .map_err(|e| e.to_string())?;
+            if let (false, None, Some(spec)) = (*preparation, index, &job.array) {
+                let first = Array::first_index(spec).map_err(|e| e.to_string())?;
+                let selector = submission
+                    .map(|s| format!(" --submission {s}"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "Slurm array {id} has a log per task. Try `easypp logs {id}_{first}{selector}`."
+                ));
+            }
             let base = if *preparation {
                 dir.join("prepare")
             } else {
@@ -154,10 +181,6 @@ pub(super) fn slurm_log(
 }
 
 pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
-    let (parent, index) = match id.split_once('_') {
-        Some((job, task)) => (job, Some(task.parse::<u32>().map_err(io::Error::other)?)),
-        None => (id, None),
-    };
     let mut jobs = slurm_jobs(root, id)?.into_iter();
     let Some((dir, job, preparation)) = jobs.next() else {
         return Ok(());
@@ -170,11 +193,7 @@ pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
     if job.restored {
         return Err(io::Error::other("cannot cancel a restored experiment"));
     }
-    if index.is_some() && (preparation || tasks(&job, None)?.binary_search(&index).is_err()) {
-        return Err(io::Error::other(format!(
-            "unknown task {id} for recorded Slurm job {parent}"
-        )));
-    }
+    let index = job.slurm_task(id, preparation)?;
     let mut expected = if preparation {
         job.build_cluster
     } else {

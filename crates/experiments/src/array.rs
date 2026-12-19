@@ -46,9 +46,15 @@ impl Array {
         Ok(index)
     }
 
-    // Submission already checked for duplicates. A worker only needs to
-    // check its own index, without expanding a potentially large array.
-    fn contains(spec: &str, index: u32) -> io::Result<bool> {
+    // Recorded arrays have already been checked for duplicates. Looking
+    // up one task should not require expanding the entire array.
+    pub(super) fn first_index(spec: &str) -> io::Result<u32> {
+        let mut first = u32::MAX;
+        Self::ranges(spec, |start, _, _| first = first.min(start))?;
+        Ok(first)
+    }
+
+    pub(super) fn contains(spec: &str, index: u32) -> io::Result<bool> {
         let mut found = false;
         Self::ranges(spec, |start, end, step| {
             found |= (start..=end).contains(&index) && (index - start).is_multiple_of(step);
@@ -98,6 +104,7 @@ impl Array {
 
 #[test]
 fn bounded_ranges() {
+    assert_eq!(Array::first_index("9,2-6:2%1").unwrap(), 2);
     assert_eq!(
         Array::parse(Some("9,0-5:2%1")).unwrap().tasks,
         [Some(0), Some(2), Some(4), Some(9)]
