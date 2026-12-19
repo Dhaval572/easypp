@@ -391,6 +391,9 @@ fn transact(
             .ok_or_else(|| io::Error::other("installation journal disappeared"))?;
         let id = fstat(&journal)?.st_ino;
         check_staging_names(root, id, &records)?;
+        if is_gpfs(root)? {
+            save(&journal, "mount", &Mount::read(root)?)?;
+        }
         save(&journal, "plan", &records)?;
         publish(root, &journal, id, &planned, registry, owner, cancelled)
     })();
@@ -406,6 +409,31 @@ fn transact(
         )));
     }
     result
+}
+
+// GPFS can assign different Linux device numbers to the same filesystem
+// on different nodes. Translate only identities from the prefix's own mount.
+#[derive(Deserialize, Serialize)]
+struct Mount {
+    device: u64,
+    fsid: u64,
+}
+
+impl Mount {
+    fn read(root: &File) -> io::Result<Self> {
+        Ok(Self {
+            device: fstat(root)?.st_dev,
+            fsid: rustix::fs::fstatvfs(root)?.f_fsid,
+        })
+    }
+
+    fn recovery_devices(self, root: &File) -> io::Result<(u64, u64)> {
+        let current = Self::read(root)?;
+        if self.fsid != current.fsid || (self.fsid == 0 && self.device != current.device) {
+            return Err(io::Error::other("installation journal filesystem mismatch"));
+        }
+        Ok((self.device, current.device))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -429,9 +457,15 @@ struct FileVersion {
 }
 
 impl Identity {
-    fn matches_published(self, current: Self) -> bool {
+    fn matches_published(self, current: Self, devices: Option<(u64, u64)>) -> bool {
         // Older journals recorded only device and inode.
-        self.device == current.device
+        let same_mount = match devices {
+            Some((saved, local)) if self.device == saved || current.device == local => {
+                self.device == saved && current.device == local
+            }
+            _ => self.device == current.device,
+        };
+        same_mount
             && self.inode == current.inode
             && (self.version.is_none() || self.version == current.version)
     }
@@ -800,6 +834,9 @@ fn recover(root: &File) -> io::Result<()> {
     let id = fstat(&journal)?.st_ino;
     if let Some(records) = load::<Vec<Record>>(&journal, "plan")? {
         let ready = load::<Vec<Option<Identity>>>(&journal, "ready")?;
+        let devices = load::<Mount>(&journal, "mount")?
+            .map(|mount| mount.recovery_devices(root))
+            .transpose()?;
         if ready
             .as_ref()
             .is_some_and(|staged| staged.len() != records.len())
@@ -817,8 +854,9 @@ fn recover(root: &File) -> io::Result<()> {
             if let Some(ready) = &ready {
                 let name = path.file_name().unwrap();
                 let current = file_stat(&dir, name)?.map(Identity::from);
-                let matches =
-                    |saved: Identity| current.is_some_and(|now| saved.matches_published(now));
+                let matches = |saved: Identity| {
+                    current.is_some_and(|now| saved.matches_published(now, devices))
+                };
                 if ready[index].is_none() {
                     if let Some(saved) = file_stat(&dir, &backup)? {
                         // An interrupted link/unlink can leave both names for the
@@ -854,7 +892,7 @@ fn recover(root: &File) -> io::Result<()> {
             remove_file(&dir, &backup)?;
         }
     }
-    for filename in ["plan", "ready", "committed", "draft"] {
+    for filename in ["plan", "ready", "committed", "draft", "mount"] {
         remove_file(&journal, filename)?;
     }
     unlinkat(root, JOURNAL, AtFlags::REMOVEDIR)?;

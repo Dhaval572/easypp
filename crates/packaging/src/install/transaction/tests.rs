@@ -198,11 +198,7 @@ fn interrupted_upgrade_keeps_both_a_post_publication_edit_and_the_backup() {
     assert_rolled_back(prefix);
 }
 
-#[test]
-#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
-fn next_install_recovers_a_partially_published_transaction() {
-    let (temp, owner) = fixture();
-    let prefix = temp.path();
+fn interrupt_upgrade(prefix: &Path, owner: u32) {
     let added = prefix.join("bin/added");
     let result = std::panic::catch_unwind(|| {
         upgrade(prefix, owner, || {
@@ -218,6 +214,43 @@ fn next_install_recovers_a_partially_published_transaction() {
         "updated build"
     );
     assert!(added.is_file());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn recovery_accepts_a_new_device_number_only_for_the_same_filesystem() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    interrupt_upgrade(prefix, owner);
+    let journal = prefix.join(JOURNAL);
+    let mut mount = Mount::read(&File::open(prefix).unwrap()).unwrap();
+    mount.device ^= 1;
+    let ready = journal.join("ready");
+    let mut entries: Vec<Identity> = serde_json::from_slice(&fs::read(&ready).unwrap()).unwrap();
+    for entry in &mut entries {
+        entry.device = mount.device;
+    }
+    fs::write(ready, serde_json::to_vec(&entries).unwrap()).unwrap();
+    let save_mount = |value: &Mount| {
+        fs::write(journal.join("mount"), serde_json::to_vec(value).unwrap()).unwrap();
+    };
+    mount.fsid ^= 1;
+    save_mount(&mount);
+    let error = recover_pending(None, prefix).unwrap_err();
+    assert!(error.to_string().contains("filesystem mismatch"));
+    assert!(prefix.join("bin/added").is_file());
+    mount.fsid ^= 1;
+    save_mount(&mount);
+    recover_pending(None, prefix).unwrap();
+    assert_rolled_back(prefix);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn next_install_recovers_a_partially_published_transaction() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    interrupt_upgrade(prefix, owner);
 
     // Simulate recovery after upgrading from the device/inode-only journal.
     let ready = prefix.join(JOURNAL).join("ready");
