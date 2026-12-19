@@ -21,7 +21,12 @@ pub(crate) use self::plan::{gen_dir, lib_key, target_key};
 use crate::hints;
 use crate::project::{BuildInputs, Library, Project, Target};
 use easypp_core::{
-    generated, layout::ExecutableSelection, options::Options, process, source::Lang, toolchain, ui,
+    generated,
+    layout::{ExecutableSelection, NameFilter},
+    options::Options,
+    process,
+    source::Lang,
+    toolchain, ui,
 };
 use easypp_deps::system::SysDep;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -557,10 +562,10 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             "gen/libs",
             "gen/share",
         ];
-        if project.executables.binaries && project.executables.name.is_none() {
+        if project.executables.binaries && project.executables.filter == NameFilter::All {
             directories.extend(["bin", "obj/bin", "obj/gen/bin", "gen/bin"]);
         }
-        if project.executables.tests && project.executables.name.is_none() {
+        if project.executables.tests && project.executables.filter == NameFilter::All {
             directories.extend(["tests", "obj/tests", "obj/gen/tests", "gen/tests"]);
         }
         directories

@@ -44,6 +44,34 @@ fn list_tests_previews_the_filter_without_preparing_a_build() {
 }
 
 #[test]
+fn test_filter_limits_discovery_and_preserves_unselected_tests() {
+    let p = Project::temporary("test-filter");
+    let source = "int main(void) { return 0; }\n";
+    p.write("src/tests/extra.c", source);
+    p.ok(&["build", "--tests", "--release"]);
+    p.write("src/tests/extra.cpp", source)
+        .write("src/tests/first_score.c", source)
+        .write("src/tests/score_two/main.c", source);
+    assert_eq!(
+        p.ok(&["test", "score", "--list"]).trim(),
+        "first_score\nscore_two"
+    );
+    let result = p.ok(&["test", "score", "--release", "--report"]);
+    assert!(result.contains("2 passed"), "{result}");
+    assert!(p.exists("build/release/tests/extra"));
+    let database = fs::read_to_string(p.dir.join("compile_commands.json")).unwrap();
+    assert!(database.contains("src/tests/extra.c"));
+    let report = read_json(p.dir.join("build/release/test-build-report.json"));
+    assert_eq!(report["tests"].as_array().unwrap().len(), 2);
+    for args in [&["test", "extra", "--list"][..], &["test", "--release"]] {
+        assert!(
+            p.fails(args)
+                .contains("would both produce an executable named 'extra'")
+        );
+    }
+}
+
+#[test]
 fn build_selects_libraries_programs_and_tests_without_running_them() {
     let p = Project::temporary("build-selection");
     p.write("src/firmware/unknown/placeholder.txt", "");

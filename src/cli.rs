@@ -1,7 +1,7 @@
 use clap::{
     Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind, value_parser,
 };
-use easypp_core::{cross, options::Options};
+use easypp_core::{cross, layout::NameFilter, options::Options};
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -510,7 +510,7 @@ pub struct TestArgs {
     pub backend: Option<String>,
     #[command(flatten)]
     pub environment: ReportArgs,
-    /// Select matching test executables and skip project ReFrame checks.
+    /// Select test names containing FILTER and skip project ReFrame checks.
     pub filter: Option<String>,
     /// List matching executables and ReFrame check paths without building.
     #[arg(long, conflicts_with_all = ["report", "frozen", "timeout", "results", "args"])]
@@ -558,10 +558,10 @@ impl TestArgs {
         Ok(Some(checks))
     }
 
-    pub fn matches(&self, name: &str) -> bool {
+    pub fn name_filter(&self) -> NameFilter {
         self.filter
-            .as_deref()
-            .is_none_or(|filter| name.contains(filter))
+            .clone()
+            .map_or(NameFilter::All, NameFilter::Contains)
     }
 
     pub fn no_matches(&self) -> String {

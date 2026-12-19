@@ -20,7 +20,7 @@ use crate::{
 };
 use easypp_core::{
     layout::{
-        BIN_DIR, ExecutableSelection, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR,
+        BIN_DIR, ExecutableSelection, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, NameFilter, TESTS_DIR,
         THIRDPARTY_DIR, sorted_entries, walk,
     },
     options::Options,
@@ -465,7 +465,7 @@ fn discover(
         if enabled {
             collect_targets(
                 kind,
-                executables.name.as_deref(),
+                &executables.filter,
                 &generated,
                 &configuration.exclude,
                 Path::new(""),
@@ -827,7 +827,7 @@ fn component_files(
 
 fn collect_targets(
     kind: Kind,
-    selected: Option<&str>,
+    filter: &NameFilter,
     generated: &Generated,
     exclude: &[project_config::SourcePattern],
     root: &Path,
@@ -844,7 +844,7 @@ fn collect_targets(
         let Some(name) = executable_name(&entry) else {
             continue;
         };
-        if selected.is_some_and(|selected| selected != name) {
+        if !filter.matches(&name) {
             continue;
         }
         let relative = entry.strip_prefix(root).unwrap_or(&entry);
@@ -890,12 +890,12 @@ fn collect_targets(
     Ok(targets)
 }
 
-pub fn test_names(root: &Path, opts: &Options) -> Result<Vec<String>, String> {
+pub fn test_names(root: &Path, opts: &Options, filter: &NameFilter) -> Result<Vec<String>, String> {
     let generated = generator_hook::declared_files(root, opts)?;
     let configuration = project_config::read(root)?;
     Ok(collect_targets(
         Kind::Test,
-        None,
+        filter,
         &generated,
         &configuration.exclude,
         root,

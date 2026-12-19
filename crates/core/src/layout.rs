@@ -24,17 +24,35 @@ pub(crate) struct ProjectLock {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NameFilter {
+    #[default]
+    All,
+    Exact(String),
+    Contains(String),
+}
+
+impl NameFilter {
+    pub fn matches(&self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Exact(selected) => selected == name,
+            Self::Contains(filter) => name.contains(filter),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ExecutableSelection {
     pub binaries: bool,
     pub tests: bool,
-    pub name: Option<String>,
+    pub filter: NameFilter,
 }
 
 impl ExecutableSelection {
     pub const ALL: Self = Self {
         binaries: true,
         tests: true,
-        name: None,
+        filter: NameFilter::All,
     };
 
     fn choices(&self) -> [(bool, &'static str); 2] {
@@ -51,11 +69,11 @@ impl ExecutableSelection {
             if !enabled {
                 return false;
             }
-            if let Some(name) = &self.name
+            if self.filter != NameFilter::All
                 && let Some(entry) = path.iter().next()
             {
                 return crate::source::executable_name(&root.join(dir).join(entry))
-                    .is_none_or(|found| found == *name);
+                    .is_none_or(|found| self.filter.matches(&found));
             }
         }
         true

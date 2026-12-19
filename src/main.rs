@@ -18,7 +18,7 @@ use easypp_build::{
 };
 use easypp_core::{
     cross,
-    layout::{self, BIN_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR},
+    layout::{self, BIN_DIR, ExecutableSelection, LIBS_DIR, NameFilter, TESTS_DIR},
     options::Options,
     process, project_config, source, toolchain, ui,
 };
@@ -176,8 +176,7 @@ fn run_action(
             project_config::select_environment(&root, build.environment.as_deref(), false)?;
         let mut opts = Options::try_from(build)?;
         opts.environment = environment;
-        let mut names = project::test_names(&root, &opts)?;
-        names.retain(|name| args.matches(name));
+        let mut names = project::test_names(&root, &opts, &args.name_filter())?;
         if let Some(checks) = args.reframe(&root, &opts)? {
             names.extend(
                 checks
@@ -377,20 +376,21 @@ fn run_action(
         Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
             binaries,
             tests: test,
-            name: None,
+            filter: NameFilter::All,
         },
-        Actions::Test(_) => ExecutableSelection {
+        Actions::Test(ref args) => ExecutableSelection {
             binaries: reframe.as_ref().is_some_and(|files| !files.is_empty()),
             tests: true,
-            name: None,
+            filter: args.name_filter(),
         },
         Actions::Run {
             program: ref args, ..
         }
         | Actions::Debug(ref args) => {
-            let test = if debug && let Some(name) = &args.name {
+            let filter = args.name.clone().map_or(NameFilter::All, NameFilter::Exact);
+            let test = if debug && args.name.is_some() {
                 let config = project_config::read(&root)?;
-                !source::target_files(&root.join(BIN_DIR), Some(name))
+                !source::target_files(&root.join(BIN_DIR), &filter)
                     .iter()
                     .any(|entry| {
                         let relative = entry.strip_prefix(&root).unwrap_or(entry);
@@ -404,7 +404,7 @@ fn run_action(
             ExecutableSelection {
                 binaries: !test,
                 tests: test,
-                name: args.name.clone(),
+                filter,
             }
         }
         _ => ExecutableSelection::ALL,
@@ -450,7 +450,7 @@ fn run_action(
             userspace: program.as_ref().map(|name| ExecutableSelection {
                 binaries: true,
                 tests: false,
-                name: Some(name.clone()),
+                filter: NameFilter::Exact(name.clone()),
             }),
             firmware: false,
             kernel: true,
@@ -923,11 +923,7 @@ fn run_tests(
     expected: Option<serde_json::Value>,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
-    let mut targets: Vec<_> = project
-        .tests
-        .iter()
-        .filter(|test| args.matches(&test.name))
-        .collect();
+    let mut targets: Vec<_> = project.tests.iter().collect();
     let project_checks = reframe.is_some_and(|files| !files.is_empty());
     if targets.is_empty() && !project_checks {
         if reframe.is_some() {

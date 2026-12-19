@@ -1,7 +1,9 @@
 //! Source classification and lightweight scanning for project conventions.
 
 use crate::cond::Conditions;
-use crate::layout::{ExecutableSelection, LIBS_DIR, THIRDPARTY_DIR, sorted_entries, walk};
+use crate::layout::{
+    ExecutableSelection, LIBS_DIR, NameFilter, THIRDPARTY_DIR, sorted_entries, walk,
+};
 use crate::project_config::{Configuration, excluded};
 use std::collections::BTreeSet;
 use std::fs;
@@ -169,13 +171,13 @@ pub fn executable_name(entry: &Path) -> Option<String> {
     Some(name.to_string_lossy().into_owned())
 }
 
-pub fn target_files(dir: &Path, name: Option<&str>) -> Vec<PathBuf> {
-    let Some(name) = name else {
+pub fn target_files(dir: &Path, filter: &NameFilter) -> Vec<PathBuf> {
+    if filter == &NameFilter::All {
         return walk(dir);
-    };
+    }
     sorted_entries(dir)
         .into_iter()
-        .filter(|entry| executable_name(entry).as_deref() == Some(name))
+        .filter(|entry| executable_name(entry).is_some_and(|name| filter.matches(&name)))
         .flat_map(|entry| {
             if entry.is_dir() {
                 walk(&entry)
@@ -219,7 +221,7 @@ pub fn project_dependencies(
         .chain(
             executables
                 .directories()
-                .flat_map(|dir| target_files(&root.join(dir), executables.name.as_deref())),
+                .flat_map(|dir| target_files(&root.join(dir), &executables.filter)),
         )
         .filter(|file| !excluded(&config.exclude, file.strip_prefix(root).unwrap_or(file)));
 
@@ -357,6 +359,28 @@ mod tests {
         assert_eq!(scan().headers, BTreeSet::from(["local.h".into()]));
         fs::write(libs.join("two/local.h"), "").unwrap();
         assert!(scan().headers.is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn dependency_discovery_uses_the_test_name_filter() {
+        let project = tempfile::tempdir().unwrap();
+        let tests = project.path().join(crate::layout::TESTS_DIR);
+        fs::create_dir_all(tests.join("score_group")).unwrap();
+        fs::write(tests.join("score_group/main.c"), "#include <group.h>\n").unwrap();
+        fs::write(tests.join("first_score.c"), "#include <first.h>\n").unwrap();
+        fs::write(tests.join("other.cu"), "#include <cuda_runtime.h>\n").unwrap();
+        let selection = ExecutableSelection {
+            tests: true,
+            filter: NameFilter::Contains("score".into()),
+            ..Default::default()
+        };
+        let deps = project_dependencies(project.path(), &selection, &Configuration::default());
+        assert_eq!(
+            deps.headers,
+            BTreeSet::from(["first.h".into(), "group.h".into()])
+        );
+        assert!(!deps.uses_cuda);
     }
 
     #[test]

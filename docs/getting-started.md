@@ -46,7 +46,9 @@ command, rerun it with `--verbose`.
 
 Use `easypp test --list` to see the test executables without compiling.
 `easypp test score --list` previews the same name filter used by
-`easypp test score`.
+`easypp test score`. Both commands select tests whose executable names contain
+`score`. Easypp skips the other test targets during dependency discovery and
+runs generator jobs only for selected components and project libraries.
 
 Use `easypp build --tests` to compile test executables for a later run.
 This also works with cross-compilation.

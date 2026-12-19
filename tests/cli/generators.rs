@@ -584,6 +584,7 @@ fn lists_generated_tests_without_running_generation_jobs() {
         return;
     }
     let project = Project::temporary("list-generated-tests");
+    project.write("src/tests/unrelated/.keep", "");
     project.write("src/tests/generated/.keep", "").write(
         "easypp/generate.py",
         r#"import json
@@ -592,14 +593,25 @@ import sys
 
 if sys.argv[1] == "plan":
     print(json.dumps([{"name": "test", "component": "src/tests/generated",
+                       "outputs": ["main.cpp"]},
+                      {"name": "other", "component": "src/tests/unrelated",
                        "outputs": ["main.cpp"]}]))
 else:
+    assert sys.argv[2] == "test", "ran an unrelated job"
     (Path(sys.argv[3]) / "main.cpp").write_text("int main() {}\n")
 "#,
     );
-    assert_eq!(project.ok(&["test", "--list"]).trim(), "generated");
+    assert_eq!(
+        project.ok(&["test", "--list"]).trim(),
+        "generated\nunrelated"
+    );
+    assert_eq!(project.ok(&["test", "gen", "--list"]).trim(), "generated");
     assert!(!project.exists("build"));
-    assert!(project.ok(&["test", "--release"]).contains("1 passed"));
+    assert!(
+        project
+            .ok(&["test", "gen", "--release"])
+            .contains("1 passed")
+    );
 }
 
 #[test]
