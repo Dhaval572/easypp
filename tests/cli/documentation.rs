@@ -121,7 +121,7 @@ fn doxygen_extracts_cuda_and_template_sources_without_compiling() {
         return;
     }
     let p = Project::temporary("doc-extensions");
-    let extensions = ["cu", "cuh", "tcc", "tpp"];
+    let extensions = ["cu", "cuh", "inc", "inl", "ipp", "tcc", "tpp"];
     for ext in extensions {
         p.write(
             &format!("src/libs/math/sample.{ext}"),
