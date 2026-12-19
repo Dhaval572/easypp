@@ -356,6 +356,24 @@ fn target_options_are_validated_across_the_subcommand_boundary() {
         assert!(out.contains("check"), "{out}");
     }
     let board = ["--board", "mps2-an385"];
+    for flags in [
+        &["--jobs", "2"][..],
+        &["--release"],
+        &["--linkage", "shared"],
+        &["--no-cache"],
+        &["--no-sanitize"],
+    ] {
+        let out = p.fails(&[flags, &["info"], &board].concat());
+        assert!(
+            out.contains("does not apply to easypp info --board"),
+            "{out}"
+        );
+    }
+    let out = p.fails(&[&board[..], &["info", "--explain"]].concat());
+    assert!(
+        out.contains("--explain does not apply to easypp info --board"),
+        "{out}"
+    );
     for (before, after) in [(target, board), (board, target)] {
         let out = p.fails(&[before, list, after].concat());
         assert!(out.contains("--board") && out.contains("--target"), "{out}");

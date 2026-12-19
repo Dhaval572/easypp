@@ -129,22 +129,31 @@ impl Cli {
         if let Err(error) = cli.build.validate_targets() {
             error.exit();
         }
-        let listing = matches!(&cli.command, Actions::Test(args) if args.list);
+        let (command, unused): (&str, &[&str]) = match &cli.command {
+            Actions::Test(args) if args.list => (
+                "easypp test --list",
+                &["jobs", "no_sanitize", "no_provision"],
+            ),
+            Actions::Info { .. } if cli.build.board.is_some() => (
+                "easypp info --board",
+                &[
+                    "jobs",
+                    "release",
+                    "linkage",
+                    "no_cache",
+                    "no_sanitize",
+                    "explain",
+                ],
+            ),
+            _ => (current.get_bin_name().unwrap_or(current.get_name()), &[]),
+        };
         if let Some(arg) = current.get_arguments().find(|arg| {
-            arg.is_global_set()
-                && (arg.is_hide_set()
-                    || listing
-                        && matches!(
-                            arg.get_id().as_str(),
-                            "jobs" | "no_sanitize" | "no_provision"
-                        ))
-                && selected.value_source(arg.get_id().as_str())
-                    == Some(clap::parser::ValueSource::CommandLine)
+            let id = arg.get_id().as_str();
+            ((arg.is_global_set() && arg.is_hide_set()) || unused.contains(&id))
+                && selected.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
         }) {
             let flag = arg.get_long().unwrap();
-            let command = current.get_bin_name().unwrap_or(current.get_name());
             let message = match (current.get_name(), flag) {
-                ("test", _) if listing => format!("--{flag} does not apply to easypp test --list"),
                 ("install" | "add", "no-provision") => "The deps command installs packages and cannot be used with --no-provision.".into(),
                 ("uninstall", "target") => "Use your packaging tool to remove staged cross-target files.".into(),
                 ("debug", "target") => "Cross-target debugging needs QEMU's remote debugger. Use easypp run or test with this target.".into(),

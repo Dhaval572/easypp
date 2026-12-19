@@ -112,7 +112,10 @@ tools, startup configuration, linker scripts and explicit `.a` paths in
 triple, so a host Clang without that backend fails the check. It skips host
 compiler checks for firmware-only projects. `easypp info --board NAME` prints the resolved definition, including
 inherited keys and which linker script and startup code apply, and checks
-for the board's toolchain and runner.
+for the board's toolchain and runner. This check is independent of the build
+profile, linkage, sanitizers, job count and discovery cache. Omit those options
+when using `info --board`. Use `info --explain` separately to inspect header
+providers for user-space targets.
 
 See [the firmware ticker example](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/arm/firmware-ticker/README.md) for
 direct UART register access and a timer interrupt.
