@@ -3,7 +3,7 @@ use easypp_core::{
     generated,
     layout::{BIN_DIR, BUILD_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR},
     options::Options,
-    process, ui,
+    process, project_config, ui,
 };
 use std::fs;
 use std::io::{self, Error};
@@ -24,6 +24,55 @@ fn run(root: &Path, cmd: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
+// Let Doxygen select file types, but resolve Easypp's patterns with the
+// same path and ancestor semantics as a build. Never traverse linked folders.
+fn default_inputs(root: &Path) -> io::Result<String> {
+    if root.join("src").is_symlink() {
+        return Err(Error::other("cannot document a linked src directory"));
+    }
+    let inputs = [BIN_DIR, LIBS_DIR, TESTS_DIR, KERNEL_DIR, FIRMWARE_DIR]
+        .into_iter()
+        .filter(|dir| root.join(dir).is_dir() && !root.join(dir).is_symlink())
+        .collect::<Vec<_>>();
+    if inputs.is_empty() {
+        return Err(Error::other("no project source directories to document"));
+    }
+    let mut settings = format!("INPUT = {}\n", inputs.join(" "));
+    let rules = project_config::read(root).map_err(Error::other)?.exclude;
+    if rules.is_empty() {
+        return Ok(settings);
+    }
+    let mut pending = inputs
+        .into_iter()
+        .map(|dir| root.join(dir))
+        .collect::<Vec<_>>();
+    while let Some(path) = pending.pop() {
+        let relative = path.strip_prefix(root).unwrap();
+        if project_config::excluded(&rules, relative) {
+            let name = relative
+                .to_str()
+                .ok_or_else(|| Error::other("Doxygen paths must be UTF-8"))?;
+            if name.contains(['"', '\r', '\n'])
+                || name.contains("$(")
+                || (cfg!(unix) && name.contains('\\'))
+            {
+                return Err(Error::other(format!(
+                    "cannot encode excluded path {name:?} in a Doxyfile"
+                )));
+            }
+            settings.push_str(&format!("EXCLUDE += \"{}\"\n", name.replace('\\', "/")));
+        } else if path.is_dir() {
+            for entry in fs::read_dir(path)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_symlink() {
+                    pending.push(entry.path());
+                }
+            }
+        }
+    }
+    Ok(settings)
+}
+
 fn doxygen(
     opts: &Options,
     root: &Path,
@@ -36,19 +85,12 @@ fn doxygen(
         cmd.env("EASYPP_DOXYFILE", path);
         "@INCLUDE = \"$(EASYPP_DOXYFILE)\"\n".to_owned()
     } else {
-        let inputs = [BIN_DIR, LIBS_DIR, TESTS_DIR, KERNEL_DIR, FIRMWARE_DIR]
-            .into_iter()
-            .filter(|dir| root.join(dir).is_dir() && !root.join(dir).is_symlink())
-            .collect::<Vec<_>>();
-        if inputs.is_empty() {
-            return Err(Error::other("no project source directories to document"));
-        }
         cmd.env("EASYPP_PROJECT", root.file_name().unwrap_or_default());
         format!(
-            "PROJECT_NAME = \"$(EASYPP_PROJECT)\"\nINPUT = {}\n\
+            "PROJECT_NAME = \"$(EASYPP_PROJECT)\"\n{}\
              RECURSIVE = YES\nEXCLUDE_SYMLINKS = YES\nEXTRACT_ALL = YES\n\
              QUIET = YES\nHAVE_DOT = NO\nGENERATE_LATEX = NO\n",
-            inputs.join(" ")
+            default_inputs(root)?
         )
     };
     // Use a generated, project-relative path so checkout names are never config syntax.

@@ -339,7 +339,10 @@ int total(int price);
 
 The default extracts documented and undocumented declarations from
 `src/bin`, `src/libs`, `src/tests`, `src/firmware` and `src/kernel-module`.
-It skips symlinks and `src/thirdparty`. It also writes `build/doc/xml`.
+It respects the project's [source exclusions](#source-selection-and-compiler-flags),
+skips symlinks and `src/thirdparty`, and writes `build/doc/xml`. A symlink
+at `src` itself stops generation. An explicit Doxyfile or QDoc configuration
+controls its own inputs.
 No compiler or dependency installation is required.
 
 Pass `--config FILE` to use a project's own settings. The filename selects

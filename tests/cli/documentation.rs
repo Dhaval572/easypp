@@ -52,6 +52,38 @@ fn doxygen_extracts_own_headers_and_only_reads_explicit_config() {
 }
 
 #[test]
+fn default_docs_honor_build_exclusions_and_skip_linked_sources() {
+    if !have("doxygen") {
+        return;
+    }
+    let p = Project::temporary("doc-selection");
+    p.write("src/libs/money/money.hpp", HEADER)
+        .write(
+            "src/libs/money/examples/ignored.hpp",
+            "int ignored_example();",
+        )
+        .write("src/libs/money/omit this.hpp", "int ignored_header();")
+        .write("src/tests/skip.cpp", "int ignored_test();")
+        .write("elsewhere/api.hpp", "int ignored_link();")
+        .write(
+            "easypp.conf",
+            r#"exclude = ["src/libs/**/examples", "src/libs/money/omit *.hpp", "src/tests"]"#,
+        );
+    std::os::unix::fs::symlink("../../elsewhere", p.dir.join("src/libs/other")).unwrap();
+    p.ok(&["doc"]);
+    let xml = fs::read_to_string(p.dir.join("build/doc/xml/index.xml")).unwrap();
+    assert!(xml.contains("total") && !xml.contains("ignored_"), "{xml}");
+
+    fs::rename(p.dir.join("src"), p.dir.join("linked-src")).unwrap();
+    std::os::unix::fs::symlink("linked-src", p.dir.join("src")).unwrap();
+    assert!(p.fails(&["doc"]).contains("linked src"));
+    assert_eq!(
+        fs::read_to_string(p.dir.join("build/doc/xml/index.xml")).unwrap(),
+        xml
+    );
+}
+
+#[test]
 fn an_empty_doxygen_run_keeps_the_last_successful_site() {
     if !have("doxygen") {
         return;
