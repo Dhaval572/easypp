@@ -7,6 +7,7 @@ fn command(p: &Project) -> Command {
         .env("RFM_SYSTEM", "generic")
         .env_remove("RFM_CONFIG_FILES")
         .env_remove("RFM_CONFIG_FILE")
+        .env_remove("RFM_CONFIG_PATH")
         .env_remove("EASYPP_ENVIRONMENT")
         .env_remove("LMOD_CMD")
         .env_remove("SLURM_JOB_ID")
@@ -69,6 +70,53 @@ fn reframe_is_opt_in_and_never_silently_falls_back() {
     }
     p.write("easypp.conf", "[environment.hpc]\ntest_runner = 'typo'\n");
     assert!(p.fails(&["test"]).contains("typo"));
+}
+
+#[test]
+fn frozen_reframe_checks_runner_site_and_environment_before_execution() {
+    let p = Project::temporary("reframe-frozen");
+    let wrapper = r#"#!/bin/sh
+touch invoked
+while [ "$1" != --report-file ]; do shift || exit 1; done
+echo '{"runs":[{"testcases":[{"unique_name":"check","easypp_test":"check","system":"site","partition":"cpu","environ":"builtin","result":"pass","job_exitcode":0}]}]}' > "$2"
+"#;
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n")
+        .write("reframe", wrapper)
+        .write("base/settings.json", "{}")
+        .write("site.py", "site_configuration = {}\n");
+    let cmd = || {
+        let mut cmd = with_wrapper(&p, "reframe");
+        cmd.env("RFM_CONFIG_PATH", p.dir.join("base"))
+            .env("RFM_CONFIG_FILES", "site.py")
+            .env("RFM_SYSTEM", "site:cpu")
+            .env("OMP_NUM_THREADS", "1")
+            .args(["--backend", "reframe"]);
+        cmd
+    };
+    let first = cmd().arg("--report").output().unwrap();
+    assert!(first.status.success(), "{}", text(&first));
+    let frozen = ["--frozen", "build/release/test-build-report.json"];
+    let repeat = cmd().args(frozen).output().unwrap();
+    assert!(repeat.status.success(), "{}", text(&repeat));
+    p.remove("invoked");
+    let reject = |cmd: &mut Command, field: &str| {
+        let out = cmd.args(frozen).output().unwrap();
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains(field), "{}", text(&out));
+        assert!(!p.exists("invoked"));
+    };
+    reject(cmd().env("RFM_SYSTEM", "site:gpu"), "RFM_SYSTEM");
+    reject(cmd().env("OMP_NUM_THREADS", "4"), "OMP_NUM_THREADS");
+    for (path, field) in [
+        ("site.py", "config"),
+        ("base/settings.json", "config"),
+        ("reframe", "runner"),
+    ] {
+        let original = fs::read_to_string(p.dir.join(path)).unwrap();
+        p.write(path, &format!("{original}\n"));
+        reject(&mut cmd(), field);
+        p.write(path, &original);
+    }
 }
 
 #[test]

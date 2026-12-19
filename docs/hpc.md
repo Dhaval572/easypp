@@ -392,9 +392,20 @@ Easypp has already built the executables. A check explicitly reported as
 
 For failed jobs, Easypp collects up to 256 KiB each of stdout and stderr
 from the private stage before cleanup. If a log is unavailable, Easypp uses
-any excerpt ReFrame included in its report. The separate `--report` build
-record lets `--frozen` verify the runner and selected check files. Manage
-the ReFrame version, site configuration and external Python imports separately.
+any excerpt ReFrame included in its report.
+
+With `--report`, Easypp records the resolved ReFrame executable, selected
+check files and site configuration files from `RFM_CONFIG_PATH` and
+`RFM_CONFIG_FILES`. It hashes these files before and after compilation.
+`--frozen` also compares the recorded `RFM_SYSTEM`, module settings, Python
+search path, Slurm MPI type and OpenMP thread settings. See
+`test_invocation.reframe` in the test build report for the exact values.
+Record a new reference if your older report lacks this section.
+
+Pin the ReFrame package and external Python imports separately. The executable
+hash covers the entry point, which may be a wrapper. Easypp cannot infer
+configuration supplied inside a wrapper or the host selected by autodetection.
+Set `RFM_SYSTEM` explicitly when replaying a run across hosts.
 
 ### Module discovery and provisioning
 

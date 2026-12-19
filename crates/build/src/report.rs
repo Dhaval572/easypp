@@ -50,24 +50,43 @@ impl<'a> TargetKind<'a> {
     }
 
     pub fn test_inputs(self, root: &Path) -> Result<TestInputs, String> {
-        Ok(TestInputs(match self {
+        let files = match self {
             Self::Programs => Value::Null,
             _ => json!(test_files(root, self.checks())?),
-        }))
+        };
+        let mut invocation = Value::Null;
+        if let Self::Tests {
+            args,
+            timeout,
+            reframe,
+        } = self
+        {
+            invocation = json!({"arguments": args, "timeout_seconds": timeout});
+            if reframe.is_some() {
+                invocation["backend"] = json!("reframe");
+                invocation["reframe"] = reframe_inputs()?;
+            }
+        }
+        Ok(TestInputs { files, invocation })
     }
 }
 
 /// Compare both sides of compilation without repeating toolchain discovery.
-pub struct TestInputs(Value);
+pub struct TestInputs {
+    files: Value,
+    invocation: Value,
+}
 
 impl TestInputs {
-    fn verify(&self, after: &Value) -> Result<(), String> {
-        compare(&self.0, after, "test_files")
+    fn verify(&self, files: &Value, invocation: &Value) -> Result<(), String> {
+        compare(&self.files, files, "test_files")
+            .and_then(|()| compare(&self.invocation, invocation, "test_invocation"))
             .map_err(|detail| format!("test inputs changed during compilation: {detail}"))
     }
 
     pub fn recheck(self, kind: TargetKind<'_>, root: &Path) -> Result<(), String> {
-        self.verify(&kind.test_inputs(root)?.0)
+        let after = kind.test_inputs(root)?;
+        self.verify(&after.files, &after.invocation)
     }
 }
 
@@ -126,9 +145,15 @@ pub fn check(
     }
     let root = project.root.to_string_lossy();
     let expected = comparable(expected, &root);
-    let mut actual = comparable(snapshot(project, opts, targets, kind)?, &root);
+    let actual = snapshot(project, opts, targets, kind)?;
+    // The post-build check compares paths within this checkout.
+    let invocation = actual["test_invocation"].clone();
+    let mut actual = comparable(actual, &root);
     compare(&expected, &actual, "").map_err(|detail| format!("frozen build: {detail}"))?;
-    Ok(TestInputs(actual["test_files"].take()))
+    Ok(TestInputs {
+        files: actual["test_files"].take(),
+        invocation,
+    })
 }
 
 fn comparable(mut report: Value, fallback_root: &str) -> Value {
@@ -202,7 +227,7 @@ pub fn write(
     before: TestInputs,
 ) -> Result<(), String> {
     let report = snapshot(project, opts, targets, kind)?;
-    before.verify(&report["test_files"])?;
+    before.verify(&report["test_files"], &report["test_invocation"])?;
     let path = opts.dir().join(kind.filename());
     let error = |error| format!("cannot write {}: {error}", path.display());
     let content = format!("{report:#}\n");
@@ -320,24 +345,85 @@ pub fn snapshot(
         report["programs"] = executables(Kind::Bin);
     }
     if !matches!(kind, TargetKind::Programs) {
+        let inputs = kind.test_inputs(&project.root)?;
         report["tests"] = executables(Kind::Test);
-        report["test_files"] = json!(test_files(&project.root, kind.checks())?);
-    }
-    if let TargetKind::Tests {
-        args,
-        timeout,
-        reframe,
-    } = kind
-    {
-        report["test_invocation"] = json!({
-            "arguments": args,
-            "timeout_seconds": timeout,
-        });
-        if reframe.is_some() {
-            report["test_invocation"]["backend"] = json!("reframe");
+        report["test_files"] = inputs.files;
+        if !inputs.invocation.is_null() {
+            report["test_invocation"] = inputs.invocation;
         }
     }
     Ok(report)
+}
+
+// Do not run a site wrapper or import Python settings to verify a frozen run.
+fn reframe_inputs() -> Result<Value, String> {
+    let runner = process::find_in_path("reframe").ok_or("reframe is missing from PATH")?;
+    let record = |path: &Path| -> Result<Value, String> {
+        let hash = generated::digest(path)
+            .map_err(|e| format!("cannot hash ReFrame input {}: {e}", path.display()))?;
+        let path = path.to_str().ok_or("ReFrame input paths must be UTF-8")?;
+        Ok(json!({"path": path, "sha256": hash}))
+    };
+    let mut environment = BTreeMap::new();
+    for key in [
+        "RFM_SYSTEM",
+        "RFM_CONFIG_PATH",
+        "RFM_CONFIG_FILES",
+        "RFM_CONFIG_FILE",
+        "RFM_USER_MODULES",
+        "RFM_UNLOAD_MODULES",
+        "RFM_PURGE_ENVIRONMENT",
+        "RFM_TRAP_JOB_ERRORS",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "SLURM_MPI_TYPE",
+        "OMP_NUM_THREADS",
+        "OMP_PROC_BIND",
+        "OMP_PLACES",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            environment.insert(
+                key,
+                value
+                    .into_string()
+                    .map_err(|_| format!("{key} must be UTF-8"))?,
+            );
+        }
+    }
+    // ReFrame looks for settings.py before settings.json in each search
+    // directory. An empty entry in the file list resets earlier settings.
+    let mut files = Vec::new();
+    if let Some(dirs) = environment.get("RFM_CONFIG_PATH") {
+        for dir in dirs.split(':').filter(|d| !d.is_empty()) {
+            for name in ["settings.py", "settings.json"] {
+                let path = Path::new(dir).join(name);
+                if path
+                    .try_exists()
+                    .map_err(|e| format!("cannot check {}: {e}", path.display()))?
+                {
+                    files.push(path);
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(list) = environment
+        .get("RFM_CONFIG_FILES")
+        .or_else(|| environment.get("RFM_CONFIG_FILE"))
+    {
+        for file in list.split(':') {
+            match file {
+                "" => files.clear(),
+                "<builtin>" => (),
+                _ => files.push(PathBuf::from(file)),
+            }
+        }
+    }
+    let config = files
+        .iter()
+        .map(|p| record(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({"runner": record(&runner)?, "environment": environment, "config": config}))
 }
 
 fn test_files(root: &Path, checks: &[PathBuf]) -> Result<BTreeMap<String, String>, String> {
