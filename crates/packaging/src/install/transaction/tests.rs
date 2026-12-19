@@ -13,6 +13,33 @@ fn fixture() -> (tempfile::TempDir, u32) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "requires Linux file locks")]
+fn distributed_prefix_waiter_relocks_the_current_file_after_unlink() {
+    let (temp, _) = fixture();
+    let root = || File::open(temp.path()).unwrap();
+    let name = temp.path().join(PREFIX_LOCK);
+    let first = std::cell::RefCell::new(Some(lock_distributed(root(), &|| false).unwrap()));
+    let polls = std::cell::Cell::new(0);
+    let second = lock_distributed(root(), &|| {
+        // Release the first installer once the waiter has opened the old inode.
+        if polls.replace(polls.get() + 1) == 1 {
+            drop(first.take());
+            assert!(!name.exists());
+        }
+        false
+    })
+    .unwrap();
+    assert!(first.borrow().is_none());
+    assert!(name.is_file());
+    drop(second);
+    assert!(!name.exists());
+
+    fs::write(&name, "preexisting").unwrap();
+    drop(lock_distributed(root(), &|| false).unwrap());
+    assert_eq!(fs::read_to_string(&name).unwrap(), "preexisting");
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
 fn collisions_require_ownership_and_override_for_every_artifact() {
     let (temp, owner) = fixture();

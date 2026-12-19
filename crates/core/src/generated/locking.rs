@@ -6,7 +6,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
-fn gpfs(file: &File) -> io::Result<bool> {
+pub fn is_gpfs(file: &File) -> io::Result<bool> {
     Ok(rustix::fs::fstatfs(file)?.f_type == super::GPFS_MAGIC)
 }
 
@@ -21,7 +21,7 @@ impl FileLock {
     }
 
     pub fn for_directory(dir: File) -> io::Result<Self> {
-        if gpfs(&dir)? {
+        if is_gpfs(&dir)? {
             return Ok(Self::Distributed(open_lockfile_at(
                 &dir,
                 ".easypp.lock".as_ref(),
@@ -33,7 +33,7 @@ impl FileLock {
     // The verified tree can be read-only. Keep its lock with the digest cache.
     pub fn verification(tree: &Path, cache: &Path) -> io::Result<Self> {
         let dir = File::from(open_directory(tree, false)?);
-        if gpfs(&dir)? {
+        if is_gpfs(&dir)? {
             return Ok(Self::Distributed(open_lockfile(
                 &cache.join(".easypp-verified.lock"),
             )?));
@@ -42,7 +42,7 @@ impl FileLock {
     }
 
     pub fn regular(file: File) -> io::Result<Self> {
-        Ok(if gpfs(&file)? {
+        Ok(if is_gpfs(&file)? {
             Self::Distributed(file)
         } else {
             Self::Local(file)

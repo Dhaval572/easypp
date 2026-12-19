@@ -3,7 +3,7 @@
 #[cfg(target_os = "linux")]
 mod locking;
 #[cfg(target_os = "linux")]
-pub use locking::FileLock;
+pub use locking::{FileLock, is_gpfs};
 
 #[cfg(unix)]
 mod unix;

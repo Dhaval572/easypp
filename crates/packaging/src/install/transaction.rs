@@ -1,6 +1,6 @@
 //! Preflight and recoverable publication of one installation prefix.
 use super::LAUNCHER;
-use easypp_core::generated::{create_new_at, open_subdirectory};
+use easypp_core::generated::{FileLock, create_new_at, is_gpfs, open_subdirectory};
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, RenameFlags, Stat, chownat, fchown, fstat, linkat, mkdirat,
     open, openat, readlinkat, renameat, renameat_with, statat, symlinkat, unlinkat,
@@ -41,7 +41,7 @@ pub(super) enum Payload<'a> {
 
 pub(super) fn recover_pending(project_lock: Option<&File>, prefix: &Path) -> io::Result<()> {
     match fs::symlink_metadata(prefix.join(JOURNAL)) {
-        Ok(_) => recover(&lock_prefix(project_lock, prefix, &|| false)?),
+        Ok(_) => recover(&lock_prefix(project_lock, prefix, &|| false)?.root),
         Err(e) if e.kind() == io::ErrorKind::NotFound || permission_blocked(&e) => Ok(()),
         Err(e) => Err(e),
     }
@@ -51,7 +51,7 @@ fn lock_prefix(
     project_lock: Option<&File>,
     prefix: &Path,
     cancelled: &impl Fn() -> bool,
-) -> io::Result<File> {
+) -> io::Result<LockedPrefix> {
     lock_directory(
         project_lock,
         open(prefix, DIR | OFlags::RDONLY, Mode::empty())?,
@@ -63,22 +63,92 @@ fn lock_directory(
     project_lock: Option<&File>,
     fd: OwnedFd,
     cancelled: &impl Fn() -> bool,
-) -> io::Result<File> {
-    // A second flock on the same inode through a different open file
-    // description would wait forever for our own project lock.
+) -> io::Result<LockedPrefix> {
+    let root = File::from(fd);
+    if is_gpfs(&root)? {
+        return lock_distributed(root, cancelled);
+    }
+    // A second flock on our own project directory would wait forever.
     if let Some(project) = project_lock {
         let held = fstat(project)?;
-        let prefix = fstat(&fd)?;
+        let prefix = fstat(&root)?;
         if (held.st_dev, held.st_ino) == (prefix.st_dev, prefix.st_ino) {
-            return project.try_clone();
+            return Ok(LockedPrefix {
+                root: project.try_clone()?,
+                sidecar: None,
+            });
         }
     }
+    let lock = FileLock::Local(root);
+    wait_for_lock(&lock, cancelled)?;
+    Ok(LockedPrefix {
+        root: lock.into_file(),
+        sidecar: None,
+    })
+}
+
+// A staging prefix must contain only package files after installation.
+// Keep the directory descriptor for all relative operations and the lock
+// descriptor until we have removed our temporary lock name.
+const PREFIX_LOCK: &str = ".easypp-install.lock";
+
+struct LockedPrefix {
+    root: File,
+    sidecar: Option<(File, bool)>,
+}
+
+impl Drop for LockedPrefix {
+    fn drop(&mut self) {
+        if let Some((file, true)) = &self.sidecar
+            && matches!(still_named(&self.root, file), Ok(true))
+        {
+            let _ = unlinkat(&self.root, PREFIX_LOCK, AtFlags::empty());
+        }
+    }
+}
+
+fn still_named(root: &File, file: &File) -> io::Result<bool> {
+    let held = fstat(file)?;
+    Ok(file_stat(root, OsStr::new(PREFIX_LOCK))?
+        .is_some_and(|s| (s.st_dev, s.st_ino) == (held.st_dev, held.st_ino)))
+}
+
+fn lock_distributed(root: File, cancelled: &impl Fn() -> bool) -> io::Result<LockedPrefix> {
+    loop {
+        check_cancelled(cancelled)?;
+        let (file, created) = match create_new_at(&root, PREFIX_LOCK, PRIVATE_FILE) {
+            Ok(file) => (file, true),
+            Err(Errno::EXIST) => {
+                let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+                let Some(fd) = optional(openat(&root, PREFIX_LOCK, flags, Mode::empty()))? else {
+                    continue;
+                };
+                if FileType::from_raw_mode(fstat(&fd)?.st_mode) != FileType::RegularFile {
+                    return Err(io::Error::other("expected a regular installation lock"));
+                }
+                (File::from(fd), false)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let lock = FileLock::Distributed(file);
+        wait_for_lock(&lock, cancelled)?;
+        let file = lock.into_file();
+        // The previous writer may have unlinked its file while we waited.
+        if still_named(&root, &file)? {
+            return Ok(LockedPrefix {
+                root,
+                sidecar: Some((file, created)),
+            });
+        }
+    }
+}
+
+fn wait_for_lock(lock: &FileLock, cancelled: &impl Fn() -> bool) -> io::Result<()> {
     // The signal handler sets a flag. A blocking lock could outlive cancellation.
-    let root = File::from(fd);
     let mut waiting = false;
     loop {
-        match root.try_lock() {
-            Ok(()) => return Ok(root),
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
             Err(TryLockError::Error(e)) => return Err(e),
             Err(TryLockError::WouldBlock) => {
                 check_cancelled(cancelled)?;
@@ -101,7 +171,7 @@ fn lock_staged(
     prefix: &Path,
     create: bool,
     cancelled: &impl Fn() -> bool,
-) -> io::Result<File> {
+) -> io::Result<LockedPrefix> {
     if create {
         fs::create_dir_all(root)?;
     }
@@ -120,7 +190,7 @@ pub(super) fn recover_staged(
     prefix: &Path,
 ) -> io::Result<()> {
     match lock_staged(project_lock, root, prefix, false, &|| false) {
-        Ok(root) => recover(&root),
+        Ok(prefix) => recover(&prefix.root),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
@@ -152,18 +222,19 @@ pub(super) fn install_into<'a>(
             lock_staged(project_lock, root, prefix, true, cancelled),
         ),
     };
-    lock.and_then(|root| {
-        recover(&root)
+    lock.and_then(|locked| {
+        let root = &locked.root;
+        recover(root)
             .map_err(|e| io::Error::other(format!("cannot recover prior installation: {e}")))?;
         check_cancelled(cancelled)?;
 
-        let mut planned = preflight(&root, files, owner, overwrite)?;
+        let mut planned = preflight(root, files, owner, overwrite)?;
         if planned.is_empty() {
             return Ok(());
         }
 
         let registry = project
-            .map(|project| prepare_manifest(&root, &mut planned, project, owner, overwrite))
+            .map(|project| prepare_manifest(root, &mut planned, project, owner, overwrite))
             .transpose()?;
         // Data and libraries must be visible before the executables that use them.
         planned.sort_by_key(|(record, payload)| match payload {
@@ -171,7 +242,7 @@ pub(super) fn install_into<'a>(
             Payload::Launcher => 2,
             _ => usize::from(record.path.starts_with(b"bin/")),
         });
-        transact(&root, &path, planned, registry, owner, cancelled)
+        transact(root, &path, planned, registry, owner, cancelled)
     })
     .map_err(|e| {
         io::Error::new(
@@ -222,23 +293,24 @@ pub(super) fn uninstall_from(
     owner: u32,
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<Option<RemovalCount>> {
-    let root = match lock_prefix(project_lock, prefix, cancelled) {
+    let locked = match lock_prefix(project_lock, prefix, cancelled) {
         Ok(root) => root,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    recover(&root)?;
+    let root = &locked.root;
+    recover(root)?;
     check_cancelled(cancelled)?;
-    let Some(mut registry) = Manifest::read(&root, owner)? else {
+    let Some(mut registry) = Manifest::read(root, owner)? else {
         return Ok(None);
     };
     let project = project.as_os_str().as_bytes();
     let mut planned = Vec::new();
-    let Some(count) = plan_removals(&root, &mut registry, project, &mut planned, owner)? else {
+    let Some(count) = plan_removals(root, &mut registry, project, &mut planned, owner)? else {
         return Ok(None);
     };
     transact(
-        &root,
+        root,
         prefix,
         planned,
         Some((project, registry)),
