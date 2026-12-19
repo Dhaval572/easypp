@@ -84,6 +84,27 @@ fn default_docs_honor_build_exclusions_and_skip_linked_sources() {
 }
 
 #[test]
+fn doxygen_extracts_cuda_and_template_sources_without_compiling() {
+    if !have("doxygen") {
+        return;
+    }
+    let p = Project::temporary("doc-extensions");
+    let extensions = ["cu", "cuh", "tcc", "tpp"];
+    for ext in extensions {
+        p.write(
+            &format!("src/libs/math/sample.{ext}"),
+            &format!("/// API from {ext}.\nint sample_{ext}();\n"),
+        );
+    }
+    p.ok(&["doc"]);
+    let xml = fs::read_to_string(p.dir.join("build/doc/xml/index.xml")).unwrap();
+    for ext in extensions {
+        assert!(xml.contains(&format!(">sample_{ext}<")), "{xml}");
+    }
+    assert!(!p.exists("compile_commands.json"));
+}
+
+#[test]
 fn an_empty_doxygen_run_keeps_the_last_successful_site() {
     if !have("doxygen") {
         return;

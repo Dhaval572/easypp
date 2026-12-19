@@ -343,7 +343,8 @@ It respects the project's [source exclusions](#source-selection-and-compiler-fla
 skips symlinks and `src/thirdparty`, and writes `build/doc/xml`. A symlink
 at `src` itself stops generation. An explicit Doxyfile or QDoc configuration
 controls its own inputs.
-No compiler or dependency installation is required.
+The default also parses CUDA sources (`.cu` and `.cuh`) and template definitions
+(`.tcc` and `.tpp`) as C++. No compiler or dependency installation is required.
 
 Pass `--config FILE` to use a project's own settings. The filename selects
 the generator. Only use configurations you trust. Sphinx runs Python code
