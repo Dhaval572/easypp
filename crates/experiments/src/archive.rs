@@ -4,7 +4,7 @@ use super::*;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Component;
 use std::time::Duration;
 
@@ -409,6 +409,18 @@ fn unpack(file: &fs::File, destination: Option<(&Path, &Path)>) -> io::Result<Pa
     Ok(root)
 }
 
+// Some filesystems (including GPFS) reject RENAME_NOREPLACE. Reserve the
+// name with mkdir, which fails even for an existing empty directory. History
+// readers ignore the reservation until rename publishes the complete tree.
+fn publish_reserved(dir: &Path, output: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(output)?;
+    if let Err(error) = fs::rename(dir, output) {
+        let _ = fs::remove_dir(output);
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn restore(archive: &Path) -> io::Result<PathBuf> {
     let history = project().map_err(io::Error::other)?.join(HISTORY);
     let file = generated::open_regular(archive)?;
@@ -426,14 +438,40 @@ pub fn restore(archive: &Path) -> io::Result<PathBuf> {
         record["restored"] = json!(true);
         write(&path, &record)?;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        renameat_with(CWD, &dir, CWD, &output, RenameFlags::NOREPLACE)?;
-        Ok(())
+        use rustix::io::Errno;
+        match renameat_with(CWD, &dir, CWD, &output, RenameFlags::NOREPLACE) {
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => publish_reserved(&dir, &output),
+            result => result.map_err(Into::into),
+        }
     })();
     if result.is_err() {
         let _ = storage::unseal(&dir);
     }
     result?;
     Ok(output)
+}
+
+#[test]
+fn restore_reservation_never_replaces_existing_directories_and_rolls_back_failure() {
+    let history = tempfile::tempdir().unwrap();
+    let dir = history.path().join("stage");
+    let output = history.path().join("local-test");
+    assert!(publish_reserved(&dir, &output).is_err());
+    assert!(!output.exists());
+
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("job.json"), "saved").unwrap();
+    fs::create_dir(&output).unwrap();
+    assert_eq!(
+        publish_reserved(&dir, &output).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    fs::remove_dir(&output).unwrap();
+    publish_reserved(&dir, &output).unwrap();
+    assert_eq!(
+        fs::read_to_string(output.join("job.json")).unwrap(),
+        "saved"
+    );
 }
 
 #[test]
