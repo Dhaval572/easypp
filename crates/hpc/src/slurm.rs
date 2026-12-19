@@ -30,6 +30,14 @@ const ALLOCATING: &str = "EASYPP_SLURM_ALLOCATING";
 const MPI_TYPE: &str = "EASYPP_SLURM_MPI_TYPE";
 const EASYBUILD_PREFIX: &str = "EASYPP_SLURM_EASYBUILD_PREFIX";
 
+// Site login scripts may set their own default before the worker starts.
+fn preserve_easybuild_prefix(command: &mut Command) {
+    command.env_remove(EASYBUILD_PREFIX);
+    if let Some(prefix) = env::var_os("EASYBUILD_PREFIX").filter(|prefix| !prefix.is_empty()) {
+        command.env(EASYBUILD_PREFIX, prefix);
+    }
+}
+
 impl Profile {
     fn resources(&self, command: &mut Command) -> Result<(), String> {
         let tasks = self.tasks()?;
@@ -722,11 +730,8 @@ fn prepare_step(
         .env(MPI_TYPE, mpi_type.as_deref().unwrap_or("none"))
         .env_remove("PMI_RANK")
         .env_remove("PMIX_RANK")
-        .env_remove(EASYBUILD_PREFIX)
         .env_remove("BASH_ENV");
-    if let Some(prefix) = env::var_os("EASYBUILD_PREFIX").filter(|prefix| !prefix.is_empty()) {
-        prepare.env(EASYBUILD_PREFIX, prefix);
-    }
+    preserve_easybuild_prefix(&mut prepare);
     if env::var_os("LMOD_CMD").is_none_or(|value| value.is_empty()) {
         prepare.args(["bash", "--login", "-c", "exec \"$@\"", "easypp-slurm"]);
     }

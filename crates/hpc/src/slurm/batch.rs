@@ -11,6 +11,10 @@ use std::process::Command;
 const SCRIPT: &str = r#"#!/bin/bash -l
 set -e
 : "${SLURM_JOB_ID:?missing Slurm job ID}"
+if [[ -n ${EASYPP_SLURM_EASYBUILD_PREFIX:-} ]]; then
+    export EASYBUILD_PREFIX="$EASYPP_SLURM_EASYBUILD_PREFIX"
+fi
+unset EASYPP_SLURM_EASYBUILD_PREFIX
 cd -- "$1"
 expected=$2
 shift 2
@@ -116,6 +120,7 @@ pub fn submit(
         .slurm
         .unwrap_or_default();
     let mut command = Command::new("sbatch");
+    super::preserve_easybuild_prefix(&mut command);
     if matches!(submission, Submission::Build) {
         profile.nodes = 1;
         profile.tasks_per_node = 1;

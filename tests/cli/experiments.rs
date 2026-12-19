@@ -1032,6 +1032,8 @@ done
 cp "$1" "$2/script-$array"
 printf '%s\0' "${@:2}" > "$2/args-$array"
 export SLURM_CLUSTER_NAME=one SLURM_CPUS_PER_TASK=1 LMOD_CMD=/bin/true
+# A site's login shell can replace the exported EasyBuild prefix.
+export EASYBUILD_PREFIX="$PWD/site-default"
 if [[ $array == no ]]; then
     SLURM_JOB_ID=101 bash "$@" >"${output//%j/101}" 2>&1
     echo 101
@@ -1058,6 +1060,7 @@ fi
         "tools/srun",
         r#"#!/bin/bash
 if [[ $1 == --mpi=list ]]; then
+    echo "$EASYBUILD_PREFIX" >> "${0%/*}/prefixes"
     echo "$SLURM_JOB_ID" >> "${0%/*}/mpi-queries"
     echo pmix
     exit
@@ -1092,6 +1095,7 @@ exec "$@"
         .env("PATH", &path)
         .env_remove("SLURM_RESTART_COUNT")
         .env("TEST_EASYPP", easypp())
+        .env("EASYBUILD_PREFIX", p.dir.join("tools/my stack"))
         .args(["submit", "--release", "--array", "0-2"])
         .output()
         .unwrap();
@@ -1109,6 +1113,11 @@ exec "$@"
     assert_eq!(
         fs::read_to_string(p.dir.join("tools/mpi-queries")).unwrap(),
         "101\n104\n"
+    );
+    let prefix = p.dir.join("tools/my stack");
+    assert_eq!(
+        fs::read_to_string(p.dir.join("tools/prefixes")).unwrap(),
+        format!("{0}\n{0}\n", prefix.display())
     );
     assert!(p.ok(&["logs"]).contains("simulation 2"));
     assert!(log("101").contains("Compiling src/"));
