@@ -68,7 +68,7 @@ fn missing_header(project: &Project, name: &str) -> String {
     }
     format!(
         "'{name}' is not part of the project. If it belongs to a library, install its \
-         development package{}. Run `easypp doctor` to check project dependencies.",
+         development package{}. Run `easypp info --check` to check project dependencies.",
         package_search(name)
     )
 }

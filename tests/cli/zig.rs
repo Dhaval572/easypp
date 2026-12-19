@@ -185,7 +185,12 @@ fn zig_cross_builds_arm64_musl() {
     let elf = fs::read(build.join("debug/bin/demo")).unwrap();
     assert_eq!(&elf[18..20], &[183, 0]); // EM_AARCH64
     if have("qemu-aarch64") || have("qemu-aarch64-static") {
-        zig_run(&p, &["doctor", "--target", triple], "zig cc", "zig c++");
+        zig_run(
+            &p,
+            &["info", "--check", "--target", triple],
+            "zig cc",
+            "zig c++",
+        );
         let run = zig_run(&p, &["run", "--target", triple], "zig cc", "zig c++");
         assert!(run.contains("ARM64 42"), "{run}");
     }

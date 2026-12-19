@@ -796,7 +796,7 @@ fn interrupted_graph_publication_recovers_the_previous_copies_offline() {
     );
     fs::write(&pending, serde_json::to_vec(&journal).unwrap()).unwrap();
     assert!(
-        p.fails(&["doctor", "--release"])
+        p.fails(&["info", "--check", "--release"])
             .contains("interrupted dependency update")
     );
     let edited = cache.join("fresh/include/a.h");

@@ -5,7 +5,7 @@
 # sources unless using an external script or runtime. `extends = "NAME"`
 # starts from a built-in board and replaces only the keys the file sets.
 #
-# description    one line shown by `easypp doctor --board NAME`
+# description    one line shown by `easypp info --board NAME`
 # toolchain      "gcc" (default) or "clang"
 # triple         GCC program prefix or Clang target triple
 # cflags         CPU and ABI flags for every compile and the link

@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
     );
     p.write("src/tests/target_test.cpp", "#include \"sum/sum.h\"\nint main() {\n#ifdef __aarch64__\nreturn sum(19, 23) != 42;\n#else\nreturn 1;\n#endif\n}\n");
     assert!(
-        p.ok(&["doctor", "--target", "aarch64-linux-gnu"])
+        p.ok(&["info", "--check", "--target", "aarch64-linux-gnu"])
             .contains("qemu-aarch64")
     );
     assert!(!p.exists("build"));
@@ -236,7 +236,7 @@ fn clean_rejects_board_selection_before_removing_outputs() {
     p.write("build/debug/bin/host-program", "existing build");
     let out = p.fails(&["clean", "--board", "mps2-an385"]);
     assert!(
-        out.contains("--board selects firmware for easypp build, run, or doctor"),
+        out.contains("--board selects firmware for easypp build, run, or info"),
         "{out}"
     );
     assert!(p.exists("build/debug/bin/host-program"));
@@ -460,7 +460,7 @@ int main(void) {
         "src/firmware/student/board.toml",
         "extends = \"mps2-an385\"\ndescription = \"Course board\"\noutputs = [\"bin\"]\n",
     );
-    let doctor = p.ok(&["doctor", "--board", "student"]);
+    let doctor = p.ok(&["info", "--board", "student"]);
     assert!(
         doctor.contains("extends:    mps2-an385")
             && doctor.contains("triple:     arm-none-eabi")
@@ -714,7 +714,7 @@ run = { command = ["test", "-s", "{rom}"] }
     .write("src/firmware/gba/sdk/cart.ld", "ENTRY(main)\nSECTIONS { . = 0x08000000; .text : { *(.text*) } }\n")
     .write("src/firmware/gba/main.cc", "static_assert(__STDC_HOSTED__);\nint main() { for (;;) {} }\n")
     .write("src/bin/app.c", "int main(void) { return 0; }\n");
-    let doctor = p.ok(&["doctor", "--board", "gba"]);
+    let doctor = p.ok(&["info", "--board", "gba"]);
     assert!(
         doctor.contains("llvm-objcopy") && doctor.contains("external runtime"),
         "{doctor}"
@@ -843,7 +843,7 @@ outputs = [{ format = "copy", extension = "rom" }]
     fs::remove_dir(&rom).unwrap();
     build();
     assert_eq!(fs::read(&rom).unwrap(), fs::read(&elf).unwrap());
-    let doctor = p.ok(&["doctor", "--board", "demo"]);
+    let doctor = p.ok(&["info", "--board", "demo"]);
     assert!(!doctor.contains("objcopy"), "{doctor}");
 }
 
@@ -872,7 +872,7 @@ fn firmware_driver_links_cpp_libraries_without_board_startup_files() {
         "src/libs/answer/answer.cpp",
         "extern \"C\" int answer() { return 42; }\n",
     );
-    let doctor = p.ok(&["doctor", "--board", "demo"]);
+    let doctor = p.ok(&["info", "--board", "demo"]);
     assert!(
         doctor.contains("compiler driver") && !doctor.contains("ld.lld"),
         "{doctor}"

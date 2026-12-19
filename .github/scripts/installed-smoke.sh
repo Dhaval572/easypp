@@ -12,7 +12,7 @@ case "${1-}" in
         easypp --version
         easypp new hello
         cd hello
-        easypp doctor
+        easypp info --check
         output=$(easypp run)
         printf '%s\n' "$output"
         grep -Fxq 'Hello, world!' <<<"$output"

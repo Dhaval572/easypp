@@ -210,7 +210,7 @@ Easypp orders the jobs, runs independent jobs in parallel, and reruns jobs
 when their declarations, scripts, or inputs change or an output is missing.
 The component can include generated headers and compile generated C and C++
 sources. A generated `.qrc` goes through `rcc`, which also tracks the assets
-it references. The `info` and `doctor` commands inspect the source tree
+it references. `easypp info` and `easypp info --check` inspect the source tree
 without running the hook. CMake export runs the hook to discover generated
 sources and records the jobs it found. CMake checks the plan at configure time
 and reconfigures when tracked plan inputs change. The exported build runs the
@@ -303,7 +303,7 @@ generated locale directory to `bindtextdomain`.
 
   The selected package must expose the header through its compiler include
   flags. Easypp reports an error if a used pin names a missing package or
-  header. Use the same variable with `easypp doctor --explain` to see the
+  header. Use the same variable with `easypp info --explain` to see the
   choice and with `--frozen` to reproduce a recorded build.
 
 ### Toolchain and development commands
@@ -552,7 +552,7 @@ In a prepared environment, put the intended pkg-config installation first in
 `PKG_CONFIG_PATH` when multiple installations provide the same package name.
 For an isolated SDK, set `PKG_CONFIG_LIBDIR` to its metadata directories and
 clear inherited `PKG_CONFIG_PATH` entries. Verify the selected provider with
-`easypp doctor --explain` before recording the reference build.
+`easypp info --explain` before recording the reference build.
 
 For grading, record the environment used to build the tests separately. This
 captures test-only dependencies, the selected test executables, the arguments
@@ -704,7 +704,7 @@ copies. If the process stops during replacement, the next build or
 `easypp deps install` restores the previous copies before resolving the
 current declarations. Recovery also works with `--no-provision`. If you
 changed the manifest, restore its previous version to rebuild the old
-graph offline. `easypp doctor` reports pending recovery without changing files.
+graph offline. `easypp info --check` reports pending recovery without changing files.
 
 Build reports record each declaration, the resolved Git commit when applicable,
 and a SHA-256 digest of the copied tree. Batch submissions snapshot these

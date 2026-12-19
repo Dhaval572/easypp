@@ -105,7 +105,7 @@ The extension `elf` is reserved for the linker output. Use `format = "copy"`
 when the linker already produces the desired bytes. Easypp only requires
 `objcopy` if at least one output needs conversion.
 
-`easypp doctor --board NAME` prints the resolved definition, including
+`easypp info --board NAME` prints the resolved definition, including
 inherited keys and which linker script and startup code apply, and checks
 for the board's toolchain and runner.
 
@@ -118,7 +118,7 @@ By default, easypp prefixes GCC and binutils commands with `triple`.
 Set `toolchain = "clang"` to pass the triple to Clang and Clang++ using
 `--target`. By default this selects LLD and uses `llvm-objcopy` for
 conversions. Put the desired LLVM `bin` directory first on `PATH` for both
-`doctor` and `build`.
+`info` and `build`.
 
 The [GBA tiles example](https://github.com/tcanabrava/easypp-examples/tree/main/embedded/arm/gba-tiles)
 uses a custom board and a Python generator to convert an image into tile
@@ -312,7 +312,7 @@ and `qemu-user`. Try the standard-library-only [C++ example](https://github.com/
 ```sh
 easypp new --example systems/qemu/qemu-cpp
 cd qemu-cpp
-easypp doctor --target aarch64-linux-gnu
+easypp info --check --target aarch64-linux-gnu
 easypp build --target aarch64-linux-gnu
 easypp run --target aarch64-linux-gnu
 easypp test --target aarch64-linux-gnu

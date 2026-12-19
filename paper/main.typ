@@ -426,7 +426,7 @@ ignore the sanitizer.
 
 == Help around the build <sec-help>
 
-*Checking the environment.* `easypp doctor` checks Clang, the C++23 standard
+*Checking the environment.* `easypp info --check` checks Clang, the C++23 standard
 library, the linker and the Debug sanitizer runtime before a student creates
 a project. Inside a project it uses dependency discovery to check requirements
 such as Qt tools, CUDA development files, OpenMP and Conan setup. It reports

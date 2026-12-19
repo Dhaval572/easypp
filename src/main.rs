@@ -342,7 +342,9 @@ fn run_action(
         }
         Ok(())
     };
-    if let Actions::Doctor { explain } = action {
+    if let Actions::Info { check, explain } = action
+        && (check || explain || opts.board.is_some())
+    {
         if let Ok(root) = layout::find_root(&invoked_from) {
             select_environment(&mut opts, &root, false)?;
         }
@@ -542,7 +544,7 @@ fn run_action(
     if (builds_project
         || matches!(
             action,
-            Actions::Info | Actions::ExportCmake { .. } | Actions::Lint
+            Actions::Info { .. } | Actions::ExportCmake { .. } | Actions::Lint
         ))
         && selection.userspace.is_some()
     {
@@ -752,7 +754,7 @@ fn run_action(
             cuda.reconfigure(architecture.as_deref())?;
             Ok(ExitCode::SUCCESS)
         }
-        Actions::Info => {
+        Actions::Info { .. } => {
             print_info(&project, &opts);
             Ok(ExitCode::SUCCESS)
         }

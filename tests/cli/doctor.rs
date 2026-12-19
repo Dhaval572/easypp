@@ -56,7 +56,11 @@ fn fresh_checkouts_reuse_host_discovery_with_the_same_toolchain() {
 fn doctor_checks_the_toolchain_inside_and_outside_projects() {
     let standalone = Project::temporary("doctor-standalone");
     fs::create_dir(&standalone.dir).unwrap();
-    assert!(standalone.ok(&["doctor"]).contains("local toolchain"));
+    assert!(
+        standalone
+            .ok(&["info", "--check"])
+            .contains("local toolchain")
+    );
     assert!(!standalone.exists("build"));
 
     let project = Project::new("doctor");
@@ -67,7 +71,7 @@ fn doctor_checks_the_toolchain_inside_and_outside_projects() {
             "#define CONFIG_HEADER \"config.h\"\n#include CONFIG_HEADER\n\
              int main() { return VALUE != 42; }\n",
         );
-    let report = project.ok(&["doctor"]);
+    let report = project.ok(&["info", "--check"]);
     assert!(
         report.contains("C++23 standard library and linker"),
         "{report}"
@@ -94,7 +98,7 @@ fn doctor_explains_installed_header_providers_and_alternatives() {
         ));
     }
     let output = Command::new(easypp())
-        .args(["doctor", "--explain"])
+        .args(["info", "--explain"])
         .current_dir(&p.dir)
         .env("PKG_CONFIG_PATH", p.dir.join("pc"))
         .env("LOADEDMODULES", "compiler/1:math/2")
@@ -185,7 +189,7 @@ fn pins_an_exact_header_provider_across_cached_builds() {
         assert!(output.status.success(), "{}", text(&output));
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
     }
-    let explanation = invoke(&["doctor", "--explain"], pin);
+    let explanation = invoke(&["info", "--explain"], pin);
     let diagnostics = text(&explanation);
     assert!(explanation.status.success(), "{diagnostics}");
     assert!(
@@ -235,7 +239,7 @@ fn doctor_reports_missing_cuda_and_conan_without_installing_or_building() {
     let tools = project.dir.join("empty-path");
     fs::create_dir(&tools).unwrap();
     let out = Command::new(easypp())
-        .arg("doctor")
+        .args(["info", "--check"])
         .current_dir(&project.dir)
         .env("PATH", tools)
         .output()

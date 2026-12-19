@@ -41,7 +41,7 @@ int main() { return score(21) == 42 ? 0 : 1; }
 ```
 
 Run `easypp test`. A test passes when its program returns zero. If the
-toolchain itself fails, use `easypp doctor`. To inspect a failed build
+toolchain itself fails, use `easypp info --check`. To inspect a failed build
 command, rerun it with `--verbose`.
 
 Use `easypp test --list` to see the test executables without compiling.
@@ -118,7 +118,7 @@ easypp export-cmake       # write CMake build files for the same project
 easypp build --explain    # show why outputs need rebuilding
 easypp build --release    # -O2 -DNDEBUG instead of -O0 -g
 easypp info               # what was discovered, and what links to what
-easypp doctor             # check the toolchain and project dependencies
+easypp info --check       # check the toolchain and project dependencies
 easypp clean
 ```
 
@@ -129,13 +129,13 @@ Use `easypp run <name>` or `easypp debug <name>` to discover and build a
 specific executable with the project libraries. A named debug target can
 also be a test executable.
 
-`easypp doctor` works before you create a project. Inside a project it also
+`easypp info --check` works before you create a project. Inside a project it also
 checks the tools and libraries it can infer from the sources, including Qt,
 OpenMP, CUDA, and Conan setup. It reports required fixes without creating
 project build files or installing packages. Use `--release` to check the
 Release profile.
 
-Use `easypp doctor --explain` to see which project files include each
+Use `easypp info --explain` to see which project files include each
 external header and how easypp chooses an installed provider. It shows the
 matching header paths for the selected provider and competing packages, plus
 any loaded HPC modules. The explanation uses the current environment.

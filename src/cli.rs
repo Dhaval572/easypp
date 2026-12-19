@@ -89,11 +89,11 @@ impl BuildArgs {
             }
             if !matches!(
                 action,
-                Some(Actions::Build { .. } | Actions::Run { .. } | Actions::Doctor { .. })
+                Some(Actions::Build { .. } | Actions::Run { .. } | Actions::Info { .. })
             ) {
                 return Err(Cli::command().error(
                     ErrorKind::ArgumentConflict,
-                    "--board selects firmware for easypp build, run, or doctor",
+                    "--board selects firmware for easypp build, run, or info",
                 ));
             }
         }
@@ -344,11 +344,12 @@ pub enum Actions {
         #[command(subcommand)]
         action: DependencyAction,
     },
-    /// Show discovered targets, dependencies, and code generators.
-    Info,
-    /// Check the local toolchain and this project's build dependencies.
-    Doctor {
-        /// Explain how external headers are matched to installed dependencies.
+    /// Show targets, dependencies and generators, or check the toolchain.
+    Info {
+        /// Check the toolchain and dependencies. Also works outside a project.
+        #[arg(long)]
+        check: bool,
+        /// Run checks and explain which packages supply external headers.
         #[arg(long)]
         explain: bool,
     },
