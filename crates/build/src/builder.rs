@@ -1008,7 +1008,12 @@ fn output_state(output: &Path, additional: &[PathBuf]) -> Result<u64, String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            (info.dev(), info.ino(), info.mode()).hash(&mut hash);
+            (
+                generated::cache_device(path, info.dev()),
+                info.ino(),
+                info.mode(),
+            )
+                .hash(&mut hash);
         }
     }
     Ok(hash.finish())

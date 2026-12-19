@@ -6,6 +6,39 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path};
 
+#[cfg(target_os = "linux")]
+pub(super) const GPFS_MAGIC: rustix::fs::FsWord = 0x47504653;
+
+/// Persistent build stamps must agree across nodes even when Linux assigns
+/// different device numbers to the same GPFS mount. Keep using st_dev for
+/// live comparisons such as checking that two files are hard links.
+pub fn cache_device(path: &Path, device: u64) -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        use std::{cell::RefCell, collections::BTreeMap};
+        thread_local! {
+            static DEVICES: RefCell<BTreeMap<u64, u64>> = const { RefCell::new(BTreeMap::new()) };
+        }
+        // Query each filesystem once per thread, never once per object.
+        DEVICES.with_borrow_mut(|devices| {
+            *devices.entry(device).or_insert_with(|| {
+                if rustix::fs::statfs(path).is_ok_and(|s| s.f_type == GPFS_MAGIC)
+                    && let Ok(fs) = rustix::fs::statvfs(path)
+                    && fs.f_fsid != 0
+                {
+                    return fs.f_fsid;
+                }
+                device
+            })
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        device
+    }
+}
+
 const DIRECTORY: OFlags = OFlags::DIRECTORY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);

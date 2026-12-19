@@ -26,7 +26,10 @@ impl Stamp {
             modified: process::input_time(&metadata).ok()?,
             size: metadata.len(),
             #[cfg(unix)]
-            identity: (metadata.dev(), metadata.ino()),
+            identity: (
+                generated::cache_device(path, metadata.dev()),
+                metadata.ino(),
+            ),
         })
     }
 }

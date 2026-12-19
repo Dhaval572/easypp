@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 fn gpfs(file: &File) -> io::Result<bool> {
-    Ok(rustix::fs::fstatfs(file)?.f_type == 0x47504653)
+    Ok(rustix::fs::fstatfs(file)?.f_type == super::GPFS_MAGIC)
 }
 
 pub enum FileLock {
