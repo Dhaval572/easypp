@@ -190,17 +190,17 @@ fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestR
         .as_i64()
         .and_then(|v| v.try_into().ok());
     let reason = case["fail_reason"].as_str();
-    let run_failed = case["fail_phase"] == "run";
+    let phase = case["fail_phase"].as_str();
     // ReFrame 4.7 reports timeouts in the reason, without job_state.
     let timed_out = match case["job_state"].as_str() {
         Some(state) => state == "TIMEOUT",
-        None => run_failed && reason.is_some_and(|s| s.contains("job timed out")),
+        None => phase == Some("run") && reason.is_some_and(|s| s.contains("job timed out")),
     };
     let outcome = match case["result"].as_str() {
         Some("pass" | "xfail") => Outcome::Passed(code),
         Some("fail") if timed_out => Outcome::TimedOut,
-        Some("fail") if run_failed && code.is_none() => {
-            Outcome::Error(reason.unwrap_or("ReFrame job failed to run").into())
+        Some("fail") if phase == Some("setup") || (phase == Some("run") && code.is_none()) => {
+            Outcome::Error(reason.unwrap_or("ReFrame job failed to start").into())
         }
         Some("fail" | "xpass") => Outcome::Failed { code, signal: None },
         Some(other) => Outcome::Error(format!("ReFrame reported {other}")),
@@ -208,7 +208,9 @@ fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestR
     };
     let mut output = Vec::new();
     if !matches!(outcome, Outcome::Passed(_)) {
-        if let Some(reason) = reason {
+        if let Some(reason) = reason
+            && !matches!(&outcome, Outcome::Error(message) if message == reason)
+        {
             output.extend(reason.bytes().take(OUTPUT_LIMIT));
             output.push(b'\n');
         }
@@ -244,6 +246,7 @@ fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestR
         reframe: Some(json!({
             "attempts": attempts,
             "result": case["result"],
+            "fail_phase": phase,
             "system": case["system"],
             "partition": case["partition"],
             "environment": case["environ"],
@@ -254,4 +257,22 @@ fn result(case: &Value, name: &str, attempts: usize, dir: &Path) -> Result<TestR
         output,
         took: elapsed,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_errors_and_failed_assertions_have_different_outcomes() {
+        let check = |phase: &str| {
+            let case = json!({"result":"fail", "fail_phase":phase, "fail_reason":"no runtime"});
+            result(&case, "Example", 1, Path::new(".")).unwrap()
+        };
+        let setup = check("setup");
+        assert!(matches!(setup.outcome, Outcome::Error(message) if message == "no runtime"));
+        assert!(setup.output.is_empty());
+        assert_eq!(setup.reframe.unwrap()["fail_phase"], "setup");
+        assert!(matches!(check("sanity").outcome, Outcome::Failed { .. }));
+    }
 }
