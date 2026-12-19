@@ -79,6 +79,11 @@ When MPI is missing, easypp checks visible Lmod modules while keeping the
 loaded toolchain active. A build reports competing MPI providers if it cannot
 choose one from the current environment.
 
+If Easypp reports that an MPI module is already loaded but its headers
+only work after reloading it, check `.env` and `--env` for assignments to
+`PKG_CONFIG_PATH` or `CPATH`. Even an empty assignment replaces the paths
+provided by the site. Omit the assignment to inherit those paths.
+
 For CUDA projects in an Lmod environment, easypp looks for a visible CUDA
 module when it finds `.cu` sources and `nvcc` is missing. Build and run from
 the GPU allocation to use automatic GPU architecture detection. At ULHPC,

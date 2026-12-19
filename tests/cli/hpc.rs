@@ -652,6 +652,20 @@ esac
     assert!(!output.contains("HPC:"), "{output}");
     assert!(!output.contains("missing-transform-fixture"), "{output}");
 
+    // The site can preload a module before .env replaces its package paths.
+    p.write(
+        ".env",
+        "LOADEDMODULES=compiler/Base/1:math/Transform/1\nPKG_CONFIG_PATH=\n",
+    );
+    let output = run();
+    assert!(!output.status.success());
+    let error = text(&output);
+    assert!(
+        error.contains("math/Transform/1 is already loaded") && error.contains("PKG_CONFIG_PATH"),
+        "{error}"
+    );
+    p.remove(".env");
+
     p.write(
         "src/libs/helper/helper.c",
         "int helper(void) { return 0; }\n",

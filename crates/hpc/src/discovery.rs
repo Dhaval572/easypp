@@ -243,8 +243,17 @@ pub(super) fn resolve(
                     .iter()
                     .map(|(name, _, _)| name.as_str())
                     .collect();
+                let advice = if matches!(requirement.probe, Probe::Header(_))
+                    && let Some(loaded) = active.loaded().find(|name| names.contains(name))
+                {
+                    format!(
+                        "{loaded} is already loaded, but the header probe only succeeded after reloading it. Check whether .env or --env overrides PKG_CONFIG_PATH or CPATH."
+                    )
+                } else {
+                    "Load one module or list it in the selected easypp.conf environment.".into()
+                };
                 ambiguity = Some(format!(
-                    "Several Lmod modules supply {label}. Load one of {} or list it in the selected easypp.conf environment.",
+                    "Several Lmod modules supply {label}: {}. {advice}",
                     names.join(", ")
                 ));
             } else if !requirement.families.is_empty() {
