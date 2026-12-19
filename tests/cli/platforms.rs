@@ -251,6 +251,23 @@ fn target_options_are_validated_across_the_subcommand_boundary() {
 }
 
 #[test]
+fn clean_only_removes_the_selected_target_sdk() {
+    let p = Project::temporary("clean-sdk");
+    p.write("src/libs/num/num.c", "int number(void) { return 12; }\n")
+        .write("first/.keep", "")
+        .write("second/.keep", "")
+        .write("build/debug/keep", "");
+    let triple = "aarch64-linux-gnu";
+    let build = |sdk| p.ok(&["build", "--libs", "--target", triple, "--sysroot", sdk]);
+    build("first");
+    build("second");
+    p.ok(&["--sysroot", "first", "clean", "--target", triple]);
+    assert!(p.exists("build/debug/keep"));
+    assert!(!build("second").contains("Compiling"));
+    assert!(build("first").contains("Compiling"));
+}
+
+#[test]
 fn clean_rejects_board_selection_before_removing_outputs() {
     let p = Project::new("clean-board");
     p.write("build/debug/bin/host-program", "existing build");

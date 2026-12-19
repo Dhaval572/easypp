@@ -36,7 +36,10 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
             "easypp" => matches!(flag, "release" | "jobs" | "verbose" | "environment"),
             "new" | "jobs" | "deps" => false,
             "uninstall" | "fmt" | "doc" => flag == "env",
-            "clean" => matches!(flag, "env" | "environment" | "target" | "linkage"),
+            "clean" => matches!(
+                flag,
+                "env" | "environment" | "target" | "sysroot" | "linkage"
+            ),
             "cuda-arch" => matches!(flag, "env" | "environment" | "verbose" | "no_cache"),
             _ => {
                 let visible = match flag {

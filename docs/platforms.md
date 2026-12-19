@@ -319,8 +319,10 @@ easypp test --target aarch64-linux-gnu
 ```
 
 Native and target outputs and discovery databases are separate.
-`easypp clean --target aarch64-linux-gnu` removes the selected target's
-outputs. Debug cross builds use debug information with sanitizers disabled.
+`easypp clean --target aarch64-linux-gnu` removes outputs for the
+automatically detected SDK. If you built with an explicit sysroot, pass
+the same `--sysroot DIR` to `clean`. Builds for other SDKs stay intact.
+Debug cross builds use debug information with sanitizers disabled.
 
 To package cross-built programs and libraries, set `DESTDIR` to an absolute
 staging directory. This is required for `easypp install --target`.
