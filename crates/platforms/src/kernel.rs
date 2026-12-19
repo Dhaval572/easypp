@@ -57,9 +57,18 @@ fn marked(path: &Path) -> Result<bool, String> {
         .map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
-pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> {
-    let root = &project.root;
-    let source = root.join(SOURCE_DIR);
+struct Plan {
+    kbuild: String,
+    modules: Vec<String>,
+    files: Vec<(PathBuf, PathBuf)>,
+}
+
+pub fn module_names(project: &Project) -> Result<Vec<String>, String> {
+    Ok(plan(project, true)?.modules)
+}
+
+fn plan(project: &Project, source_only: bool) -> Result<Plan, String> {
+    let source = project.root.join(SOURCE_DIR);
     let mut kbuild = String::new();
     let mut modules = Vec::new();
     let mut files = Vec::new();
@@ -109,7 +118,8 @@ pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> 
                 objects.push(object.display().to_string());
             }
         }
-        if marked_count == 0 && path.is_file() && !has_generated {
+        // Inspection skips generation, so even a directory may lack its entry point.
+        if marked_count == 0 && (source_only || (path.is_file() && !has_generated)) {
             continue;
         }
         if marked_count != 1 {
@@ -126,6 +136,20 @@ pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> 
         writeln!(kbuild, "obj-m += {module}.o").unwrap();
         modules.push(module);
     }
+    Ok(Plan {
+        kbuild,
+        modules,
+        files,
+    })
+}
+
+pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> {
+    let root = &project.root;
+    let Plan {
+        kbuild,
+        modules,
+        files,
+    } = plan(project, false)?;
     if modules.is_empty() {
         if opts.kernel_build.is_some() {
             return Err(format!(

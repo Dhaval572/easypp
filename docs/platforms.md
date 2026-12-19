@@ -105,7 +105,8 @@ The extension `elf` is reserved for the linker output. Use `format = "copy"`
 when the linker already produces the desired bytes. Easypp only requires
 `objcopy` if at least one output needs conversion.
 
-`easypp info --board NAME` prints the resolved definition, including
+`easypp info` lists the project's boards, target triples and image filenames
+without requiring a board SDK. `easypp info --board NAME` prints the resolved definition, including
 inherited keys and which linker script and startup code apply, and checks
 for the board's toolchain and runner.
 
@@ -205,7 +206,8 @@ helper source files, put its C files and headers together in
 `src/kernel-module/<name>/`. Exactly one C file in that folder must contain
 `module_init`, `module_exit`, and `MODULE_LICENSE` calls. At the top level,
 C files without all three calls are ignored. The folder or file stem
-determines the module name.
+determines the module name. `easypp info` lists the discovered `.ko` files
+without requiring kernel headers or running Make.
 
 A [generator job](build.md#project-specific-generators) can target either
 the standalone C file or the module directory. Both `build` and

@@ -220,6 +220,7 @@ hook uses its `EASYPP` argument, CMake looks for `easypp` on `PATH` or uses the
 path set in `EASYPP_EXECUTABLE`. It passes an empty argument when Easypp is absent.
 Frozen builds and tests reject projects with a hook before invoking
 Python because the frozen report cannot verify custom generation.
+`easypp info` skips the hook and reports only targets visible in the source tree.
 `easypp test --list` asks the hook for its plan so it can list generated tests
 without running generation jobs.
 

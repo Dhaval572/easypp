@@ -1,6 +1,52 @@
 use super::support::*;
 use easypp_core::cross;
 
+#[test]
+fn info_discovers_platform_targets_before_building() {
+    let p = Project::temporary("platform-info");
+    p.write(
+        "src/firmware/demo/board.toml",
+        "triple = 'demo-none-eabi'\noutputs = ['hex']\n",
+    )
+    .write("src/firmware/.hidden/board.toml", "invalid")
+    .write(
+        "easypp/generate.py",
+        "raise RuntimeError('info ran the hook')",
+    );
+    let output = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("PATH", "")
+        .arg("info")
+        .output()
+        .unwrap();
+    let info = text(&output);
+    assert!(output.status.success(), "{info}");
+    assert!(
+        info.contains("demo-none-eabi") && info.contains("firmware.elf, firmware.hex"),
+        "{info}"
+    );
+    assert!(
+        !info.contains("executables:") && !p.exists("build"),
+        "{info}"
+    );
+
+    let entry = r#"module_init(start); module_exit(stop); MODULE_LICENSE("GPL");"#;
+    p.write("src/kernel-module/sample/entry.c", entry)
+        .write("src/kernel-module/standalone.c", entry)
+        .write("src/kernel-module/generated/.keep", "")
+        .write("src/kernel-module/helper.c", &format!("/* {entry} */"))
+        .write("src/bin/client.c", "int main(void) {}");
+    let info = p.ok(&["info", "--no-cache"]);
+    for target in ["sample.ko", "standalone.ko", "client", "firmware.hex"] {
+        assert!(info.contains(target), "missing {target}: {info}");
+    }
+    assert!(
+        info.contains("generated sources omitted") && !info.contains("generated.ko"),
+        "{info}"
+    );
+    assert!(!info.contains("helper.ko") && !p.exists("build"), "{info}");
+}
+
 fn have_arm64_qemu() -> bool {
     have("aarch64-linux-gnu-g++")
         && Path::new("/usr/aarch64-linux-gnu").is_dir()

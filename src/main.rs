@@ -442,10 +442,11 @@ fn run_action(
     } else {
         None
     };
+    let all_targets = full_build || matches!(action, Actions::Info { .. });
     let firmware = cfg!(target_os = "linux")
         && opts.cross.is_none()
         && (opts.board.is_some() || root.join(firmware::SOURCE_DIR).is_dir())
-        && (full_build
+        && (all_targets
             || (matches!(action, Actions::Run { .. })
                 && (opts.board.is_some() || !root.join(BIN_DIR).is_dir())));
     if firmware
@@ -455,14 +456,17 @@ fn run_action(
         return Err("firmware has no command-line arguments; select it with --board".into());
     }
     let kernel = matches!(action, Actions::KernelTest { .. })
-        || (full_build && opts.board.is_none() && root.join(kernel::SOURCE_DIR).is_dir());
+        || (cfg!(target_os = "linux")
+            && all_targets
+            && opts.board.is_none()
+            && root.join(kernel::SOURCE_DIR).is_dir());
     let userspace = match &action {
         Actions::KernelTest { program, .. } => program.as_ref().map(|name| ExecutableSelection {
             binaries: true,
             tests: false,
             name: Some(name.clone()),
         }),
-        _ if firmware && (opts.board.is_some() || !full_build) => None,
+        _ if firmware && (opts.board.is_some() || !all_targets) => None,
         // A firmware-only project can share src/libs without a host toolchain.
         _ if firmware
             && !write_report
@@ -705,7 +709,7 @@ fn run_action(
             Ok(ExitCode::SUCCESS)
         }
         Actions::Info { .. } => {
-            print_info(&project, &opts);
+            print_info(&project, &opts, &selection)?;
             Ok(ExitCode::SUCCESS)
         }
         _ => unreachable!(),
@@ -976,7 +980,11 @@ fn command_status(success: bool) -> ExitCode {
     }
 }
 
-fn print_info(project: &Project, opts: &Options) {
+fn print_info(
+    project: &Project,
+    opts: &Options,
+    selection: &project::BuildSelection,
+) -> Result<(), String> {
     let list = |v: &[String]| {
         if v.is_empty() {
             "-".to_string()
@@ -993,6 +1001,40 @@ fn print_info(project: &Project, opts: &Options) {
             "CUDA architecture: {}\n",
             cuda.architecture().unwrap_or("choose on first CUDA build")
         );
+    }
+
+    if project::has_generator(&project.root)? {
+        println!(
+            "{}: generated sources omitted from this summary\n",
+            project::GENERATOR_SCRIPT
+        );
+    }
+    if selection.firmware {
+        println!("firmware:");
+        for name in firmware::boards(&project.root, opts)? {
+            let board = firmware::board(&project.root, &name)?;
+            let images = std::iter::once("elf")
+                .chain(board.outputs.iter().map(|o| o.extension.as_str()))
+                .map(|ext| format!("firmware.{ext}"))
+                .collect::<Vec<_>>();
+            println!("  {name:<20} {:<20} {}", board.triple, images.join(", "));
+        }
+        println!();
+    }
+    #[cfg(target_os = "linux")]
+    if selection.kernel {
+        println!("kernel modules:");
+        let modules = kernel::module_names(project)?;
+        if modules.is_empty() {
+            println!("  (none)");
+        }
+        for name in modules {
+            println!("  {name}.ko");
+        }
+        println!();
+    }
+    if selection.userspace.is_none() {
+        return Ok(());
     }
 
     let details = |build: &project::BuildInputs, width: usize| {
@@ -1046,4 +1088,5 @@ fn print_info(project: &Project, opts: &Options) {
             println!("  {}", path.display());
         }
     }
+    Ok(())
 }

@@ -35,14 +35,14 @@ pub fn built_in_boards() -> impl Iterator<Item = &'static str> {
 }
 
 pub fn build(project: &Project, opts: &Options) -> Result<(), String> {
-    for name in boards(opts)? {
+    for name in boards(&project.root, opts)? {
         build_board(project, &board(&project.root, &name)?, opts)?;
     }
     Ok(())
 }
 
 pub fn run(project: &Project, opts: &mut Options) -> Result<ExitCode, String> {
-    let boards = boards(opts)?;
+    let boards = boards(&project.root, opts)?;
     let [board] = boards.as_slice() else {
         return Err("select a firmware image with easypp run --board BOARD".into());
     };
@@ -93,12 +93,11 @@ pub fn run(project: &Project, opts: &mut Options) -> Result<ExitCode, String> {
     Ok(process::exit_code(status))
 }
 
-fn boards(opts: &Options) -> Result<Vec<String>, String> {
+pub fn boards(root: &Path, opts: &Options) -> Result<Vec<String>, String> {
     if let Some(board) = &opts.board {
         return Ok(vec![board.clone()]);
     }
-    let root = Path::new(SOURCE_DIR);
-    let boards: Vec<_> = crate::entries(root)?
+    let boards: Vec<_> = crate::entries(&root.join(SOURCE_DIR))?
         .into_iter()
         .filter(|path| path.is_dir())
         .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
