@@ -183,7 +183,7 @@ fn final_cases(report: &Value) -> Result<impl ExactSizeIterator<Item = (&Value, 
     Ok(cases.into_values())
 }
 
-// ReFrame 4.7 and 4.11 can exit successfully after an import error. Only
+// ReFrame 4.7 and 4.11 can exit successfully after a loader error. Only
 // the loader warning identifies the missing check. A file absent from the
 // JSON report alone is fine, since it may target a different partition.
 fn run(
@@ -220,6 +220,13 @@ fn forward_output(child: &mut Child, interrupted: impl Fn() -> bool) -> io::Resu
         if let Some(reason) = line.strip_prefix(b"WARNING: skipping test ") {
             errors.push(format!(
                 "ReFrame skipped test {}",
+                String::from_utf8_lossy(reason).trim_end()
+            ));
+        } else if let Some(reason) = line.strip_prefix(b"WARNING: check path ")
+            && reason.trim_ascii_end().ends_with(b" does not exist")
+        {
+            errors.push(format!(
+                "ReFrame check path {}",
                 String::from_utf8_lossy(reason).trim_end()
             ));
         }

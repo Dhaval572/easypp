@@ -452,6 +452,31 @@ class CheckSolver(rfm.RunOnlyRegressionTest):
     for name in ["serial", "CheckSolver"] {
         assert!(cases.iter().any(|case| case["name"] == name), "{mixed}");
     }
+    // A check can disappear between Easypp's discovery and ReFrame's import.
+    p.write(
+        other,
+        &check.replace("valid_systems = [\"other\"]", "valid_systems = [\"*\"]"),
+    );
+    p.write(
+        "reframe",
+        "#!/bin/sh\nmv easypp/reframe/other.py removed.py || exit 1\nPATH=$ORIGINAL_PATH exec reframe \"$@\"\n",
+    );
+    let missing = with_wrapper(&p, "reframe")
+        .args(["--backend", "reframe", "--results", "missing.json"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success(), "{}", text(&missing));
+    let partial = read_json(p.dir.join("missing.json"));
+    assert_eq!(partial["status"], "error");
+    assert_eq!(partial["error"]["phase"], "run");
+    assert!(
+        partial["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(other)
+    );
+    assert_eq!(partial["tests"].as_array().unwrap().len(), 2);
+
     // ReFrame can exit successfully after dropping a file that failed to import.
     p.write(
         other,

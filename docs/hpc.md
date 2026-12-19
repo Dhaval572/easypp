@@ -355,7 +355,7 @@ we used `toolchain/gompi/2023b` with `CC=gcc`, `CXX=g++` and
 `SLURM_MPI_TYPE=pmix_v6`. Use the MPI settings for your site.
 
 ReFrame can filter checks by system and programming environment. If its
-loader warns that it skipped a test or test file, Easypp reports a run
+loader warns that a check path is missing or it skipped a test or file, Easypp reports a run
 error even when the remaining checks pass. Keep ReFrame's standard warning
 output enabled. ReFrame 4.7 and 4.11 omit these load errors from the JSON report.
 When ReFrame produces a readable report, Easypp keeps completed cases in
