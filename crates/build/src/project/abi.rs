@@ -1,7 +1,7 @@
 //! ABI options have to agree even when the SDK that supplied them is private.
 use super::{Discovery, Library};
 use easypp_core::{project_config, source::Lang, toolchain};
-use easypp_deps::system::SysDep;
+use easypp_deps::system::{SysDep, System};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -18,6 +18,25 @@ fn option(flag: &str) -> Option<&'static str> {
             .filter(|n| matches!(*n, "1" | "2" | "4" | "8" | "16"))
             .map(|_| "struct packing"),
     }
+}
+
+/// Keep the declared ABI settings with the package that supplied them.
+/// A CMake consumer may find a different installation of the same package.
+pub(super) fn package_flags<'a>(
+    system: &System,
+    deps: impl Iterator<Item = &'a SysDep>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut packages = BTreeMap::new();
+    for dep in deps.collect::<BTreeSet<_>>() {
+        if let SysDep::Pkg(name) = dep {
+            let mut flags = system.compile_flags(&BTreeSet::from([dep.clone()]));
+            flags.retain(|flag| option(flag).is_some());
+            if !flags.is_empty() {
+                packages.insert(name.clone(), flags);
+            }
+        }
+    }
+    packages
 }
 
 #[derive(Default)]
@@ -55,6 +74,7 @@ impl Discovery<'_> {
         deps: &[SysDep],
         libraries: &[String],
         libs: &BTreeMap<String, Library>,
+        packages: &BTreeMap<String, Vec<String>>,
     ) -> Result<Vec<String>, String> {
         let mut abi = Requirements::default();
         for name in libraries {
@@ -63,9 +83,11 @@ impl Discovery<'_> {
             }
         }
         for dep in deps {
-            for flag in self.system.compile_flags(&BTreeSet::from([dep.clone()])) {
-                if option(&flag).is_some() {
-                    abi.add(&flag, &dep.label())?;
+            if let SysDep::Pkg(name) = dep
+                && let Some(flags) = packages.get(name)
+            {
+                for flag in flags {
+                    abi.add(flag, &dep.label())?;
                 }
             }
         }

@@ -215,7 +215,7 @@ fn cmake_dep(dep: &SysDep) -> String {
 #[derive(Default)]
 pub(crate) struct CMakePackages<'a> {
     pub qt: BTreeSet<&'a str>,
-    pub pc: BTreeSet<&'a str>,
+    pub pc: BTreeMap<&'a str, &'a [String]>,
     native: BTreeSet<&'a str>,
     pub needs_qt_core: bool,
 }
@@ -247,7 +247,8 @@ impl<'a> CMakePackages<'a> {
                     if let Some(component) = qt_component(name) {
                         packages.qt.insert(component);
                     } else {
-                        packages.pc.insert(name);
+                        let abi = project.package_abi.get(name).map_or(&[][..], Vec::as_slice);
+                        packages.pc.insert(name, abi);
                     }
                 }
                 SysDep::OpenMp => {
@@ -275,12 +276,22 @@ impl<'a> CMakePackages<'a> {
         };
         if !self.pc.is_empty() {
             let _ = writeln!(w, "{find}(PkgConfig{required})");
-            for name in &self.pc {
+            for (&name, &flags) in &self.pc {
                 let var = pkg_var(name);
                 let _ = writeln!(
                     w,
                     "pkg_check_modules({var} REQUIRED IMPORTED_TARGET {name})"
                 );
+                // A link-only dependency can still change the ABI of an
+                // archive. Check the selected SDK without exposing its Cflags.
+                for flag in flags {
+                    let _ = writeln!(
+                        w,
+                        r#"if(NOT "{flag}" IN_LIST {var}_CFLAGS_OTHER)
+  message(FATAL_ERROR "Incompatible ABI for {name}. Expected {flag} but version ${{{var}_VERSION}} does not declare it. Check PKG_CONFIG_PATH.")
+endif()"#
+                    );
+                }
             }
         }
         if !self.qt.is_empty() {

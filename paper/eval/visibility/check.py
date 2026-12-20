@@ -14,8 +14,9 @@ def write(path, text):
     path.write_text(text)
 
 
-def run(root, *args):
-    sdk_dir = root / ("relocated" if (root / "relocated").exists() else "sdk")
+def run(root, *args, sdk_dir=None):
+    if sdk_dir is None:
+        sdk_dir = root / ("relocated" if (root / "relocated").exists() else "sdk")
     env = dict(
         os.environ,
         CC="clang",
@@ -212,12 +213,31 @@ def unrelated_macro(root):
     )
 
 
-def moved_sdk(root):
-    sdk(root, libs="-L${pcfiledir}/../lib -lprobe_codec")
-    write(root / "sdk/codec.cpp", "int codec(void) { return 42; }\n")
+def codec(root, source, *flags):
+    sdk(root, " ".join(flags), libs="-L${pcfiledir}/../lib -lprobe_codec")
+    write(root / "sdk/codec.cpp", source)
     (root / "sdk/lib").mkdir()
-    run(root, "clang++", "-fPIC", "-c", "sdk/codec.cpp", "-o", "codec.o")
+    run(root, "clang++", "-fPIC", *flags, "-c", "sdk/codec.cpp", "-o", "codec.o")
     run(root, "ar", "rcs", "sdk/lib/libprobe_codec.a", "codec.o")
+
+
+def switched_sdk(root):
+    # Same package name and version, different binary layouts.
+    source = "enum Status { idle, ready };\nint codec() { return sizeof(Status); }\n"
+    codec(root, source, "-fno-short-enums")
+    (root / "sdk").rename(root / "alternate")
+    codec(root, source, "-fshort-enums")
+    project(
+        root,
+        "enum Status { idle, ready };",
+        """#include <probesdk/codec.h>
+int value() { return codec() == sizeof(Status) ? codec() : -1; }""",
+        "sizeof(Status)",
+    )
+
+
+def moved_sdk(root):
+    codec(root, "int codec(void) { return 42; }\n")
     project(
         root, "", "#include <probesdk/codec.h>\nint value(void) { return codec(); }"
     )
@@ -284,26 +304,46 @@ def check(root, easypp, linkage, case, backend):
         return run(root, "./pc-client")
 
     def cmake_client():
-        run(
-            root,
+        configure = [
             "cmake",
             "-S",
             "consumer",
-            "-B",
-            "out",
             "-G",
             "Ninja",
             f"-DCMAKE_PREFIX_PATH={root}/prefix",
-        )
+        ]
+        run(root, *configure, "-B", "out")
         run(root, "cmake", "--build", "out")
-        return run(root, "./out/client")
+        run(root, "./out/client")
+        if case != switched_sdk:
+            return
+
+        # Use a fresh cache, so CMake actually looks up the other provider.
+        try:
+            run(root, *configure, "-B", "other", sdk_dir=root / "alternate")
+        except subprocess.CalledProcessError as error:
+            if (
+                linkage == "static"
+                and "Incompatible ABI for probesdk" in error.stderr
+                and "-fshort-enums" in error.stderr
+            ):
+                return
+            raise
+        if linkage == "static":
+            raise RuntimeError(
+                "CMake accepted an incompatible SDK for a static archive"
+            )
+        # A shared API has already linked its private codec.
+        run(root, "cmake", "--build", "other")
+        run(root, "./other/client")
 
     results = []
     for client in (lambda: run(root, "./prefix/bin/client"), pkg_client, cmake_client):
         try:
             client()
             results.append("ok")
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, RuntimeError) as error:
+            print(error)
             results.append("FAIL")
     return ["ok", *results]
 
@@ -323,6 +363,7 @@ CASES = {
         readme,
         unrelated_macro,
         moved_sdk,
+        switched_sdk,
     )
 }
 

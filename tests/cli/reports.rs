@@ -509,3 +509,86 @@ fn test_results_record_setup_and_build_errors() {
         );
     }
 }
+
+#[test]
+fn switching_sdk_prefixes_updates_the_client_abi_without_cleaning() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("switch-sdk");
+    p.write("src/libs/api/api.h", "enum Status { idle, ready };\nint status_size();\n")
+        .write(
+            "src/libs/api/api.cpp",
+            "#include \"api.h\"\n#include <choicesdk/codec.h>\nint status_size() { return sizeof(Status); }\n",
+        )
+        .write(
+            "src/bin/client.cpp",
+            r#"#include <api/api.h>
+#include <cstdio>
+#ifdef SDK_INTERNAL
+#error Private definition leaked to the client
+#endif
+int main() {
+    std::puts(sizeof(Status) == 1 ? "small" : "large");
+    return status_size() != static_cast<int>(sizeof(Status));
+}
+"#,
+        );
+    for (prefix, flag) in [("small", "-fshort-enums"), ("large", "-fno-short-enums")] {
+        p.write(&format!("{prefix}/include/choicesdk/codec.h"), "")
+            .write(
+                &format!("{prefix}/pc/choicesdk.pc"),
+                &format!("Name: choicesdk\nDescription: enum ABI\nVersion: 1\nCflags: -I${{pcfiledir}}/../include -DSDK_INTERNAL {flag}\n"),
+            );
+    }
+    for (linkage, dir) in [
+        ("static", "build/release"),
+        ("shared", "build/shared/release"),
+    ] {
+        let run = |first: &str, second: &str, args: &[&str]| {
+            Command::new(easypp())
+                .args(["build", "--release", "--linkage", linkage])
+                .args(args)
+                .current_dir(&p.dir)
+                .env(
+                    "PKG_CONFIG_PATH",
+                    std::env::join_paths([first, second].map(|sdk| p.dir.join(sdk).join("pc")))
+                        .unwrap(),
+                )
+                .env_remove("LMOD_CMD")
+                .output()
+                .unwrap()
+        };
+        let report = format!("{dir}/build-report.json");
+        for (first, second, flag) in [
+            ("small", "large", "-fshort-enums"),
+            ("large", "small", "-fno-short-enums"),
+            ("small", "large", "-fshort-enums"),
+        ] {
+            let build = run(first, second, &["--report"]);
+            assert!(build.status.success(), "{}", text(&build));
+            let data = read_json(p.dir.join(&report));
+            assert!(
+                data["dependencies"][0]["metadata"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("/{first}/pc/choicesdk.pc"))
+            );
+            let flags = data["programs"][0]["compile_flags"].as_array().unwrap();
+            assert!(flags.iter().any(|f| f == flag), "{flags:?}");
+            let client = Command::new(p.dir.join(dir).join("bin/client"))
+                .output()
+                .unwrap();
+            assert!(client.status.success(), "{}", text(&client));
+            assert_eq!(String::from_utf8_lossy(&client.stdout).trim(), first);
+
+            let frozen = run(second, first, &["--frozen", &report]);
+            let messages = text(&frozen);
+            assert!(
+                !frozen.status.success() && messages.contains("dependencies[0].metadata differs"),
+                "{messages}"
+            );
+            assert!(!messages.contains("Compiling"), "{messages}");
+        }
+    }
+}

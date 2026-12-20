@@ -29,8 +29,8 @@ installation prefix. A dash means that the client check does not apply.
 
 ## Regression checks
 
-The Linux CI job runs both commands. Each backend runs all twelve cases
-with both linkages. The eight successful cases must run the project program
+The Linux CI job runs both commands. Each backend runs all thirteen cases
+with both linkages. The nine successful cases must run the project program
 and both independent clients. The remaining four must fail during discovery.
 
 | Case | Expected outcome |
@@ -47,6 +47,15 @@ and both independent clients. The remaining four must fail during discovery.
 | `readme` | Ignore a Markdown example containing a private include. |
 | `unrelated_macro` | An implementation macro leaves the private SDK definition local. |
 | `moved_sdk` | Both installed clients link after the SDK moves and `PKG_CONFIG_PATH` changes. |
+| `switched_sdk` | CMake rejects a conflicting SDK for the installed static archive. The shared client still runs. |
+
+`switched_sdk` builds two real archives that both advertise `probesdk`
+version 1. One uses `-fshort-enums`, the other uses `-fno-short-enums`.
+After checking the original clients, the driver configures a fresh CMake
+client with the second SDK. For the static case, the CMake column reads
+`ok` only if configuration fails with the diagnostic naming the package
+and its required flag. The shared case must build and run with the second
+SDK on the search path.
 
 The SDK in `moved_sdk` has only an include path in its compiler flags.
 The static pkg-config test depends on pkgconf's handling of

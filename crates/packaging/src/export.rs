@@ -376,7 +376,7 @@ endif()
     }
     if deps
         .pc
-        .iter()
+        .keys()
         .any(|name| dependency::provider(name).is_some())
     {
         let mut paths = Vec::new();

@@ -52,15 +52,19 @@ settings, macro expansion, export guards and a relocated SDK. A limited set
 of pkg-config providers also uses `Requires.internal` for relocation.
 See the [pkg-config limitations](build.md#dependency-visibility).
 
+The [build report tests](../tests/cli/reports.rs) switch between SDK
+prefixes in a single build directory for each linkage and check that a
+frozen build rejects the switch. The `switched_sdk` consumer regression
+uses two archives with identical package names and versions. Before the
+fix, the static client and library reported one-byte enums while the
+second SDK reported four. Generated CMake files now check the recorded
+ABI flags when resolving the dependency.
+
 ### Remaining limitations
 
-- An include can identify a provider without establishing ABI compatibility.
-  Compare provider versions, compiler targets and ABI-affecting definitions in
-  the existing build reports. Test two installations of one library built
-  with incompatible settings before promising compatibility checks.
-- For optional providers and alternate implementations, exercise the existing
-  environment profiles and header pins. Test a change of selection without a
-  clean build. Keep the static and shared variants in separate build trees.
+- ABI checks depend on accurate pkg-config declarations. They cannot detect
+  an SDK binary built with options its metadata omits. Inspect the selected
+  package, toolchain and flags in the build report when comparing systems.
 - Public header probes cover the current consumer flags. Check additional
   configurations for code selected by optional definitions and generators.
   A header that needs context from its includer can still require conservative

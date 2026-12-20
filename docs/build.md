@@ -297,6 +297,19 @@ requirements and explicit compiler, environment or per-source options.
 Keep other ABI settings consistent across the project and its consumers.
 Easypp cannot verify the settings used to build a precompiled binary.
 
+When CMake looks up a pkg-config dependency, Easypp's generated CMake
+files check that it still declares the recognized ABI flags recorded at
+export or install time. Two SDKs can have the same version and disagree
+on enum size. This check also applies to a static library's private link
+dependencies. A shared library's private SDK stays out of the installed
+CMake interface.
+
+After changing `PKG_CONFIG_PATH`, run `cmake --fresh -S . -B build-cmake`
+to repeat package discovery in an existing CMake build directory. Native
+Easypp builds pick up the changed search order automatically. Use
+`easypp build --report` to see the selected package file and compile flags,
+or `--frozen` with a previous report to reject a change of SDK.
+
 A static archive can still need its private libraries at the final link.
 Easypp keeps those link arguments in native builds, CMake and the installed
 pkg-config file. Shared libraries link their private dependencies themselves.

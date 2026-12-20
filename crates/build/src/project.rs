@@ -254,6 +254,7 @@ pub struct Project {
     /// Nested include directories per input, with whether to search locally too.
     pub(crate) nested_include_dirs: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
     pub cmake_packages: BTreeMap<String, String>,
+    pub package_abi: BTreeMap<String, Vec<String>>,
     pub generated: Generated,
     /// The code generators some component or catalog needs.
     pub tools: codegen::Tools,
@@ -725,6 +726,7 @@ fn discover(
         return Err("Qt and KDE code generation are not available for cross targets.".into());
     }
     let mut dependencies = components.clone().flat_map(|(_, build)| &build.system);
+    let package_abi = abi::package_flags(&system, dependencies.clone());
     let uses_cuda = dependencies.clone().any(|dep| *dep == SysDep::CudaRuntime);
     let uses_qt = dependencies.any(qt::is_qt);
     let tools = codegen::Tools::resolve(
@@ -790,7 +792,13 @@ fn discover(
         let mut used = BTreeSet::new();
         compile_system.retain(|dep| used.insert(dep.clone()));
         let abi = discovery
-            .abi_flags(&lib.build.sources, &lib.build.system, &visible, &libs)
+            .abi_flags(
+                &lib.build.sources,
+                &lib.build.system,
+                &visible,
+                &libs,
+                &package_abi,
+            )
             .map_err(|e| format!("{name}: {e}"))?;
         let lib = libs.get_mut(name).unwrap();
         lib.abi_flags = abi;
@@ -808,6 +816,7 @@ fn discover(
                 &target.build.compile_system,
                 &target.build.compile_libs,
                 &libs,
+                &package_abi,
             )
             .map_err(|e| format!("{}: {e}", target.name))?;
         resolve_flags(&mut target.build, &target.entry, None, &abi);
@@ -847,6 +856,7 @@ fn discover(
         compiler_include_dirs: snapshot.include_dirs,
         nested_include_dirs,
         cmake_packages: snapshot.cmake_packages,
+        package_abi,
         generated,
         tools,
         gettext,
