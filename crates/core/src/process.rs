@@ -110,9 +110,13 @@ pub fn executable_in_path(program: &str) -> Option<PathBuf> {
 
 /// Resolve a compiler driver without picking a ccache or sccache masquerade.
 /// Some distributions put compiler-named cache symlinks earlier on PATH.
+/// An explicit path is the caller's own choice: it is kept verbatim, so a
+/// wrapper keeps being invoked through the name that was asked for, and is
+/// accepted only when it is an executable file.
 pub fn compiler_in_path(program: &str) -> Option<PathBuf> {
-    if Path::new(program).components().count() > 1 {
-        return Path::new(program).is_file().then(|| PathBuf::from(program));
+    let path = Path::new(program);
+    if path.components().count() > 1 {
+        return executable_file(path);
     }
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths).find_map(|dir| {
