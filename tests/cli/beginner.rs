@@ -250,3 +250,65 @@ fn scaffold_preserves_existing_symlinks() {
     assert!(!missing.exists());
     assert!(p.exists("src/bin/hello.cpp"));
 }
+
+#[test]
+fn completions_follow_visible_options_without_loading_the_project() {
+    let p = Project::new("completions");
+    p.write(".env", "malformed assignment\n");
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        let out = p.run(&["completions", shell]);
+        assert!(out.status.success(), "{shell}: {}", text(&out));
+        assert!(out.stderr.is_empty(), "{}", text(&out));
+        assert!(text(&out).contains("easypp"), "{shell}");
+    }
+    let script = p.ok(&["completions", "bash"]);
+    p.write("completion.bash", &script);
+    let out = Command::new("bash")
+        .current_dir(&p.dir)
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            r#"
+source ./completion.bash || exit 1
+suggests() {
+    COMP_WORDS=(easypp "$1" "$2")
+    COMP_CWORD=2
+    _easypp easypp "$2" "$1"
+    [[ " ${COMPREPLY[*]} " == *" $2 "* ]]
+}
+suggests new --example && ! suggests new --release &&
+suggests build --release && ! suggests run --kernel-build &&
+suggests run --backend && ! suggests completions --linkage
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+#[test]
+fn completion_output_errors_are_reported_without_panicking() {
+    let out = Command::new(easypp())
+        .args(["completions", "bash"])
+        .stdout(fs::File::options().write(true).open("/dev/full").unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("cannot write completions"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn unambiguous_command_prefixes_preserve_the_full_commands() {
+    let p = Project::new("prefixes");
+    assert_eq!(p.ok(&["r", "--help"]), p.ok(&["run", "--help"]));
+    assert_eq!(
+        p.ok(&["deps", "i", "--help"]),
+        p.ok(&["deps", "install", "--help"])
+    );
+    assert_eq!(p.run(&["c", "--help"]).status.code(), Some(2));
+}

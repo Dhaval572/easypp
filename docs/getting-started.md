@@ -126,15 +126,18 @@ easypp clean
 
 Commands accept unambiguous prefixes, so `easypp r` runs the default program and
 `easypp deps i` installs dependencies. `easypp completions <shell>` prints a
-completion script for bash, zsh, fish, elvish and powershell. Install it in your
-shell's completion directory:
+completion script for bash, zsh, fish, elvish and powershell. It works outside
+a project and skips the project environment unless you supply `--env`.
+Use the following commands to install it for your shell.
 
 ```sh
 # bash
+mkdir -p ~/.local/share/bash-completion/completions
 easypp completions bash > ~/.local/share/bash-completion/completions/easypp
 # zsh, after adding ~/.zsh/completions to fpath before compinit
 mkdir -p ~/.zsh/completions && easypp completions zsh > ~/.zsh/completions/_easypp
 # fish
+mkdir -p ~/.config/fish/completions
 easypp completions fish > ~/.config/fish/completions/easypp.fish
 ```
 

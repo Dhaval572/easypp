@@ -96,7 +96,43 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
     })
 }
 
+// Static completion generators can include hidden globals. Project the built
+// parser into local, visible options so Clap cannot propagate them a second time.
+fn visible_command(cmd: &clap::Command) -> clap::Command {
+    let mut visible = clap::Command::new(cmd.get_name().to_owned());
+    if let Some(about) = cmd.get_about() {
+        visible = visible.about(about.clone());
+    }
+    if let Some(version) = cmd.get_version() {
+        visible = visible.version(version.to_owned());
+    }
+    let args = cmd
+        .get_arguments()
+        .filter(|arg| !arg.is_hide_set() && !matches!(arg.get_id().as_str(), "help" | "version"))
+        .filter(|arg| cmd.get_name() != "completions" || !arg.is_global_set())
+        .cloned()
+        .map(|arg| arg.global(false));
+    visible.args(args).subcommands(
+        cmd.get_subcommands()
+            .filter(|sub| !sub.is_hide_set() && sub.get_name() != "help")
+            .map(visible_command),
+    )
+}
+
 impl Cli {
+    pub fn completions(
+        shell: clap_complete::Shell,
+        out: &mut dyn std::io::Write,
+    ) -> std::io::Result<()> {
+        use clap_complete::Generator;
+        let mut parser = Self::command();
+        parser.build();
+        let mut command = visible_command(&parser).bin_name("easypp");
+        command.build();
+        shell.try_generate(&command, out)?;
+        out.flush()
+    }
+
     pub fn read(args: impl Iterator<Item = OsString>) -> Self {
         let mut cmd = Self::command();
         let matches = cmd

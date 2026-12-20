@@ -112,6 +112,15 @@ fn run() -> Result<ExitCode, String> {
         build,
         env,
     } = Cli::read(std::iter::once(executable).chain(args));
+    if let Actions::Completions { shell } = action {
+        // Completion scripts depend only on the CLI. Keep explicit --env handling.
+        if !reapplied && env.is_some() {
+            invocation_env::apply(env.as_deref())?;
+        }
+        Cli::completions(shell, &mut std::io::stdout().lock())
+            .map_err(|error| format!("cannot write completions: {error}"))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Actions::New {
         name,
         example,
@@ -174,11 +183,6 @@ fn run_action(
     build: BuildArgs,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
-    if let Actions::Completions { shell } = &action {
-        let mut command = Cli::command();
-        clap_complete::generate(*shell, &mut command, "easypp", &mut std::io::stdout());
-        return Ok(ExitCode::SUCCESS);
-    }
     if let Actions::Uninstall { prefix } = &action {
         let destination = install::Destination::resolve(prefix.as_deref())?;
         let current = std::env::current_dir().map_err(|e| e.to_string())?;
