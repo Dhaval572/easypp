@@ -59,6 +59,20 @@ Miri's default isolation. Keep using native `cargo test` for the
 filesystem and database tests and for the CLI suite, which starts external
 programs.
 
+### ReFrame checks
+
+The ReFrame job runs independently of the main Linux suite. It checks that
+the runner is on `PATH` because some integration tests skip live execution
+when the runner is missing. To run both the CLI and runner tests locally
+on Linux, use the same pinned version as CI.
+
+```sh
+pipx install reframe-hpc==4.11.1
+export PATH="$(pipx environment --value PIPX_BIN_DIR):$PATH"
+reframe --version
+cargo test --locked --workspace "reframe::" -- --include-ignored
+```
+
 ### Documentation checks
 
 The Documentation job runs independently of the full Linux build. It requires

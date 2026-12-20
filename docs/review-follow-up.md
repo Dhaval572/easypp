@@ -1,7 +1,8 @@
 # Easypp priorities after the December review
 
 This assessment compares [the review](https://gist.github.com/vinniefalco/2f59daa1296c3f8cc4f3852ba225528f)
-of `ab8a2d0` with checkout `f2544a5`. The visibility changes below have been implemented. The other sections describe recommended follow-up work.
+of `ab8a2d0` with checkout `f2544a5`. The visibility changes and CI job
+separation below have been implemented.
 
 ## 1. Make the ordinary workflow a release criterion
 
@@ -14,13 +15,11 @@ Use the [classroom pilot](classroom-pilot.md) to check that someone starting
 from the archive can create, run, break, fix and test a project without Rust
 or a source checkout. Record manual interventions and time to the first passing test.
 
-Keep the first-run CI job small. Today the full Linux suite still waits for
-ReFrame installation. Commit `47b223f` corrected the executable lookup and
-`975daa4` separated documentation checks. Move the ReFrame setup and its tests
-to a required job of their own so an installation failure still gets reported
-while ordinary build results remain available. Give specialist workflows
-independent test results and list their supported environments. Keep existing
-HPC functionality available to users who rely on it.
+The [CI workflow](../.github/workflows/ci.yml) runs the beginner walkthrough,
+the Linux suite, documentation and ReFrame independently. A ReFrame setup
+failure fails its job while ordinary builds and installed consumer checks
+can continue. The [development guide](development.md#reframe-checks)
+describes how to reproduce the ReFrame checks locally.
 
 ## 2. Separate public compile requirements from final link requirements
 
