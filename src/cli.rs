@@ -685,3 +685,31 @@ pub struct ConanArgs {
     #[arg(long)]
     pub build_missing: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_subcommand_prefixes_are_inferred() {
+        assert!(matches!(
+            Cli::try_parse_from(["easypp", "r"]).unwrap().command,
+            Actions::Run { .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["easypp", "b", "--release"])
+                .unwrap()
+                .command,
+            Actions::Build { .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["easypp", "deps", "i"])
+                .unwrap()
+                .command,
+            Actions::Deps {
+                action: DependencyAction::Install(_)
+            }
+        ));
+        assert!(Cli::try_parse_from(["easypp", "i"]).is_err());
+    }
+}
