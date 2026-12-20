@@ -111,6 +111,12 @@ pub enum SysDep {
     /// from any `#pragma omp` line, since pragmas need no header.
     OpenMp,
     CudaRuntime,
+    /// Compiler-visible Boost component with an optional default-path library.
+    Boost {
+        component: String,
+        include_dir: PathBuf,
+        library: Option<String>,
+    },
 }
 
 pub struct HeaderResolution {
@@ -145,6 +151,12 @@ impl SysDep {
             SysDep::Pkg(name) => name.clone(),
             SysDep::OpenMp => "openmp".into(),
             SysDep::CudaRuntime => "CUDA runtime".into(),
+            SysDep::Boost {
+                component, library, ..
+            } => library.as_ref().map_or_else(
+                || format!("Boost::{component} (headers)"),
+                |name| format!("-l{name}"),
+            ),
             SysDep::Lib { name, dir: None } => format!("-l{name}"),
             SysDep::Lib {
                 name,
@@ -152,6 +164,24 @@ impl SysDep {
             } => format!("-l{name} ({})", dir.display()),
         }
     }
+}
+
+/// This identifies the headers only. A linker search can select another prefix.
+pub fn boost_header_version(include_dir: &Path) -> Option<String> {
+    let header = fs::read_to_string(include_dir.join("boost/version.hpp")).ok()?;
+    let version = header.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        if words.next()? == "#define" && words.next()? == "BOOST_VERSION" {
+            return words.next()?.parse::<u32>().ok();
+        }
+        None
+    })?;
+    Some(format!(
+        "{}.{}.{}",
+        version / 100000,
+        version / 100 % 1000,
+        version % 100
+    ))
 }
 
 /// Headers that live in libc but whose code is in a separate library.
@@ -315,6 +345,10 @@ impl System {
                 &self.snapshot.packages[index].declared_libraries
             }),
             SysDep::Lib { name, .. } if libc_extra(include).is_none() => std::slice::from_ref(name),
+            SysDep::Boost {
+                library: Some(name),
+                ..
+            } => std::slice::from_ref(name),
             _ => &[],
         }
     }
@@ -554,6 +588,13 @@ impl System {
             if self.snapshot.builtin_dirs.contains(dir) {
                 return (None, "compiler builtin header");
             }
+            // A bare json.pc or libjson can belong to an unrelated project.
+            // Keep the component identity for CMake even for header-only use.
+            if let Some(("boost", component @ ("asio" | "json" | "program_options" | "system"))) =
+                module_parts(include)
+            {
+                return self.boost_component(component, dir);
+            }
             let provider = self
                 .package_named_like(include)
                 .or_else(|| self.library_file_named_like(include));
@@ -623,6 +664,47 @@ impl System {
         self.package(&format!("Qt6{rest}"))
     }
 
+    fn boost_component(
+        &self,
+        component: &str,
+        include_dir: &Path,
+    ) -> (Option<SysDep>, &'static str) {
+        let name = format!("boost_{component}");
+        if let Some(pkg) = self.package(&name) {
+            return (
+                Some(pkg),
+                "Boost component has a matching pkg-config package",
+            );
+        }
+        let (library, rule) = match self.library_dir(&name) {
+            Some(path) if !self.snapshot.default_lib_dirs.contains(path) => {
+                return (
+                    Some(SysDep::Lib {
+                        name,
+                        dir: Some(path.clone()),
+                    }),
+                    "Boost component found outside default linker paths",
+                );
+            }
+            Some(_) => (
+                Some(name),
+                "no matching pkg-config package, using the Boost component library",
+            ),
+            None => (
+                None,
+                "no matching Boost package or library found, using compiler headers",
+            ),
+        };
+        (
+            Some(SysDep::Boost {
+                component: component.into(),
+                include_dir: include_dir.to_owned(),
+                library,
+            }),
+            rule,
+        )
+    }
+
     fn package_named_like(&self, include: &str) -> Option<SysDep> {
         // A module such as <xcb/sync.h> has its own package (xcb-sync).
         self.module_package(include).or_else(|| {
@@ -651,18 +733,24 @@ impl System {
     fn library_file_named_like(&self, include: &str) -> Option<SysDep> {
         // `<boost/json.hpp>` -> libboost_json: try the module library first.
         let module = module_library(include);
-        for name in module.as_deref().into_iter().chain(candidates(include)) {
-            for dir in &self.snapshot.lib_dirs {
-                if has_library(dir, name) {
-                    let dir = (!self.snapshot.default_lib_dirs.contains(dir)).then(|| dir.clone());
-                    return Some(SysDep::Lib {
-                        name: name.into(),
-                        dir,
-                    });
-                }
-            }
-        }
-        None
+        module
+            .as_deref()
+            .into_iter()
+            .chain(candidates(include))
+            .find_map(|name| {
+                let dir = self.library_dir(name)?;
+                Some(SysDep::Lib {
+                    name: name.into(),
+                    dir: (!self.snapshot.default_lib_dirs.contains(dir)).then(|| dir.clone()),
+                })
+            })
+    }
+
+    fn library_dir(&self, name: &str) -> Option<&PathBuf> {
+        self.snapshot
+            .lib_dirs
+            .iter()
+            .find(|dir| has_library(dir, name))
     }
 
     /// Compiler flags for packages. `-I` becomes `-isystem`, so warnings inside
@@ -680,7 +768,7 @@ impl System {
                     }
                 }
                 SysDep::OpenMp => push_unique(&mut out, "-fopenmp".into()),
-                SysDep::Lib { .. } | SysDep::CudaRuntime => {}
+                SysDep::Lib { .. } | SysDep::Boost { .. } | SysDep::CudaRuntime => {}
             }
         }
         // Qt is built with QT_REDUCE_RELOCATIONS: code using it must be -fPIC.
@@ -726,7 +814,10 @@ impl System {
 
     /// Linker flags, in the order given (dependents before dependencies).
     pub fn link_flags(&self, deps: &[SysDep]) -> Vec<String> {
-        if deps.is_empty() {
+        if deps
+            .iter()
+            .all(|dep| matches!(dep, SysDep::Boost { library: None, .. }))
+        {
             return Vec::new();
         }
         let mut all = Vec::new();
@@ -764,6 +855,9 @@ impl System {
                     all.push(format!("-l{name}"));
                 }
                 SysDep::OpenMp => all.push("-fopenmp".into()),
+                SysDep::Boost { library, .. } => {
+                    all.extend(library.iter().map(|name| format!("-l{name}")))
+                }
                 SysDep::CudaRuntime => {}
             }
         }
@@ -916,11 +1010,16 @@ fn candidates(include: &str) -> Vec<&str> {
 /// `prefix_module` for `<prefix/module.hpp>` or `<prefix/module/...>`, the
 /// naming used by Boost (`libboost_json`) and Abseil (`libabsl_strings`).
 fn module_library(include: &str) -> Option<String> {
+    let (prefix, module) = module_parts(include)?;
+    Some(format!("{prefix}_{module}"))
+}
+
+fn module_parts(include: &str) -> Option<(&str, &str)> {
     let mut parts = Path::new(include).components();
     let prefix = parts.next()?.as_os_str().to_str()?;
     let second = Path::new(parts.next()?.as_os_str());
     let module = second.file_stem()?.to_str()?;
-    Some(format!("{prefix}_{module}"))
+    Some((prefix, module))
 }
 
 /// Rank matches by path depth, include version, GTK variant and package specificity.
@@ -1326,6 +1425,78 @@ mod tests {
         assert_eq!(
             system.resolve(header),
             Some(SysDep::Pkg("libplist-2.0".into()))
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn boost_components_ignore_unrelated_packages_and_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("boost/system")).unwrap();
+        let mut snapshot = packages(root, ["asio", "json", "program_options", "system_error"]);
+        snapshot.lib_dirs.push(root.to_owned());
+        snapshot.default_lib_dirs.push(root.to_owned());
+        for header in [
+            "asio.hpp",
+            "json.hpp",
+            "program_options.hpp",
+            "system/system_error.hpp",
+        ] {
+            fs::write(root.join("boost").join(header), "").unwrap();
+        }
+        for lib in [
+            "boost_json",
+            "boost_program_options",
+            "asio",
+            "system_error",
+        ] {
+            fs::write(root.join(format!("lib{lib}.a")), "").unwrap();
+        }
+        let system = snapshot.clone().into_system();
+        for (header, component, compiled) in [
+            ("asio.hpp", "asio", false),
+            ("system/system_error.hpp", "system", false),
+            ("json.hpp", "json", true),
+            ("program_options.hpp", "program_options", true),
+        ] {
+            let header = format!("boost/{header}");
+            let dep = system.resolve(&header).unwrap();
+            let names = compiled.then(|| format!("boost_{component}"));
+            let flags = system.link_flags(std::slice::from_ref(&dep));
+            if compiled {
+                assert!(flags.contains(&format!("-lboost_{component}")));
+            } else {
+                assert!(flags.is_empty());
+            }
+            assert_eq!(
+                system.inferred_library_names(&header, &dep),
+                names.as_slice()
+            );
+            assert_eq!(
+                dep,
+                SysDep::Boost {
+                    component: component.into(),
+                    include_dir: root.to_owned(),
+                    library: names,
+                }
+            );
+        }
+        snapshot.default_lib_dirs.clear();
+        assert_eq!(
+            snapshot.clone().into_system().resolve("boost/json.hpp"),
+            Some(SysDep::Lib {
+                name: "boost_json".into(),
+                dir: Some(root.to_owned()),
+            })
+        );
+        snapshot.packages.push(Package {
+            name: "boost_json".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            snapshot.into_system().resolve("boost/json.hpp"),
+            Some(SysDep::Pkg("boost_json".into()))
         );
     }
 

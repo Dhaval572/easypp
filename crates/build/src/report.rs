@@ -506,6 +506,16 @@ fn dependency(dependency: &SysDep, opts: &Options) -> Value {
             "name": name, "label": label, "provider": "linker",
             "search_directory": dir.as_ref().map(|dir| dir.to_string_lossy()), "version": null,
         }),
+        SysDep::Boost {
+            component,
+            library,
+            include_dir,
+        } => json!({
+            "name": format!("boost_{component}"), "label": label,
+            "provider": if library.is_some() { "linker" } else { "compiler" },
+            "include_directory": include_dir, "header_version": system::boost_header_version(include_dir),
+            "version": null, "library": library,
+        }),
         SysDep::OpenMp | SysDep::CudaRuntime => json!({
             "name": label, "label": label, "provider": "toolchain", "version": null,
         }),

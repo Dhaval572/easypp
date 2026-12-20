@@ -354,6 +354,22 @@ package looks up pkg-config dependencies when configuring the client.
   `-Wl,--as-needed`, so an unnecessary guess is dropped by the linker.
   `easypp info` shows what was picked.
 
+  For compiler-visible Boost.Asio, JSON, Program_options and System headers,
+  Easypp looks for the qualified component name. For example,
+  `<boost/json.hpp>` can use `boost_json.pc` or `libboost_json`. An unrelated
+  `json.pc` cannot supply flags for it. If neither provider exists, Easypp
+  uses the headers alone. Code that calls a compiled API still needs its
+  library at link time. Use `easypp info --explain` to see the lookup and
+  `easypp build --report` to check the header directory and header version
+  when using the compiler's default paths.
+
+  Generated CMake projects and installed CMake packages try Boost's own
+  component targets for these default-path dependencies. Those targets can
+  supply definitions and additional libraries. If a target is missing, CMake
+  falls back to the inferred library or headers. Explicit pkg-config providers
+  and libraries found outside the default linker paths keep their original
+  selection. Native builds do not run CMake to discover Boost.
+
   If an inferred provider links a library with the same linker name as a
   library in the checkout, Easypp asks for a checkout header. For example,
   `#include "codec/codec.h"` selects the library under `src/libs/codec`.

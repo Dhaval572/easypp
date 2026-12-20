@@ -201,6 +201,15 @@ fn cmake_dep(dep: &SysDep) -> String {
             |component| format!("Qt6::{component}"),
         ),
         SysDep::Lib { name, .. } => name.clone(),
+        SysDep::Boost {
+            component, library, ..
+        } => {
+            // Resolve this again in the consuming project for installed targets.
+            let fallback = library
+                .as_deref()
+                .unwrap_or("$<TARGET_NAME_IF_EXISTS:Boost::headers>");
+            format!("$<IF:$<TARGET_EXISTS:Boost::{component}>,Boost::{component},{fallback}>")
+        }
         // FindOpenMP provides flags per language. A consumer of the installed
         // package may enable just C or just C++, even for a mixed build.
         SysDep::OpenMp => {
@@ -214,6 +223,7 @@ fn cmake_dep(dep: &SysDep) -> String {
 /// Classify dependencies once for both the build tree and installed package.
 #[derive(Default)]
 pub(crate) struct CMakePackages<'a> {
+    boost: BTreeSet<&'a str>,
     pub qt: BTreeSet<&'a str>,
     pub pc: BTreeMap<&'a str, &'a [String]>,
     native: BTreeSet<&'a str>,
@@ -228,6 +238,15 @@ impl<'a> CMakePackages<'a> {
         let mut packages = Self::default();
         for dep in deps {
             match dep {
+                SysDep::Boost {
+                    component, library, ..
+                } => {
+                    check_name(component)?;
+                    if let Some(name) = library {
+                        check_name(name)?;
+                    }
+                    packages.boost.insert(component);
+                }
                 SysDep::Pkg(name) if kde::is_native(name) => {
                     name.split("::").try_for_each(check_name)?;
                     packages.needs_qt_core = true;
@@ -293,6 +312,13 @@ endif()"#
                     );
                 }
             }
+        }
+        if !self.boost.is_empty() {
+            let components = self.boost.iter().copied().collect::<Vec<_>>().join(" ");
+            let _ = writeln!(
+                w,
+                "find_package(Boost CONFIG QUIET OPTIONAL_COMPONENTS {components})"
+            );
         }
         if !self.qt.is_empty() {
             let components = self.qt.iter().copied().collect::<Vec<_>>().join(" ");
@@ -451,6 +477,9 @@ pub(crate) fn pkg_config(
                     libs.push(pc_quote(&format!("-L{}", dir.display())));
                 }
                 libs.push(format!("-l{name}"));
+            }
+            SysDep::Boost { library, .. } => {
+                libs.extend(library.iter().map(|name| format!("-l{name}")));
             }
             SysDep::OpenMp => {
                 cflags.push("-fopenmp".into());

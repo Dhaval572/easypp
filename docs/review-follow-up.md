@@ -82,15 +82,33 @@ that pass. Track MSVC, desktop frameworks and cross builds separately.
 
 ## 4. Pilot authoritative Boost dependency metadata
 
-The [system resolver](../crates/deps/src/system.rs) can infer a library name
-from a header. A filename cannot establish ABI compatibility, optional
-features or a compatible version. Start with the existing Asio KV example
-and compare the selected Asio, JSON and Program_options requirements to
-those of installed Boost CMake targets. Test header-only use, static and
-shared linking, and two prefixes containing different versions.
+The Asio KV example exposed a collision in the [system resolver](../crates/deps/src/system.rs).
+An unrelated `json.pc` could supply compiler flags for `<boost/json.hpp>`.
+The [Boost lookup](build.md#system-dependencies) now keeps the component
+name and uses Boost targets in CMake when available.
 
-Prefer provider metadata where available. Report the chosen prefix, version,
-definitions, link requirements and fallback reason. Ask Boost maintainers
+On Linux with Boost 1.92.0 under `/usr`, the native build found headers in
+`/usr/include` and no matching pkg-config packages. The CMake comparison
+used `/usr/lib/cmake/Boost-1.92.0`.
+
+| Component | Native search result | Boost CMake target on this host |
+|---|---|---|
+| Asio and System | Headers only | Interface targets using Boost headers |
+| JSON | `-lboost_json` | JSON and Container, with their compile definitions |
+| Program_options | `-lboost_program_options` | Program_options and Container, with their compile definitions |
+
+Both Boost linkage variants supplied `BOOST_<COMPONENT>_NO_LIB` for the
+compiled libraries. Shared variants also supplied `BOOST_<COMPONENT>_DYN_LINK`.
+All three Asio KV tests passed with static Boost, shared Boost and Boost
+package discovery disabled. Installed clients called the protocol library
+without inheriting its private JSON or Container definitions.
+The [prefix regression](../tests/cli/editor_tools.rs) uses synthetic 1.81
+and 1.92 packages to check that one export picks up each selected target's
+headers and transitive definitions.
+
+Native builds still rely on compiler and linker searches in the absence
+of package metadata. The reported header version cannot establish which
+binary the linker selected or prove ABI compatibility. Ask Boost maintainers
 which missing facts they could publish before designing a new format.
 Use an explicit selection for ambiguous providers or runtime plugins.
 For projects needing arbitrary target-specific toolchains or language modes,

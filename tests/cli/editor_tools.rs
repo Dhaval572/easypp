@@ -156,6 +156,109 @@ fn generated_project_files_replace_links_without_overwriting_their_targets() {
 }
 
 #[test]
+fn boost_export_resolves_each_prefix_and_keeps_private_definitions_local() {
+    if !have("cmake") || !have("ninja") {
+        return;
+    }
+    let p = Project::temporary("boost-prefix");
+    p.write(
+        "src/bin/check.cpp",
+        r#"#include <boost/asio.hpp>
+#include "wire/wire.hpp"
+#if defined(WRONG_PROVIDER) || defined(PRIVATE_VERSION)
+#error Unrelated or private flags reached the client
+#endif
+static_assert(HEADER_VERSION == TARGET_VERSION);
+int main() { return wire(); }
+"#,
+    )
+    .write("src/libs/wire/wire.hpp", "int wire();\n")
+    .write(
+        "src/libs/wire/wire.cpp",
+        r#"#include "wire.hpp"
+#include <boost/json.hpp>
+static_assert(JSON_VERSION == PRIVATE_VERSION);
+int wire() { return 0; }
+"#,
+    )
+    .write(
+        "pc/asio.pc",
+        "Name: asio\nDescription: unrelated\nVersion: 1\nCflags: -DWRONG_PROVIDER\n",
+    );
+    for (sdk, version, number) in [("first", "1.81.0", 108100), ("second", "1.92.0", 109200)] {
+        p.write(
+            &format!("{sdk}/include/boost/version.hpp"),
+            &format!("#define BOOST_VERSION {number}\n"),
+        )
+        .write(
+            &format!("{sdk}/include/boost/asio.hpp"),
+            &format!("#define HEADER_VERSION {number}\n"),
+        )
+        .write(
+            &format!("{sdk}/include/boost/json.hpp"),
+            &format!("#define JSON_VERSION {number}\n"),
+        )
+        .write(
+            &format!("{sdk}/BoostConfig.cmake"),
+            &format!(
+                r#"
+set(Boost_VERSION {version})
+if("asio" IN_LIST Boost_FIND_COMPONENTS)
+  add_library(Boost::asio INTERFACE IMPORTED)
+  set_target_properties(Boost::asio PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${{CMAKE_CURRENT_LIST_DIR}}/include"
+    INTERFACE_COMPILE_DEFINITIONS "TARGET_VERSION={number}")
+endif()
+if("json" IN_LIST Boost_FIND_COMPONENTS)
+  add_library(Boost::container INTERFACE IMPORTED)
+  set_property(TARGET Boost::container PROPERTY INTERFACE_COMPILE_DEFINITIONS "PRIVATE_VERSION={number}")
+  add_library(Boost::json INTERFACE IMPORTED)
+  set_target_properties(Boost::json PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${{CMAKE_CURRENT_LIST_DIR}}/include"
+    INTERFACE_LINK_LIBRARIES Boost::container)
+endif()
+"#
+            ),
+        );
+        let run = |program: &str, args: &[&str]| {
+            let mut command = Command::new(program);
+            if program == easypp() {
+                command
+                    .env("CPLUS_INCLUDE_PATH", p.dir.join(sdk).join("include"))
+                    .env("PKG_CONFIG_LIBDIR", p.dir.join("pc"))
+                    .env_remove("PKG_CONFIG_PATH");
+            }
+            let out = command.args(args).current_dir(&p.dir).output().unwrap();
+            assert!(out.status.success(), "{program} {args:?}: {}", text(&out));
+            text(&out)
+        };
+        let explanation = run(easypp(), &["info", "--explain"]);
+        assert!(
+            explanation.contains(&format!("Boost header version {version}")),
+            "{explanation}"
+        );
+        if sdk == "first" {
+            run(easypp(), &["export-cmake"]);
+        }
+        let build = format!("build-{sdk}");
+        run(
+            "cmake",
+            &[
+                "-S",
+                ".",
+                "-B",
+                &build,
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+                &format!("-DBoost_DIR={}", p.dir.join(sdk).display()),
+            ],
+        );
+        run("cmake", &["--build", &build]);
+    }
+}
+
+#[test]
 fn cmake_export_keeps_distinct_pkg_config_names() {
     if !["pkg-config", "cmake", "ninja"].into_iter().all(have) {
         return;
