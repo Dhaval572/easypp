@@ -1,10 +1,13 @@
 //! Lightweight include discovery with compiler expansion for macro includes.
 
-use super::{BuildInputs, Discovery};
+use super::{BuildInputs, Discovery, Origin, Visibility, private_header};
 use crate::modules::Modules;
 use easypp_core::{
     layout::LIBS_DIR,
-    source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, include_target, include_tokens},
+    source::{
+        DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, has_header_extension, include_target,
+        include_tokens,
+    },
     ui,
 };
 use easypp_deps::system::SysDep;
@@ -116,7 +119,7 @@ impl Discovery<'_> {
     }
 
     /// A path relative to the project root, for messages.
-    fn display(&self, canonical: &Path) -> String {
+    pub(super) fn display(&self, canonical: &Path) -> String {
         let root = std::env::current_dir().unwrap_or_default();
         canonical
             .strip_prefix(&root)
@@ -193,6 +196,16 @@ impl Discovery<'_> {
         let mut library_headers = Vec::new();
 
         while let Some(file) = work.pop() {
+            let source = own.get(&file).map_or(file.as_path(), |p| p.as_path());
+            if source
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            {
+                continue;
+            }
+            let public = modules.provides(source)
+                || (has_header_extension(source)
+                    && !source.strip_prefix(entry).is_ok_and(private_header));
             let file_includes = self.file_includes(&file);
             let headers = own
                 .get(&file)
@@ -216,6 +229,9 @@ impl Discovery<'_> {
                 }
                 if include == MACRO_INCLUDE {
                     macro_include = true;
+                    if public && entry.starts_with(LIBS_DIR) && build.is_some() {
+                        scan.consumer_headers.entry(source.into()).or_default();
+                    }
                     continue;
                 }
                 let Some(header) = self.resolve_include(&file, include, search_here, generated)
@@ -231,6 +247,12 @@ impl Discovery<'_> {
                         let source = own.get(&file).copied().unwrap_or(&file);
                         check(self.system, include, source);
                     }
+                    if own_lib.is_some()
+                        && build.is_some()
+                        && let Some(dep) = self.system.resolve(include)
+                    {
+                        record(&mut scan.visibility.system, dep, source, public);
+                    }
                     scan.external.insert(include.to_string());
                     continue;
                 };
@@ -238,6 +260,27 @@ impl Discovery<'_> {
                     Some(lib) => {
                         if Some(lib) != own_lib {
                             scan.libs.insert(lib.to_string());
+                            if own_lib.is_some() && build.is_some() {
+                                record(
+                                    &mut scan.visibility.libraries,
+                                    lib.to_owned(),
+                                    source,
+                                    public,
+                                );
+                            }
+                        }
+                        if public && own_lib.is_some() && build.is_some() {
+                            let (dir, root) = &self.library_dirs[lib];
+                            if dir.starts_with(LIBS_DIR)
+                                && header.strip_prefix(root).is_ok_and(private_header)
+                            {
+                                scan.consumer_headers
+                                    .insert(source.into(), Some(header.clone()));
+                            }
+                            // Including an implementation file makes its dependencies visible too.
+                            if Lang::of(&header).is_some() {
+                                scan.visibility.conservative = true;
+                            }
                         }
                         if build.is_some() && visited.insert(header.clone()) {
                             library_headers.push(header);
@@ -268,9 +311,23 @@ impl Discovery<'_> {
     }
 }
 
+pub(super) fn record<K: Ord>(map: &mut BTreeMap<K, Origin>, key: K, source: &Path, public: bool) {
+    let origin = map.entry(key).or_insert_with(|| Origin {
+        file: source.into(),
+        public,
+    });
+    if public && !origin.public {
+        origin.public = true;
+        origin.file = source.into();
+    }
+}
+
 /// What scanning a component's files found.
 #[derive(Default)]
 pub(super) struct Scan {
+    pub(super) visibility: Visibility,
+    /// Public headers needing a consumer probe and any literal private include.
+    pub(super) consumer_headers: BTreeMap<PathBuf, Option<PathBuf>>,
     /// Internal libraries it includes from.
     pub(super) libs: BTreeSet<String>,
     /// Includes not found in the project, for the system to resolve.

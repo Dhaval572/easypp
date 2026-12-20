@@ -137,7 +137,7 @@ fn component<'a>(
     cflags.extend(inputs.include_flags(&gen_dir));
     // Headers of used libraries may include their generated headers.
     let mut foreign_qml_metatypes = Vec::new();
-    for name in &build.libs {
+    for name in &build.compile_libs {
         let lib = &project.libs[name];
         let dir = self::gen_dir(opts, &lib_key(name));
         let codegen = &lib.build.codegen;
@@ -266,8 +266,14 @@ impl<'a> BuildPlan<'a> {
             .flat_map(|component| {
                 component.originals.iter().map(|src| {
                     let obj = object_path(self.opts, src);
-                    let (arguments, _) =
-                        compile_command(self.project, self.opts, src, &obj, &component.cflags);
+                    let (arguments, _) = compile_command(
+                        self.project,
+                        self.opts,
+                        src,
+                        &obj,
+                        &component.cflags,
+                        CompileMode::Editor,
+                    );
                     CompileEntry {
                         directory,
                         file: path_str(src),
@@ -309,7 +315,7 @@ impl<'a> BuildPlan<'a> {
         let (project, opts) = (self.project, self.opts);
         let directory = path_str(&project.root);
         let active = (!project.modules.is_empty()).then(|| self.editor_entries(&directory));
-        let stamp = opts.cache_dir().join("compile-db-v1.json");
+        let stamp = opts.cache_dir().join("compile-db-v2.json");
         let mut key = DefaultHasher::new();
         if let Some(active) = &active {
             active.hash(&mut key);

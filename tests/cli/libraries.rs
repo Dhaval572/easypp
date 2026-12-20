@@ -100,6 +100,20 @@ int main(void) { printf("%d\n", client_value()); }
     for (linkage, expected) in [("shared", "42"), ("static", "17")] {
         let out = p.ok(&["run", "--release", "--linkage", linkage]);
         assert!(out.lines().any(|line| line == expected), "{out}");
+        let db = read_json(p.dir.join("compile_commands.json"));
+        for entry in db.as_array().unwrap() {
+            let file = entry["file"].as_str().unwrap();
+            let pic = entry["arguments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|flag| flag == "-fPIC");
+            assert_eq!(
+                pic,
+                linkage == "shared" && file.starts_with("src/libs/"),
+                "{entry}"
+            );
+        }
     }
     p.ok(&["export-cmake", "--linkage", "shared"]);
     let cmake = fs::read_to_string(p.dir.join("src/libs/4codec-core/CMakeLists.txt")).unwrap();
@@ -753,4 +767,53 @@ fn macro_probes_overlap_across_libraries_and_executables() {
     build();
     let probes = fs::read_to_string(p.dir.join("probes")).unwrap();
     assert_eq!(probes.lines().count(), 4, "{probes}");
+}
+
+#[test]
+fn visibility_follows_header_edits_and_macro_expansion() {
+    let p = Project::temporary("visibility-edits");
+    p.write(
+        "src/libs/types/types.hpp",
+        "#pragma once\nstruct Value {};\n",
+    )
+    .write(
+        "src/libs/wrapper/wrapper.hpp",
+        "#include <types/types.hpp>\n",
+    )
+    .write("src/libs/api/api.hpp", "int value();\n")
+    .write(
+        "src/libs/api/api.cpp",
+        "#include <wrapper/wrapper.hpp>\nint value() { return 1; }\n",
+    )
+    .write(
+        "src/bin/client.cpp",
+        "#include <api/api.hpp>\nint main() { return value() != 1; }\n",
+    );
+    let export = || {
+        p.ok(&["export-cmake", "--force"]);
+        let read = |dir: &str| fs::read_to_string(p.dir.join(dir).join("CMakeLists.txt")).unwrap();
+        assert!(
+            read("src/libs/wrapper").contains("target_link_libraries(wrapper INTERFACE types)")
+        );
+        read("src/libs/api")
+    };
+    assert!(export().contains("target_link_libraries(api PRIVATE wrapper)"));
+    p.write(
+        "src/libs/api/api.hpp",
+        "#include <wrapper/wrapper.hpp>\nint value();\n",
+    );
+    assert!(export().contains("target_link_libraries(api PUBLIC wrapper)"));
+    p.write("src/libs/api/api.hpp", "int value();\n");
+    assert!(export().contains("target_link_libraries(api PRIVATE wrapper)"));
+    p.write(
+        "src/libs/api/api.hpp",
+        "#define HEADER <wrapper/wrapper.hpp>\n#include HEADER\nint value();\n",
+    );
+    // The compiler reports the full include closure, including types.hpp.
+    assert!(export().contains("target_link_libraries(api PUBLIC types wrapper)"));
+    p.write(
+        "src/libs/api/api.hpp",
+        "#define HEADER <stddef.h>\n#include HEADER\nint value();\n",
+    );
+    assert!(export().contains("target_link_libraries(api PRIVATE wrapper)"));
 }

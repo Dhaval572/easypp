@@ -347,3 +347,39 @@ exec clang++ "$@"
     );
     assert!(!p.exists("importer-started"));
 }
+
+#[test]
+fn visibility_distinguishes_module_interfaces_from_implementation_units() {
+    let p = Project::temporary("module-visibility");
+    p.write(
+        "src/libs/types/types.cppm",
+        "export module types;\nexport struct Value {};\n",
+    )
+    .write(
+        "src/libs/helper/helper.cppm",
+        "export module helper;\nexport int compute() { return 42; }\n",
+    )
+    .write(
+        "src/libs/api/api.cppm",
+        "export module api;\nexport import types;\nexport int answer();\n",
+    )
+    .write(
+        "src/libs/api/api.cpp",
+        "module api;\nimport helper;\nint answer() { return compute(); }\n",
+    )
+    .write(
+        "src/bin/check.cpp",
+        "import api;\nint main() { return answer() != 42; }\n",
+    );
+    p.ok(&["run", "--release"]);
+    p.ok(&["export-cmake"]);
+    let cmake = fs::read_to_string(p.dir.join("src/libs/api/CMakeLists.txt")).unwrap();
+    assert!(
+        cmake.contains("target_link_libraries(api PUBLIC types)"),
+        "{cmake}"
+    );
+    assert!(
+        cmake.contains("target_link_libraries(api PRIVATE helper)"),
+        "{cmake}"
+    );
+}

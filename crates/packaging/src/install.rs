@@ -254,7 +254,7 @@ fn install_libraries(
     };
     let namespace = package::project_name(project);
     let mut config = format!("if(TARGET {namespace}::{first})\n  return()\nendif()\n");
-    package::cmake_dependencies(&mut config, project, &packages)?;
+    package::cmake_dependencies(&mut config, project, &packages, opts.shared)?;
     let _ = writeln!(
         config,
         "get_filename_component(_easypp_prefix \"${{CMAKE_CURRENT_LIST_DIR}}/../../..\" ABSOLUTE)"
@@ -289,6 +289,7 @@ fn install_libraries(
             "prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\nincludedir=${prefix}/include",
             artifact.is_some().then_some(link.as_str()),
             sanitizer,
+            opts.shared,
         );
         metadata.insert(Path::new("lib/pkgconfig").join(format!("{name}.pc")), pc);
         config.push_str(&installed_target(
@@ -388,14 +389,25 @@ fn installed_target(
             );
         }
     }
+    package::abi_options(&mut out, &target, lib);
     let deps = package::link_dependencies(
         &mut out,
         &target,
-        "INTERFACE",
-        lib.deps.iter().map(|dep| format!("{namespace}::{dep}")),
-        &lib.build.system,
+        package::LinkScope::Interface,
+        lib.public_libs().map(|dep| format!("{namespace}::{dep}")),
+        lib.public_system(),
         |p| package::quoted(&p.to_string_lossy()),
     );
+    if !opts.shared {
+        package::link_dependencies(
+            &mut out,
+            &target,
+            package::LinkScope::LinkOnly,
+            lib.private_libs().map(|dep| format!("{namespace}::{dep}")),
+            lib.private_system(),
+            |p| package::quoted(&p.to_string_lossy()),
+        );
+    }
     if !modules.is_empty() {
         let module_dir = package::quoted_body(&include.to_string_lossy());
         let include_dir = &includes[0];

@@ -1,6 +1,6 @@
 //! Development metadata shared by the native installer and the CMake export.
 
-use easypp_build::project::{Library, Project};
+use easypp_build::project::{Library, Project, private_header};
 use easypp_core::source::has_header_extension;
 use easypp_deps::{kde, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +77,9 @@ pub(crate) fn headers<T>(
     let dir = header_dir(lib);
     let mut headers = BTreeMap::new();
     let mut add = |path: &Path, source| {
+        if !lib.third_party && private_header(path) {
+            return Ok(());
+        }
         let dest = dir.join(path);
         if headers.insert(dest.clone(), source).is_some() {
             return Err(format!(
@@ -299,6 +302,7 @@ pub(crate) fn cmake_dependencies(
     w: &mut String,
     project: &Project,
     packages: &BTreeSet<&str>,
+    shared: bool,
 ) -> Result<(), String> {
     for &name in packages {
         check_name(name)?;
@@ -306,24 +310,57 @@ pub(crate) fn cmake_dependencies(
     let _ = writeln!(w, "include(CMakeFindDependencyMacro)");
     let deps = CMakePackages::collect(
         project,
-        packages
-            .iter()
-            .flat_map(|&name| &project.libs[name].build.system),
+        packages.iter().flat_map(|&name| {
+            let lib = &project.libs[name];
+            lib.build
+                .system
+                .iter()
+                .filter(move |dep| !shared || !lib.visibility.private_system(dep))
+        }),
     )?;
     deps.write(w, true);
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum LinkScope {
+    Public,
+    Interface,
+    Private,
+    StaticPrivate,
+    LinkOnly,
+}
+
+impl LinkScope {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Public => "PUBLIC",
+            Self::Interface | Self::LinkOnly => "INTERFACE",
+            Self::Private | Self::StaticPrivate => "PRIVATE",
+        }
+    }
 }
 
 /// Emit the CMake link interface and return it for imported module metadata.
 pub(crate) fn link_dependencies<'a>(
     w: &mut String,
     target: &str,
-    scope: &str,
+    scope: LinkScope,
     libraries: impl Iterator<Item = String>,
-    deps: impl IntoIterator<Item = &'a SysDep> + Copy,
+    deps: impl IntoIterator<Item = &'a SysDep> + Clone,
     directory: impl Fn(&Path) -> String,
 ) -> Vec<String> {
+    let link_only = scope == LinkScope::LinkOnly;
+    // A static archive has no link step. Its private -l dependencies
+    // need their search directories at the final consumer's link step.
+    let dir_scope = if scope == LinkScope::StaticPrivate {
+        "INTERFACE"
+    } else {
+        scope.keyword()
+    };
+    let scope = scope.keyword();
     let dirs: BTreeSet<_> = deps
+        .clone()
         .into_iter()
         .filter_map(|dep| match dep {
             SysDep::Lib { dir: Some(dir), .. } => Some(directory(dir)),
@@ -332,9 +369,18 @@ pub(crate) fn link_dependencies<'a>(
         .collect();
     if !dirs.is_empty() {
         let dirs = dirs.into_iter().collect::<Vec<_>>().join(" ");
-        let _ = writeln!(w, "target_link_directories({target} {scope} {dirs})");
+        let _ = writeln!(w, "target_link_directories({target} {dir_scope} {dirs})");
     }
-    let links: Vec<_> = libraries.chain(deps.into_iter().map(cmake_dep)).collect();
+    let mut links: Vec<_> = libraries.chain(deps.into_iter().map(cmake_dep)).collect();
+    if link_only {
+        for link in &mut links {
+            *link = link
+                .split(';')
+                .map(|item| format!("\"$<LINK_ONLY:{item}>\""))
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+    }
     if !links.is_empty() {
         let _ = writeln!(
             w,
@@ -345,27 +391,42 @@ pub(crate) fn link_dependencies<'a>(
     links
 }
 
+pub(crate) fn abi_options(out: &mut String, target: &str, lib: &Library) {
+    if !lib.abi_flags.is_empty() {
+        let _ = writeln!(
+            out,
+            "target_compile_options({target} INTERFACE {})",
+            lib.abi_flags.join(" ")
+        );
+    }
+}
+
 pub(crate) fn pkg_config(
     project: &Project,
     lib: &Library,
     dirs: &str,
     library: Option<&str>,
     sanitizer: &str,
+    shared: bool,
 ) -> String {
     let name = &lib.name;
     let version = project.version.as_deref().unwrap_or("0");
     let mut out =
         format!("{dirs}\nName: {name}\nDescription: {name} library\nVersion: {version}\n");
-    let mut requires = lib.deps.clone();
+    let mut requires: BTreeSet<_> = lib.public_libs().cloned().collect();
     let mut libs = Vec::new();
     let mut cflags = include_dirs(lib, "-I${includedir}");
+    cflags.extend(lib.abi_flags.iter().cloned());
     if let Some(library) = library {
         libs.extend(["-L${libdir}".to_string(), library.to_owned()]);
         if !sanitizer.is_empty() {
             libs.push(sanitizer.to_string());
         }
     }
-    for dep in &lib.build.system {
+    if !shared {
+        libs.extend(lib.private_link_flags.iter().map(|flag| pc_quote(flag)));
+    }
+    for dep in lib.public_system() {
         match dep {
             SysDep::Pkg(name) if kde::is_native(name) => continue,
             SysDep::Pkg(name) => {
@@ -401,6 +462,14 @@ pub(crate) fn pkg_config(
         "Requires: {}",
         requires.into_iter().collect::<Vec<_>>().join(", ")
     );
+    if !shared && !lib.private_link_packages.is_empty() {
+        let packages = lib
+            .private_link_packages
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let _ = writeln!(out, "Requires.internal: {}", packages.join(", "));
+    }
     let _ = writeln!(out, "Libs: {}", libs.join(" "));
     let _ = writeln!(out, "Cflags: {}", cflags.join(" "));
     out

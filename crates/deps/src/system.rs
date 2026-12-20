@@ -430,7 +430,7 @@ impl System {
             _ => None,
         };
         let mut matches: Vec<_> = self.header_matches(include).collect();
-        matches.sort_by(compare_header_matches);
+        matches.sort_by(|a, b| compare_header_matches(include, a, b));
         let provider_header = pinned_provider(include)
             .filter(|_| selected.is_some())
             .and_then(|name| header_in_flags(&self.flags_for(name).0, include))
@@ -569,12 +569,13 @@ impl System {
         // do (gtk+-2.0, gtk+-3.0 and gtk4 all have <gtk/gtk.h>), always take the
         // latest version: prefer the most specific (deepest) folder, then the
         // highest version in the folder's name (gtk-4.0 over gtk-3.0, SDL2 over
-        // SDL), then the package with the fewest folders, then the shortest
+        // SDL), then a package named for the include prefix when SDKs
+        // share a directory, then the fewest folders, then the shortest
         // name (gtk4 over gtk4-x11, which share gtk-4.0).
         let provider = self
             .header_matches(include)
             .filter(|(package, _)| !crate::qt::is_unsupported_package(&package.name))
-            .min_by(compare_header_matches)
+            .min_by(|a, b| compare_header_matches(include, a, b))
             .map(|(p, _)| SysDep::Pkg(p.name.clone()));
         let rule = if provider.is_some() {
             "package header match ranked by include path specificity and version"
@@ -827,6 +828,20 @@ impl System {
         flags
     }
 
+    /// Packages whose library search paths can be refreshed by pkgconf.
+    /// Some versions also copy Cflags from Requires.internal with --static.
+    /// Never opt in a package that supplies definitions or compiler options.
+    pub fn relocatable_link_package<'a>(&self, dep: &'a SysDep) -> Option<&'a str> {
+        let SysDep::Pkg(name) = dep else { return None };
+        if !self.snapshot.pkg_config || crate::kde::is_native(name) || pinned_package(name) {
+            return None;
+        }
+        let (compile, link) = self.try_flags_for(name).ok()?;
+        (compile.iter().all(|arg| arg.starts_with("-I"))
+            && link.iter().any(|arg| arg.starts_with("-L")))
+        .then_some(name)
+    }
+
     fn flags_for(&self, name: &str) -> Flags {
         self.try_flags_for(name).unwrap_or_else(|e| {
             ui::warn(&format!(
@@ -910,6 +925,7 @@ fn module_library(include: &str) -> Option<String> {
 
 /// Rank matches by path depth, include version, GTK variant and package specificity.
 fn compare_header_matches(
+    include: &str,
     (left, left_dir): &(&Package, &Path),
     (right, right_dir): &(&Package, &Path),
 ) -> Ordering {
@@ -919,6 +935,11 @@ fn compare_header_matches(
         .cmp(&left_dir.components().count())
         .then_with(|| include_version(right, right_dir).cmp(&include_version(left, left_dir)))
         .then_with(|| gtk_variant(right_dir).cmp(&gtk_variant(left_dir)))
+        .then_with(|| {
+            let prefix = include.split_once('/').map(|(name, _)| name);
+            let matches = |p: &Package| prefix.is_some_and(|s| p.name.eq_ignore_ascii_case(s));
+            matches(right).cmp(&matches(left))
+        })
         .then(left.include_dirs.len().cmp(&right.include_dirs.len()))
         .then(left.name.len().cmp(&right.name.len()))
         .then(left.name.cmp(&right.name))
@@ -1213,6 +1234,7 @@ mod tests {
             );
             assert_eq!(
                 compare_header_matches(
+                    "QtGlobal",
                     &(&base, &base.include_dirs[0]),
                     &(&extension, &extension.include_dirs[0]),
                 ),

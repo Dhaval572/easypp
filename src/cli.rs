@@ -438,7 +438,7 @@ pub enum Actions {
         /// Check the toolchain and dependencies. Also works outside a project.
         #[arg(long)]
         check: bool,
-        /// Run checks and explain which packages supply external headers.
+        /// Run checks and explain dependency visibility and external header providers.
         #[arg(long)]
         explain: bool,
     },

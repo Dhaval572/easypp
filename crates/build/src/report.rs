@@ -246,7 +246,7 @@ pub fn snapshot(
     let entry = |name: &str, build: &BuildInputs| {
         let mut entry = json!({
             "name": name,
-            "project_libraries": build.libs,
+            "project_libraries": build.linked_libs(opts.shared),
             "dependencies": build.system.iter().map(SysDep::label).collect::<Vec<_>>(),
             "compile_flags": build.cflags,
             "link_flags": build.link_flags,

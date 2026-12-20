@@ -93,6 +93,11 @@ jobs:
       - name: Unit, integration, and clean example builds
         run: cargo test --locked --release --workspace -- --include-ignored --skip "documentation::"
 
+      - name: Validate installed static and shared library consumers
+        run: |
+          python3 paper/eval/visibility/check.py target/release/easypp
+          python3 paper/eval/visibility/check.py target/release/easypp --backend cmake
+
   documentation:
     name: Documentation (Doxygen, MrDocs, QDoc and Sphinx)
     runs-on: ubuntu-latest

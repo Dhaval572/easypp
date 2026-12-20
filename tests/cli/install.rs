@@ -563,3 +563,148 @@ fn rejects_staging_destinations_that_escape_the_root() {
     assert!(!project.exists("build"));
     assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
 }
+
+#[test]
+fn visibility_keeps_private_flags_out_of_native_and_installed_clients() {
+    if !["cmake", "ninja", "pkg-config", "ar"].into_iter().all(have) {
+        return;
+    }
+    let p = Project::temporary("visibility");
+    let client = r#"#include <api/api.h>
+#if defined(INTERNAL_SDK) || defined(api_EXPORTS) || defined(engine_EXPORTS)
+#error private definition leaked
+#endif
+#if __has_include(<internalsdk/value.h>)
+#error private include directory leaked
+#endif
+int main(void) { return answer() != 42; }
+"#;
+    p.write("src/libs/api/api.h", "#include \"types.h\"\nint answer(void);\n")
+        .write("src/libs/api/types.h", "#include <publicsdk/value.h>\n#ifndef PUBLIC_SDK\n#error missing public definition\n#endif\n")
+        .write("src/libs/api/private/detail.h", "#include <engine/engine.h>\n")
+        .write("src/libs/api/api.c", "#include \"api.h\"\n#include \"private/detail.h\"\n#include <publicsdk/value.h>\nint answer(void) { return engine(); }\n")
+        .write("src/libs/engine/engine.h", "int engine(void);\n")
+        .write("src/libs/engine/engine.c", "#include <internalsdk/value.h>\nint engine(void) { return sdk() + INTERNAL_SDK; }\n")
+        .write("src/bin/client.c", client)
+        .write("consumer/main.c", client)
+        .write("consumer/CMakeLists.txt", "cmake_minimum_required(VERSION 3.25)\nproject(client C)\nfind_package(p CONFIG REQUIRED)\nadd_executable(client main.c)\ntarget_link_libraries(client PRIVATE p::api)\n")
+        .write("external/publicsdk/value.h", "")
+        .write("internal/internalsdk/value.h", "int sdk(void);\n")
+        .write("internal/sdk.c", "int sdk(void) { return 41; }\n")
+        .write("pc/publicsdk.pc", "Name: publicsdk\nDescription: public\nVersion: 1\nCflags: -I${pcfiledir}/../external -DPUBLIC_SDK\n")
+        .write("pc/internalsdk.pc", "Name: internalsdk\nDescription: internal\nVersion: 1\nCflags: -I${pcfiledir}/../internal -DINTERNAL_SDK=1\nLibs: -L${pcfiledir}/../internal -lsdk\n");
+    let run = |program: &Path, args: &[&str], prefix: &str| {
+        let out = Command::new(program)
+            .args(args)
+            .current_dir(&p.dir)
+            .env(
+                "PKG_CONFIG_PATH",
+                format!(
+                    "{}/{prefix}/lib/pkgconfig:{}/pc",
+                    p.dir.display(),
+                    p.dir.display()
+                ),
+            )
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("DESTDIR")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{program:?} {args:?}: {}", text(&out));
+        text(&out)
+    };
+    run(
+        Path::new("clang"),
+        &["-fPIC", "-c", "internal/sdk.c", "-o", "sdk.o"],
+        "",
+    );
+    run(Path::new("ar"), &["rcs", "internal/libsdk.a", "sdk.o"], "");
+    let explanation = run(Path::new(easypp()), &["info", "--explain"], "");
+    assert!(
+        explanation.contains("api: private engine")
+            && explanation.contains("api: public publicsdk"),
+        "{explanation}"
+    );
+    for linkage in ["static", "shared"] {
+        let native = format!("native-{linkage}");
+        let exported = format!("exported-{linkage}");
+        let build = format!("cmake-{linkage}");
+        run(
+            Path::new(easypp()),
+            &[
+                "install",
+                "--release",
+                "--linkage",
+                linkage,
+                "--prefix",
+                p.dir.join(&native).to_str().unwrap(),
+            ],
+            "",
+        );
+        run(
+            Path::new(easypp()),
+            &["export-cmake", "--force", "--linkage", linkage],
+            "",
+        );
+        let cmake = Path::new("cmake");
+        run(
+            cmake,
+            &[
+                "-S",
+                ".",
+                "-B",
+                &build,
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DCMAKE_INSTALL_LIBDIR=lib",
+                &format!("-DCMAKE_INSTALL_PREFIX={}", p.dir.join(&exported).display()),
+            ],
+            "",
+        );
+        run(cmake, &["--build", &build, "--target", "install"], "");
+        for prefix in [&native, &exported] {
+            assert!(!p.exists(&format!("{prefix}/include/api/private/detail.h")));
+            run(Path::new(&format!("./{prefix}/bin/client")), &[], prefix);
+            let dir = format!("consumer-{prefix}");
+            run(
+                cmake,
+                &[
+                    "-S",
+                    "consumer",
+                    "-B",
+                    &dir,
+                    "-G",
+                    "Ninja",
+                    &format!("-DCMAKE_PREFIX_PATH={}", p.dir.join(prefix).display()),
+                ],
+                prefix,
+            );
+            run(cmake, &["--build", &dir], prefix);
+            run(Path::new(&format!("./{dir}/client")), &[], prefix);
+            for mode in ["", "--static"] {
+                run(
+                    Path::new("sh"),
+                    &[
+                        "-ec",
+                        &format!(
+                            "clang consumer/main.c $(pkg-config {mode} --cflags --libs api) -o pc-client && LD_LIBRARY_PATH={prefix}/lib ./pc-client"
+                        ),
+                    ],
+                    prefix,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn visibility_rejects_an_uninstallable_public_header() {
+    let p = Project::temporary("private-header");
+    p.write("src/libs/api/api.hpp", "#include \"private/detail.hpp\"\n")
+        .write("src/libs/api/private/detail.hpp", "int value();\n");
+    let error = p.fails(&["info"]);
+    assert!(
+        error.contains("api.hpp includes private header") && error.contains("private/detail.hpp"),
+        "{error}"
+    );
+}

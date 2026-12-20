@@ -209,6 +209,11 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
                         project.libs.len()
                     ),
                 );
+                if explain {
+                    for lib in project.libs.values() {
+                        explain_visibility(lib);
+                    }
+                }
                 if project.tools.uses_qt() {
                     ui::status("Found", "Qt 6 code generation tools");
                 }
@@ -258,6 +263,38 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
     }
 
     Ok(ok)
+}
+
+fn explain_visibility(lib: &project::Library) {
+    let v = &lib.visibility;
+    let show = |name: &str, private: bool, origin: Option<&project::Origin>| {
+        let scope = if !lib.has_objects() {
+            "interface"
+        } else if private {
+            "private"
+        } else {
+            "public"
+        };
+        let source = origin.map_or_else(
+            || "generated or inferred".to_owned(),
+            |o| o.file.display().to_string(),
+        );
+        let reason = if v.conservative && lib.has_objects() {
+            " (conservative inference)"
+        } else {
+            ""
+        };
+        ui::status(
+            "Dependency",
+            &format!("{}: {scope} {name} via {source}{reason}", lib.name),
+        );
+    };
+    for name in &lib.deps {
+        show(name, v.private_lib(name), v.libraries.get(name));
+    }
+    for dep in &lib.build.system {
+        show(&dep.label(), v.private_system(dep), v.system.get(dep));
+    }
 }
 
 fn explain_header(

@@ -347,7 +347,7 @@ impl BuildPlan<'_> {
     /// The project libraries actually passed to the linker, excluding header-only inputs.
     pub fn linked_libraries(&self, build: &BuildInputs) -> impl Iterator<Item = PathBuf> {
         build
-            .libs
+            .linked_libs(self.opts.shared)
             .iter()
             .filter_map(|name| self.library_artifact(name))
     }

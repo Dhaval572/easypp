@@ -262,6 +262,56 @@ generated locale directory to `bindtextdomain`.
   Imports must be written directly in C++ source files. CMake export cannot
   export projects that use header units.
 
+### Dependency visibility
+
+Easypp infers the scope of each library dependency from the files that use it.
+Run `easypp info --explain` to see the scope and a representative source file.
+
+| Where a dependency is used | CMake scope | Who gets its compile requirements |
+| --- | --- | --- |
+| Public header or module interface of a compiled library | `PUBLIC` | Library and consumers |
+| Only implementation files or headers under `src/libs/<name>/private/` | `PRIVATE` | Library itself |
+| Header-only library | `INTERFACE` | Consumers |
+
+For example, if `render.hpp` includes `game/game.hpp` and only `render.cpp`
+includes `pixelfont/pixelfont.hpp`, a consumer of `render` inherits the
+compile requirements of `game`. The compile requirements of `pixelfont`
+stay with `render`. If both files include a dependency, the public use wins.
+
+All recognized headers and template fragments outside a project library's
+top-level `private/` directory count as public. Easypp omits `private/` from
+the installation. If a public header uses a macro include or names a private
+header, Easypp asks the compiler to preprocess it as a consumer. This catches
+private includes hidden behind macros while allowing an include guarded by
+`#ifdef render_EXPORTS`. An implementation-only macro does not change the
+scope of unrelated dependencies. Vendored libraries keep their layout.
+Generated interfaces and headers that cannot be probed independently can
+still require conservative propagation.
+
+Some compiler options affect the binary interface even when only the
+implementation uses the SDK. Easypp forwards package settings for enum size
+(`-fshort-enums`), `wchar_t` size (`-fshort-wchar`), structure packing
+(`-fpack-struct`, including values 1, 2, 4, 8 and 16), their negative forms
+and `-D_GLIBCXX_USE_CXX11_ABI=0` or `=1`. It reports conflicts between these
+requirements and explicit compiler, environment or per-source options.
+Keep other ABI settings consistent across the project and its consumers.
+Easypp cannot verify the settings used to build a precompiled binary.
+
+A static archive can still need its private libraries at the final link.
+Easypp keeps those link arguments in native builds, CMake and the installed
+pkg-config file. Shared libraries link their private dependencies themselves.
+The `--linkage shared` option adds `-fPIC` to library compilation. Individual
+dependencies such as Qt can independently require position-independent code.
+
+Static `.pc` files retain concrete link flags for compatibility. For unpinned
+pkg-config providers with custom library paths and only `-I` compile flags,
+Easypp also writes `Requires.internal`. With pkgconf 3.0.11, updating
+`PKG_CONFIG_PATH` then allows a moved SDK to be found when the old path is
+gone. A `--static` query can also return those include paths. Implementations
+that ignore this extension, and SDKs with private definitions or other
+compiler options, rely on the original link paths. The installed CMake
+package looks up pkg-config dependencies when configuring the client.
+
 ### System dependencies
 
 - **System libraries** (Linux): `#include` a system header and easypp
@@ -270,7 +320,10 @@ generated locale directory to `bindtextdomain`.
      `<curl/curl.h>` → `libcurl`, `<GLFW/glfw3.h>` → `glfw3`, `<zlib.h>` → `zlib`.
   2. A package whose own include folder holds the header: `<SDL.h>` is in
      `/usr/include/SDL2`, `<gtk/gtk.h>` in `/usr/include/gtk-4.0`. If several
-     packages match, it prefers the base, newest-looking one (gtk4).
+     packages match, it prefers the most specific path and newest-looking
+     version. For equally ranked paths it prefers a package matching the
+     first directory in the include, then one with fewer include paths
+     and a shorter name.
   3. A `lib<name>.so`/`.a` in the compiler's library folders or `/usr/local/lib`,
      `/usr/lib64`, ...: `<pthread.h>` → `-lpthread`. For `<prefix/module...>`
      it tries `lib<prefix>_<module>` first, which covers compiled Boost
@@ -283,8 +336,8 @@ generated locale directory to `bindtextdomain`.
   Header-only libraries (`<nlohmann/json.hpp>`) link nothing. The flags come
   from `pkg-config`, which also follows `Requires:`. Without `pkg-config` they
   are read from the `.pc` file. Package `-I` flags become `-isystem`. Each
-  library or executable gets only the flags of the system libraries it uses,
-  directly or through the internal libraries it uses. System libraries are linked with
+  library or executable inherits compile flags through the
+  [public dependencies](#dependency-visibility) of the libraries it uses. System libraries are linked with
   `-Wl,--as-needed`, so an unnecessary guess is dropped by the linker.
   `easypp info` shows what was picked.
 
@@ -379,6 +432,7 @@ Sphinx runs Python code and Doxygen configurations can specify external commands
 | Command | Behavior |
 | --- | --- |
 | `easypp doc --config Doxyfile` | Run Doxygen from the project root using the specified [configuration](https://www.doxygen.nl/manual/config.html). Easypp sets the HTML and XML output paths. |
+| `easypp doc --config docs/mrdocs.yml` | Run [MrDocs](#mrdocs) for a C++ HTML reference. The filename `mrdocs.yaml` also works. |
 | `easypp doc --config docs/project.qdocconf` | Run [QDoc](https://doc.qt.io/qt-6/qdoc-index.html) with the project's source paths and HTML settings. Put `qdoc6` or `qdoc` on `PATH`. |
 | `easypp doc --config docs/conf.py` | Generate Doxygen XML and run `sphinx-build` with the configuration directory as the source directory. |
 
@@ -417,6 +471,36 @@ previous HTML and XML if the generator fails, the Doxygen index is empty,
 or the output directory contains no nonempty HTML files.
 `easypp clean` removes both sites.
 
+#### MrDocs
+
+Put [MrDocs](https://github.com/cppalliance/mrdocs/releases/tag/2026.11.10)
+on `PATH`. To document headers such as `money.hpp` above without a build,
+save these settings in `docs/mrdocs.yml`.
+
+```yaml
+source-root: ..
+input: [../src/libs]
+```
+
+Run `easypp doc --config docs/mrdocs.yml` and open `build/doc/html/index.html`.
+With `multipage: false`, open `build/doc/html/reference.html` instead.
+MrDocs resolves paths relative to its configuration file. Set `extract-all: true`
+to include undocumented declarations.
+
+If headers need the project's include paths or compiler definitions, run
+`easypp build` first and add this line to the same file.
+
+```yaml
+compilation-database: ../compile_commands.json
+```
+
+This mode sees headers included by the translation units in the database.
+Refresh the database after changing build settings. Easypp passes your
+configuration directly to MrDocs, forces HTML into a temporary directory,
+and rejects empty results and extraction errors before replacing the site.
+Use trusted configurations only. MrDocs can run CMake if configured with a
+`CMakeLists.txt` as its compilation database.
+
 ### Project catalog
 
 `easypp new --list` lists projects from the
@@ -432,7 +516,6 @@ for required boards, toolchains and runtime dependencies.
 in an existing directory without `src/`. Existing editor settings are preserved.
 
 The binary includes the Git commit ID from [catalog.rev](../catalog.rev).
-| `easypp doc --config docs/mrdocs.yml` | Run [MrDocs](#mrdocs) for a C++ HTML reference. The filename `mrdocs.yaml` also works. |
 Both catalog commands fetch that revision of the official catalog. If the
 revision is unavailable, the command fails without switching to a newer one.
 
@@ -471,36 +554,6 @@ for nested folders. A matching folder applies to its contents. Each flag is
 one compiler argument. Matching compile rules are applied in file order,
 after project-wide compiler flags. Compilation databases and CMake exports
 include the scoped flags and omit excluded sources.
-#### MrDocs
-
-Put [MrDocs](https://github.com/cppalliance/mrdocs/releases/tag/2026.11.10)
-on `PATH`. To document headers such as `money.hpp` above without a build,
-save these settings in `docs/mrdocs.yml`.
-
-```yaml
-source-root: ..
-input: [../src/libs]
-```
-
-Run `easypp doc --config docs/mrdocs.yml` and open `build/doc/html/index.html`.
-With `multipage: false`, open `build/doc/html/reference.html` instead.
-MrDocs resolves paths relative to its configuration file. Set `extract-all: true`
-to include undocumented declarations.
-
-If headers need the project's include paths or compiler definitions, run
-`easypp build` first and add this line to the same file.
-
-```yaml
-compilation-database: ../compile_commands.json
-```
-
-This mode sees headers included by the translation units in the database.
-Refresh the database after changing build settings. Easypp passes your
-configuration directly to MrDocs, forces HTML into a temporary directory,
-and rejects empty results and extraction errors before replacing the site.
-Use trusted configurations only. MrDocs can run CMake if configured with a
-`CMakeLists.txt` as its compilation database.
-
 
 A library can put its own `[[compile]]` rules in an `easypp.conf` at the
 top of its directory. Patterns there are relative to the library. Use
@@ -1125,7 +1178,7 @@ Both native and exported CMake installs include libraries from `src/libs/`.
 They include a library from `src/thirdparty/` only when an installed program
 or library depends on it, directly or transitively.
 
-Regular header files in `src/libs/<name>/` keep their layout under
+Public header files in `src/libs/<name>/` keep their layout under
 `include/<name>/`, including for header-only libraries. A consumer can
 include `<score/score.hpp>` from the installed include directory and link
 with `-lscore` for a compiled library. Easypp installs `.h`, `.hh`, `.hpp`,

@@ -1094,7 +1094,11 @@ fn print_info(
             println!("  (none)");
         }
         for t in targets {
-            println!("  {:<20} links: {}", t.name, list(&t.build.libs));
+            println!(
+                "  {:<20} links: {}",
+                t.name,
+                list(t.build.linked_libs(opts.shared))
+            );
             details(&t.build, 20);
         }
     }

@@ -15,6 +15,7 @@
 - [CLI migration guide](compatibility.md#upgrading-pre-10-scripts) maps earlier invocations to the current commands.
 - [1.0 compatibility contract](compatibility.md) describes the project layout, command behavior, and versioned reports.
 - [Building and contributing to easypp](development.md) covers installation from source and testing the workspace.
+- [Review follow-up](review-follow-up.md) proposes priorities for releases, library interfaces, native packages and Boost metadata.
 
 See the [examples directory](https://github.com/tcanabrava/easypp-examples) for runnable projects and the
 [code map](../CODEMAP.md) for the Rust workspace structure.

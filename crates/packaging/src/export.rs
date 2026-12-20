@@ -1,7 +1,7 @@
 //! `easypp export-cmake`: writes a CMake build for the discovered targets,
 //! with each target defined in its source directory.
 
-use crate::package::{self, check_literal, check_name, check_path, quoted, quoted_body};
+use crate::package::{self, LinkScope, check_literal, check_name, check_path, quoted, quoted_body};
 use easypp_build::{
     builder, cuda,
     project::{
@@ -487,6 +487,7 @@ endif()
                 "prefix=${pcfiledir}/@EASYPP_PC_PREFIX@\nlibdir=${pcfiledir}/..\nincludedir=${pcfiledir}/@EASYPP_PC_INCLUDE@",
                 compiled.then_some("@EASYPP_PC_LIBRARY@"),
                 if compiled { &pkg_config_sanitizers } else { "" },
+                shared,
             );
             files.push((Path::new("cmake").join(format!("{name}.pc.in")), pc));
         }
@@ -545,7 +546,7 @@ endif()
         let mut config = format!(
             "{GENERATED}@PACKAGE_INIT@\n\nif(TARGET {name}::{first})\n  return()\nendif()\n"
         );
-        package::cmake_dependencies(&mut config, project, &packages)?;
+        package::cmake_dependencies(&mut config, project, &packages, shared)?;
         let _ = writeln!(
             config,
             "include(\"${{CMAKE_CURRENT_LIST_DIR}}/{name}Targets.cmake\")"
@@ -1180,10 +1181,10 @@ fn qml_resources<'a>(
 fn link_dependencies<'a>(
     w: &mut String,
     target: &str,
-    scope: &str,
+    scope: LinkScope,
     names: &LibraryTargets<'_>,
     libraries: impl IntoIterator<Item = &'a String>,
-    deps: impl IntoIterator<Item = &'a SysDep> + Copy,
+    deps: impl IntoIterator<Item = &'a SysDep> + Clone,
 ) {
     package::link_dependencies(
         w,
@@ -1210,7 +1211,12 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
     );
 
     let compiled = named_qml || !sources.files.is_empty() || !sources.modules.is_empty();
-    let scope = if compiled { "PUBLIC" } else { "INTERFACE" };
+    let link_scope = if compiled {
+        LinkScope::Public
+    } else {
+        LinkScope::Interface
+    };
+    let scope = link_scope.keyword();
     let system = if lib.third_party { "SYSTEM " } else { "" };
     if !compiled {
         let _ = writeln!(w, "add_library({target} INTERFACE)");
@@ -1261,7 +1267,29 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
         w,
         "target_include_directories({target} {system}{scope} {include_dir})"
     );
-    link_dependencies(w, target, scope, names, &lib.deps, &lib.build.system);
+    package::abi_options(w, target, lib);
+    link_dependencies(
+        w,
+        target,
+        link_scope,
+        names,
+        lib.public_libs(),
+        lib.public_system(),
+    );
+    if compiled {
+        link_dependencies(
+            w,
+            target,
+            if shared {
+                LinkScope::Private
+            } else {
+                LinkScope::StaticPrivate
+            },
+            names,
+            lib.private_libs(),
+            lib.private_system(),
+        );
+    }
     generator_dependencies(w, target, dir, scope, generator);
     compiled
 }
@@ -1310,7 +1338,14 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         );
     }
     generator_dependencies(w, name, &target.entry, "PRIVATE", generator);
-    link_dependencies(w, name, "PRIVATE", names, &build.libs, &build.system);
+    link_dependencies(
+        w,
+        name,
+        LinkScope::Private,
+        names,
+        &build.compile_libs,
+        &build.compile_system,
+    );
     if target.kind == Kind::Test {
         let _ = writeln!(
             w,

@@ -118,7 +118,7 @@ fn source_job(
     freshness: &mut super::Freshness,
 ) -> Option<Job> {
     let obj = object_path(opts, src);
-    let (cmd, mut imports) = compile_command(project, opts, src, &obj, cflags);
+    let (cmd, mut imports) = compile_command(project, opts, src, &obj, cflags, CompileMode::Build);
     if project.modules.plan(src).is_some() {
         imports.extend(compiler.map(Path::to_path_buf));
     }
@@ -309,6 +309,10 @@ pub(super) fn compile_class_flags(
         flags.extend(cuda.architecture_flag());
     }
     if standard_module {
+        // Standard module objects can be linked into any shared library.
+        if opts.shared {
+            flags.push("-fPIC".into());
+        }
         flags.push("-w".into());
     }
     flags.extend(class.c_flags.iter().copied().map(String::from));
@@ -365,9 +369,6 @@ fn source_class_flags(
     if let Some(target) = &opts.cross {
         cmd.extend(target.flags(lang));
     }
-    if opts.shared {
-        cmd.push("-fPIC".into());
-    }
     if third_party || class.generated_binding {
         cmd.push("-w".into());
     } else if lang == Lang::Cuda {
@@ -412,6 +413,7 @@ pub(super) fn compile_command(
     src: &Path,
     obj: &Path,
     cflags: &[String],
+    mode: CompileMode,
 ) -> (Vec<String>, Vec<PathBuf>) {
     let mut imports = Vec::new();
     let mut cmd = compile_flags(project, opts, src, cflags);
@@ -437,14 +439,17 @@ pub(super) fn compile_command(
             imports.push(path);
         }
     }
-    cmd.extend([
-        // -MD, not -MMD: -MMD leaves out headers found through -isystem, so
-        // editing a src/thirdparty header would not rebuild its users.
-        "-MD".into(),
-        "-MP".into(),
-        "-MF".into(),
-        path_str(&depfile_path(obj)),
-    ]);
+    // Tools replaying compile_commands.json (including MrDocs) must not
+    // overwrite build dependencies or require unbuilt targets' directories.
+    if matches!(mode, CompileMode::Build) {
+        cmd.extend([
+            // -MMD omits headers found through -isystem, including src/thirdparty.
+            "-MD".into(),
+            "-MP".into(),
+            "-MF".into(),
+            path_str(&depfile_path(obj)),
+        ]);
+    }
     cmd.extend(["-c".into(), path_str(src), "-o".into(), path_str(obj)]);
     (cmd, imports)
 }

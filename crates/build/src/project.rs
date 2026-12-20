@@ -11,6 +11,7 @@
 //!         tests/          one test executable per file (or per sub-folder)
 //! ```
 
+mod abi;
 mod include_probe;
 mod includes;
 
@@ -80,6 +81,10 @@ pub struct BuildInputs {
     pub sources: Vec<PathBuf>,
     /// Transitive project libraries in static-link order (dependents first).
     pub libs: Vec<String>,
+    /// Direct libraries and their public closure, in linker order.
+    pub compile_libs: Vec<String>,
+    /// Dependencies used to compile this component, excluding static link-only inputs.
+    pub compile_system: Vec<SysDep>,
     /// Direct dependencies for libraries, full linker order for executables.
     pub system: Vec<SysDep>,
     pub(crate) header_libraries: BTreeMap<String, Option<SysDep>>,
@@ -88,6 +93,45 @@ pub struct BuildInputs {
     pub codegen: codegen::Inputs,
     /// A Unity test without main() gets a generated runner.
     pub unity: Option<crate::unity::Runner>,
+}
+
+impl BuildInputs {
+    pub fn linked_libs(&self, shared: bool) -> &[String] {
+        if shared {
+            &self.compile_libs
+        } else {
+            &self.libs
+        }
+    }
+}
+
+/// One representative use per dependency. A public use wins over any
+/// number of implementation uses, including other headers of the same package.
+#[derive(Debug)]
+pub struct Origin {
+    pub file: PathBuf,
+    pub public: bool,
+}
+
+#[derive(Default, Debug)]
+pub struct Visibility {
+    pub libraries: BTreeMap<String, Origin>,
+    pub system: BTreeMap<SysDep, Origin>,
+    pub conservative: bool,
+}
+
+impl Visibility {
+    pub fn private_lib(&self, name: &str) -> bool {
+        !self.conservative && self.libraries.get(name).is_some_and(|o| !o.public)
+    }
+
+    pub fn private_system(&self, dep: &SysDep) -> bool {
+        !self.conservative && self.system.get(dep).is_some_and(|o| !o.public)
+    }
+}
+
+pub fn private_header(relative: &Path) -> bool {
+    relative.starts_with("private")
 }
 
 #[derive(Debug)]
@@ -99,6 +143,12 @@ pub struct Library {
     pub include_root: PathBuf,
     /// Direct project dependencies, also used to compute link order.
     pub deps: BTreeSet<String>,
+    pub visibility: Visibility,
+    pub abi_flags: Vec<String>,
+    /// Link-only arguments for static consumers via pkg-config.
+    pub private_link_flags: Vec<String>,
+    /// Private providers whose search paths pkgconf can refresh at link time.
+    pub private_link_packages: BTreeSet<String>,
     /// Flags for direct CMake-only dependencies that have no pkg-config entry.
     pub native_flags: Flags,
     pub build: BuildInputs,
@@ -122,9 +172,39 @@ impl Library {
                 ..Default::default()
             },
             deps: BTreeSet::new(),
+            visibility: Visibility::default(),
+            abi_flags: Vec::new(),
+            private_link_flags: Vec::new(),
+            private_link_packages: BTreeSet::new(),
             native_flags: Flags::default(),
             third_party,
         }
+    }
+
+    pub fn public_libs(&self) -> impl Iterator<Item = &String> {
+        self.deps
+            .iter()
+            .filter(|dep| !self.visibility.private_lib(dep))
+    }
+
+    pub fn private_libs(&self) -> impl Iterator<Item = &String> {
+        self.deps
+            .iter()
+            .filter(|dep| self.visibility.private_lib(dep))
+    }
+
+    pub fn private_system(&self) -> impl Iterator<Item = &SysDep> + Clone {
+        self.build
+            .system
+            .iter()
+            .filter(|dep| self.visibility.private_system(dep))
+    }
+
+    pub fn public_system(&self) -> impl Iterator<Item = &SysDep> + Clone {
+        self.build
+            .system
+            .iter()
+            .filter(|dep| !self.visibility.private_system(dep))
     }
 
     /// Header-only libraries produce no archive.
@@ -511,12 +591,27 @@ fn discover(
             .into_iter()
             .collect();
         (lib.dir.as_path(), Some(lib.name.as_str()), scan, flags)
-    }));
-    for (lib, scan) in scans {
+    }))?;
+    for (lib, mut scan) in scans {
+        lib.visibility = std::mem::take(&mut scan.visibility);
         let (deps, packages) = discovery.resolve(&lib.dir, &lib.name, &mut lib.build, scan)?;
         lib.deps = deps;
-        lib.deps
-            .extend(modules.libraries(&lib.build.sources, Some(&lib.name))?);
+        lib.deps.extend(
+            modules.libraries(&lib.build.sources, Some(&lib.name), |name, src| {
+                includes::record(
+                    &mut lib.visibility.libraries,
+                    name.to_owned(),
+                    src,
+                    modules.provides(src),
+                );
+            })?,
+        );
+        // Generated interfaces and vendor layouts may have consumers the
+        // textual scan cannot see. Header-only libraries have no private link.
+        lib.visibility.conservative |= lib.third_party
+            || !lib.has_objects()
+            || !lib.build.codegen.is_empty()
+            || !generated.files(&lib.dir).is_empty();
         let mut direct: BTreeSet<_> = lib
             .build
             .header_libraries
@@ -525,8 +620,8 @@ fn discover(
             .cloned()
             .collect();
         direct.extend(packages);
-        lib.native_flags = system.native_flags(&direct);
         lib.build.system = direct.into_iter().collect();
+        lib.native_flags = system.native_flags(&lib.public_system().cloned().collect());
     }
     let lib_order = topo_order(&libs)?;
 
@@ -542,10 +637,10 @@ fn discover(
     discovery.expand_macros(scans.iter_mut().map(|(target, scan)| {
         let mut flags = Vec::new();
         if !scan.macro_sources.is_empty() {
-            let libraries = link_order(&scan.libs, &libs, &lib_order);
+            let libraries = link_order(&scan.libs, &libs, &lib_order, true);
             let dependencies = libraries
                 .iter()
-                .flat_map(|name| libs[name].build.system.iter().cloned())
+                .flat_map(|name| libs[name].public_system().cloned())
                 .collect();
             flags = system.compile_flags(&dependencies);
             flags.push(discovery.codegen_include(&crate::builder::target_key(target)));
@@ -554,7 +649,7 @@ fn discover(
             }
         }
         (target.entry.as_path(), None, scan, flags)
-    }));
+    }))?;
     for (target, scan) in scans {
         let build = &mut target.build;
         let defines_main = scan.defines_main;
@@ -579,18 +674,35 @@ fn discover(
             build.unity = Some(runner);
         }
         let (mut deps, packages) = discovery.resolve(&target.entry, &target.name, build, scan)?;
-        deps.extend(modules.libraries(&build.sources, None)?);
-        build.libs = link_order(&deps, &libs, &lib_order);
-        let own = build.header_libraries.values().flatten();
-        let inherited = build.libs.iter().flat_map(|name| &libs[name].build.system);
-        let deps = own.chain(inherited);
-        // Only dependencies from includes or libraries can supply a missing main().
-        build.system = if defines_main {
-            deps.cloned().collect()
-        } else {
-            deps.flat_map(|dep| system.with_main(dep)).collect()
+        deps.extend(modules.libraries(&build.sources, None, |_, _| {})?);
+        build.libs = link_order(&deps, &libs, &lib_order, false);
+        build.compile_libs = link_order(&deps, &libs, &lib_order, true);
+        let dependencies = |libraries: &[String], public_only: bool| {
+            let inherited = libraries.iter().flat_map(|name| {
+                let lib = &libs[name];
+                lib.build
+                    .system
+                    .iter()
+                    .filter(move |dep| !public_only || !lib.visibility.private_system(dep))
+            });
+            let deps = build.header_libraries.values().flatten().chain(inherited);
+            // Only dependencies from includes or libraries can supply a missing main().
+            let mut ordered: Vec<_> = if defines_main {
+                deps.cloned().collect()
+            } else {
+                deps.flat_map(|dep| system.with_main(dep)).collect()
+            };
+            ordered.extend(packages.iter().cloned());
+            let mut used = BTreeSet::new();
+            ordered.retain(|dep| used.insert(dep.clone()));
+            ordered
         };
-        build.system.extend(packages);
+        build.compile_system = dependencies(&build.compile_libs, true);
+        build.system = if opts.shared {
+            build.compile_system.clone()
+        } else {
+            dependencies(&build.libs, false)
+        };
     }
 
     discovery.save();
@@ -631,46 +743,75 @@ fn discover(
     let sdk_metatypes = tools
         .find(codegen::Tool::QmlTypeRegistrar)
         .and_then(qt::sdk_metatypes_directory);
-    let resolve_flags = |build: &mut BuildInputs,
-                         entry: &Path,
-                         library: Option<&str>,
-                         ordered: &mut Vec<SysDep>| {
-        // Keep first-use order for linking and sorted dependencies for compiler flags.
-        let mut used = BTreeSet::new();
-        ordered.retain(|dep| used.insert(dep.clone()));
-        build.cflags = discovery.compile_flags(entry, &used, library);
-        let link = library.is_none() || opts.shared;
-        let qml = sdk_metatypes
-            .as_deref()
-            .filter(|_| build.codegen.qt.qml_module().is_some());
-        if link || qml.is_some() {
-            let flags = system.link_flags(ordered);
-            if let Some(directory) = qml {
-                build.codegen.qt.set_sdk_metatypes(directory, &flags);
+    let resolve_flags =
+        |build: &mut BuildInputs, entry: &Path, library: Option<&str>, abi: &[String]| {
+            // Keep first-use order for linking and sorted dependencies for compiler flags.
+            let visible = build.compile_system.iter().cloned().collect();
+            build.cflags = discovery.compile_flags(entry, &visible, library);
+            for flag in abi {
+                if !build.cflags.contains(flag) {
+                    build.cflags.push(flag.clone());
+                }
             }
-            if link {
-                build.link_flags = flags;
+            let link = library.is_none() || opts.shared;
+            let qml = sdk_metatypes
+                .as_deref()
+                .filter(|_| build.codegen.qt.qml_module().is_some());
+            if link || qml.is_some() {
+                let ordered = if library.is_some() {
+                    &build.compile_system
+                } else {
+                    &build.system
+                };
+                let flags = system.link_flags(ordered);
+                if let Some(directory) = qml {
+                    build.codegen.qt.set_sdk_metatypes(directory, &flags);
+                }
+                if link {
+                    build.link_flags = flags;
+                }
             }
-        }
-    };
+        };
     for name in &lib_order {
         let lib = &libs[name];
-        let closure = link_order(&lib.deps, &libs, &lib_order);
-        let mut ordered = lib
+        let closure = link_order(&lib.deps, &libs, &lib_order, false);
+        let visible = link_order(&lib.deps, &libs, &lib_order, true);
+        let mut compile_system: Vec<_> = lib
             .build
             .system
             .iter()
-            .chain(closure.iter().flat_map(|name| &libs[name].build.system))
+            .chain(visible.iter().flat_map(|name| libs[name].public_system()))
             .cloned()
             .collect();
+        let (private_link_flags, private_link_packages) = if opts.shared {
+            Default::default()
+        } else {
+            static_link_only(lib, &closure, &libs, &lib_order, &system)
+        };
+        let mut used = BTreeSet::new();
+        compile_system.retain(|dep| used.insert(dep.clone()));
+        let abi = discovery
+            .abi_flags(&lib.build.sources, &lib.build.system, &visible, &libs)
+            .map_err(|e| format!("{name}: {e}"))?;
         let lib = libs.get_mut(name).unwrap();
+        lib.abi_flags = abi;
+        lib.private_link_flags = private_link_flags;
+        lib.private_link_packages = private_link_packages;
         lib.build.libs = closure;
-        resolve_flags(&mut lib.build, &lib.dir, Some(name), &mut ordered);
+        lib.build.compile_libs = visible;
+        lib.build.compile_system = compile_system;
+        resolve_flags(&mut lib.build, &lib.dir, Some(name), &lib.abi_flags);
     }
     for target in bins.iter_mut().chain(&mut tests) {
-        let mut ordered = std::mem::take(&mut target.build.system);
-        resolve_flags(&mut target.build, &target.entry, None, &mut ordered);
-        target.build.system = ordered;
+        let abi = discovery
+            .abi_flags(
+                &target.build.sources,
+                &target.build.compile_system,
+                &target.build.compile_libs,
+                &libs,
+            )
+            .map_err(|e| format!("{}: {e}", target.name))?;
+        resolve_flags(&mut target.build, &target.entry, None, &abi);
     }
 
     let cuda = uses_cuda
@@ -923,18 +1064,62 @@ pub fn test_names(root: &Path, opts: &Options, filter: &NameFilter) -> Result<Ve
     .collect())
 }
 
+/// A static-only .pc must work with plain --libs. Requires.private would
+/// still propagate compiler flags, so flatten just the hidden link edges.
+fn static_link_only(
+    lib: &Library,
+    closure: &[String],
+    libs: &BTreeMap<String, Library>,
+    order: &[String],
+    system: &System,
+) -> (Vec<String>, BTreeSet<String>) {
+    let mut flags = Vec::new();
+    let mut external: Vec<_> = lib.private_system().cloned().collect();
+    if lib.private_libs().next().is_some() {
+        let public = lib.public_libs().cloned().collect();
+        let exposed: HashSet<_> = link_order(&public, libs, order, true).into_iter().collect();
+        for name in closure.iter().filter(|name| !exposed.contains(*name)) {
+            let dep = &libs[name];
+            if dep.has_objects() {
+                flags.push(format!("-l{name}"));
+            }
+            external.extend(dep.build.system.iter().cloned());
+        }
+    }
+    flags.extend(
+        system
+            .link_flags(&external)
+            .into_iter()
+            .filter(|flag| flag != "-Wl,--as-needed"),
+    );
+    // Retain concrete flags for pkg-config implementations that ignore
+    // Requires.internal. pkgconf can also find a subsequently moved SDK.
+    let packages = external
+        .iter()
+        .filter_map(|dep| system.relocatable_link_package(dep))
+        .map(str::to_owned)
+        .collect();
+    (flags, packages)
+}
+
 /// All libraries reachable from `direct`, ordered dependents-first for the linker.
 fn link_order(
     direct: &BTreeSet<String>,
     libs: &BTreeMap<String, Library>,
     lib_order: &[String],
+    public_only: bool,
 ) -> Vec<String> {
     // In reverse build order each library is visited before its dependencies.
     let mut needed: HashSet<_> = direct.iter().collect();
     let mut order = Vec::new();
     for name in lib_order.iter().rev() {
         if needed.contains(name) {
-            needed.extend(&libs[name].deps);
+            let lib = &libs[name];
+            needed.extend(
+                lib.deps
+                    .iter()
+                    .filter(|dep| !public_only || !lib.visibility.private_lib(dep)),
+            );
             order.push(name.clone());
         }
     }

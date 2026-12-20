@@ -295,10 +295,11 @@ impl Modules {
     }
 
     /// Turn named imports into edges in the existing static-library graph.
-    pub fn libraries(
+    pub(crate) fn libraries(
         &self,
         sources: &[PathBuf],
         own: Option<&str>,
+        mut on_import: impl FnMut(&str, &Path),
     ) -> Result<BTreeSet<String>, String> {
         let mut libraries = BTreeSet::new();
         for src in sources {
@@ -307,6 +308,7 @@ impl Modules {
                     let (provider, library) = &self.providers[name];
                     match library {
                         Some(name) if Some(name.as_str()) != own => {
+                            on_import(name, src);
                             libraries.insert(name.clone());
                         }
                         None if !self.is_standard_source(provider)
