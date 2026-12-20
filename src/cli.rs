@@ -481,8 +481,17 @@ pub enum Actions {
     #[cfg(target_os = "linux")]
     Jobs(crate::jobs::Jobs),
     /// Build and install programs, libraries, headers, package metadata, and XDG data.
-    #[command(
-        after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release\nCross-target installs require DESTDIR."
+    #[cfg_attr(
+        not(target_os = "linux"),
+        command(
+            after_help = "Defaults to the install folder in this project. Run the installed programs from bin/."
+        )
+    )]
+    #[cfg_attr(
+        target_os = "linux",
+        command(
+            after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release\nCross-target installs require DESTDIR."
+        )
     )]
     Install {
         /// Install under this absolute prefix. DESTDIR stages it for packaging.

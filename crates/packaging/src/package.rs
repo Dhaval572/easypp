@@ -93,10 +93,17 @@ pub(crate) fn headers<T>(
     let resolved = base
         .canonicalize()
         .map_err(|e| format!("cannot resolve {}: {e}", base.display()))?;
-    if resolved == base {
+    // On Windows canonicalize also adds a verbatim path prefix. Compare
+    // against the same spelling without following links inside the project.
+    let expected = project
+        .root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", project.root.display()))?
+        .join(&lib.dir);
+    if resolved == expected {
         if lib.third_party {
             let include = project.root.join(&lib.include_root);
-            if include.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            if easypp_core::generated::directory_exists(&include).unwrap_or(false) {
                 base = include;
             }
         }
@@ -132,6 +139,13 @@ pub(crate) fn walk(
             continue;
         }
         let path = entry.path();
+        #[cfg(windows)]
+        if easypp_core::generated::is_reparse_point(&entry.metadata().map_err(error)?) {
+            return Err(format!(
+                "cannot install a reparse point at {}",
+                path.display()
+            ));
+        }
         let kind = entry
             .file_type()
             .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;

@@ -7,18 +7,29 @@ use easypp_build::{
 use easypp_core::{options::Options, source::Lang, ui};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+#[cfg(target_os = "linux")]
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(any(not(target_os = "linux"), test))]
+mod folder;
+#[cfg(not(target_os = "linux"))]
+pub use folder::{Destination, uninstall};
+
+#[cfg(target_os = "linux")]
 mod transaction;
+#[cfg(target_os = "linux")]
 use transaction::{
     Installation::{Managed, Staged},
     Payload, install_into, permission_blocked, uninstall_from,
 };
 
+#[cfg(target_os = "linux")]
 const LAUNCHER: &str = include_str!("launch.sh");
+#[cfg(target_os = "linux")]
 const SYSTEM_PREFIX: &str = "/usr/local";
 
+#[cfg(target_os = "linux")]
 fn home_prefix() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -26,12 +37,14 @@ fn home_prefix() -> Option<PathBuf> {
         .map(|path| path.join("easypp"))
 }
 
+#[cfg(target_os = "linux")]
 pub enum Destination {
     Default,
     Explicit(PathBuf),
     Staged { root: PathBuf, prefix: PathBuf },
 }
 
+#[cfg(target_os = "linux")]
 impl Destination {
     pub fn resolve(prefix: Option<&Path>) -> Result<Self, String> {
         let prefix = prefix
@@ -91,20 +104,27 @@ pub fn run(
 ) -> Result<(), String> {
     let project = built.plan.project();
     let opts = built.plan.options();
-    let root = canonical_project(&project.root)?;
     let mut files = BTreeMap::new();
     for program in &project.bins {
-        files.insert(
-            Path::new("bin").join(&program.name),
-            builder::exe_path(opts, program),
-        );
+        let exe = builder::exe_path(opts, program);
+        add_file(
+            &mut files,
+            Path::new("bin").join(exe.file_name().unwrap()),
+            exe,
+        )?;
     }
     let metadata = install_libraries(&built.plan, &mut files)?;
+    #[cfg(windows)]
+    folder::runtime_dlls(project, &mut files)?;
     let data = Path::new("data");
     match data.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot inspect data: {e}")),
         Ok(meta) if !meta.is_dir() => return Err("data/ must be a directory".into()),
+        #[cfg(windows)]
+        Ok(meta) if easypp_core::generated::is_reparse_point(&meta) => {
+            return Err("data/ must be a real directory".into());
+        }
         Ok(_) => package::walk(data, true, &mut |path, kind| {
             if !kind.is_file() {
                 return Err(format!(
@@ -126,49 +146,7 @@ pub fn run(
         return Err("there are no programs, libraries, headers, or data files to install".into());
     }
 
-    let owner = rustix::process::getuid().as_raw();
-
-    let install = |prefix: &Path, installation, launcher: bool| {
-        let payloads = files
-            .iter()
-            .map(|(dest, src)| (dest.as_path(), Payload::File(src)))
-            .chain(
-                metadata
-                    .iter()
-                    .map(|(dest, text)| (dest.as_path(), Payload::Text(text))),
-            )
-            .chain(launcher.then_some((Path::new("launch.sh"), Payload::Launcher)));
-        install_into(
-            opts.project_lock(),
-            prefix,
-            installation,
-            payloads,
-            owner,
-            overwrite,
-            &cancelled,
-        )
-    };
-    let result = match destination {
-        Destination::Default => install(Path::new(SYSTEM_PREFIX), Managed(&root), false),
-        Destination::Explicit(prefix) => install(prefix, Managed(&root), false),
-        Destination::Staged { root, prefix } => install(prefix, Staged(root), false),
-    };
-    let prefix = match result {
-        Ok(path) => path,
-        Err(e) if matches!(destination, Destination::Default) && permission_blocked(&e) => {
-            ui::warn(&format!("{e}; installing in ~/easypp"));
-            let home =
-                home_prefix().ok_or("set HOME to an absolute path to install in ~/easypp")?;
-            let path = install(&home, Managed(&root), true).map_err(|e| e.to_string())?;
-            if !project.bins.is_empty() {
-                ui::help(
-                    "run ~/easypp/launch.sh (pass a program name if you have installed several)",
-                );
-            }
-            path
-        }
-        Err(e) => return Err(e.to_string()),
-    };
+    let prefix = destination.publish(built, &files, &metadata, overwrite, &cancelled)?;
     ui::status(
         "Installed",
         &format!(
@@ -180,6 +158,67 @@ pub fn run(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+impl Destination {
+    fn publish(
+        &self,
+        built: &builder::BuildResult<'_>,
+        files: &BTreeMap<PathBuf, PathBuf>,
+        metadata: &BTreeMap<PathBuf, String>,
+        overwrite: bool,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<PathBuf, String> {
+        let project = built.plan.project();
+        let opts = built.plan.options();
+        let root = canonical_project(&project.root)?;
+        let owner = rustix::process::getuid().as_raw();
+
+        let install = |prefix: &Path, installation, launcher: bool| {
+            let payloads = files
+                .iter()
+                .map(|(dest, src)| (dest.as_path(), Payload::File(src)))
+                .chain(
+                    metadata
+                        .iter()
+                        .map(|(dest, text)| (dest.as_path(), Payload::Text(text))),
+                )
+                .chain(launcher.then_some((Path::new("launch.sh"), Payload::Launcher)));
+            install_into(
+                opts.project_lock(),
+                prefix,
+                installation,
+                payloads,
+                owner,
+                overwrite,
+                cancelled,
+            )
+        };
+        let result = match self {
+            Destination::Default => install(Path::new(SYSTEM_PREFIX), Managed(&root), false),
+            Destination::Explicit(prefix) => install(prefix, Managed(&root), false),
+            Destination::Staged { root, prefix } => install(prefix, Staged(root), false),
+        };
+        let prefix = match result {
+            Ok(path) => path,
+            Err(e) if matches!(self, Destination::Default) && permission_blocked(&e) => {
+                ui::warn(&format!("{e}; installing in ~/easypp"));
+                let home =
+                    home_prefix().ok_or("set HOME to an absolute path to install in ~/easypp")?;
+                let path = install(&home, Managed(&root), true).map_err(|e| e.to_string())?;
+                if !project.bins.is_empty() {
+                    ui::help(
+                        "run ~/easypp/launch.sh (pass a program name if you have installed several)",
+                    );
+                }
+                path
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        Ok(prefix)
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub fn uninstall(
     root: &Path,
     destination: &Destination,
@@ -267,14 +306,25 @@ fn install_libraries(
     {
         let lib = &project.libs[name];
         let path = plan.library_artifact(name);
-        let artifact = path.as_ref().map(|path| {
+        let import = plan.import_library(name);
+        if let Some(import) = &import {
+            add_file(
+                files,
+                Path::new("lib").join(import.file_name().unwrap()),
+                import.clone(),
+            )?;
+        }
+        let artifact = if let Some(path) = &path {
             let artifact = path.file_name().unwrap().to_str().unwrap();
-            files.insert(Path::new("lib").join(artifact), path.clone());
+            let dir = if import.is_some() { "bin" } else { "lib" };
+            add_file(files, Path::new(dir).join(artifact), path.clone())?;
             let cpp = plan
                 .archive_sources(name)
                 .any(|src| Lang::of(src) == Some(Lang::Cpp));
-            (artifact, if cpp { "CXX" } else { "C" })
-        });
+            Some((artifact, if cpp { "CXX" } else { "C" }, import.as_deref()))
+        } else {
+            None
+        };
         let include = Path::new("include").join(package::header_dir(lib));
         let (has_headers, modules) = install_headers(project, opts, lib, &include, files)?;
         let sanitizer = if artifact.is_some() && opts.sanitizers() {
@@ -354,7 +404,7 @@ fn install_headers(
 fn installed_target(
     namespace: &str,
     lib: &Library,
-    artifact: Option<(&str, &str)>,
+    artifact: Option<(&str, &str, Option<&Path>)>,
     opts: &Options,
     has_headers: bool,
     include: &Path,
@@ -368,10 +418,20 @@ fn installed_target(
         (Some(_), false) => "STATIC",
     };
     let _ = writeln!(out, "add_library({target} {kind} IMPORTED)");
-    if let Some((artifact, language)) = artifact {
+    if let Some((artifact, language, import)) = artifact {
+        let dir = if let Some(import) = import {
+            let filename = import.file_name().unwrap().to_string_lossy();
+            let _ = writeln!(
+                out,
+                "set_property(TARGET {target} PROPERTY IMPORTED_IMPLIB \"${{_easypp_prefix}}/lib/{filename}\")"
+            );
+            "bin"
+        } else {
+            "lib"
+        };
         let _ = writeln!(
             out,
-            "set_property(TARGET {target} PROPERTY IMPORTED_LOCATION \"${{_easypp_prefix}}/lib/{artifact}\")"
+            "set_property(TARGET {target} PROPERTY IMPORTED_LOCATION \"${{_easypp_prefix}}/{dir}/{artifact}\")"
         );
         if !opts.shared {
             let _ = writeln!(
@@ -460,7 +520,7 @@ fn data_destination(path: &Path) -> PathBuf {
     share.join(path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::fs;

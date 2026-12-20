@@ -124,6 +124,55 @@ fn identity(path: &Path, format: Format) -> Option<String> {
     unique(names.into_iter())
 }
 
+/// Follow PE imports through the selected SDK and compiler directories.
+/// Project DLLs are already installed. Leave Windows system DLLs to the OS.
+pub fn runtime_dlls(
+    mut binaries: Vec<PathBuf>,
+    search: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    let system = std::env::var_os("SystemRoot").map(|dir| PathBuf::from(dir).join("System32"));
+    let mut seen: std::collections::HashSet<_> = binaries
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .collect();
+    let mut result = Vec::new();
+    while let Some(path) = binaries.pop() {
+        let file = generated::open_regular(&path)
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let Some((Format::Pe, imports)) = inspect(file, Names::Imports)
+            .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?
+        else {
+            continue;
+        };
+        for name in imports {
+            if !name.ends_with(".dll")
+                || name.contains(['/', '\\', ':'])
+                || name.starts_with("api-ms-")
+                || name.starts_with("ext-ms-")
+                || !seen.insert(name.clone())
+                || system.as_ref().is_some_and(|dir| dir.join(&name).is_file())
+            {
+                continue;
+            }
+            if let Some(dll) = search
+                .iter()
+                .map(|dir| dir.join(&name))
+                .find(|p| p.is_file())
+            {
+                binaries.push(dll.clone());
+                result.push(dll);
+            } else {
+                easypp_core::ui::warn(&format!(
+                    "{} imports {name}, which was not found in the SDK or compiler directories",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(result)
+}
+
 fn inspect(file: File, names: Names) -> object::Result<Option<(Format, Vec<String>)>> {
     let data = ReadCache::new(file);
     let tag = if names == Names::Imports {

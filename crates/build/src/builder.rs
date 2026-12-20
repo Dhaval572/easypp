@@ -16,6 +16,7 @@ mod shared;
 pub(crate) use self::compile::source_flags;
 pub use self::compile::{CPP_STD, WARNINGS, generated_c_flags};
 use self::compile::{CompileMode, compile_units, header_unit};
+pub use self::library_identity::runtime_dlls;
 pub use self::plan::{BuildPlan, COMPILE_DB, FirmwareCommands, qml_typeinfo_path};
 use self::plan::{Component, moc_predefines_path, run_codegen};
 pub(crate) use self::plan::{gen_dir, lib_key, target_key};
@@ -353,19 +354,23 @@ impl BuildPlan<'_> {
             .then(|| library_path(self.opts, name))
     }
 
+    /// The import archive paired with a Windows DLL, when the library produces one.
+    pub fn import_library(&self, name: &str) -> Option<PathBuf> {
+        if self.opts.shared && self.libs[name].produces_library(self.opts) {
+            NATIVE.import_library(&self.opts.dir(), name)
+        } else {
+            None
+        }
+    }
+
     /// The project libraries actually passed to the linker, excluding header-only inputs.
     pub fn linked_libraries(&self, build: &BuildInputs) -> impl Iterator<Item = PathBuf> {
         build
             .linked_libs(self.opts.shared)
             .iter()
             .filter_map(|name| {
-                let path = self.library_artifact(name)?;
-                if self.opts.shared
-                    && let Some(import) = NATIVE.import_library(&self.opts.dir(), name)
-                {
-                    return Some(import);
-                }
-                Some(path)
+                self.import_library(name)
+                    .or_else(|| self.library_artifact(name))
             })
     }
 
@@ -481,7 +486,7 @@ fn link_shared_library(plan: &BuildPlan<'_>, name: &str) -> Result<bool, String>
         .collect();
     let output = library_path(opts, name);
     let mut cmd = toolchain::driver(opts, lang).argv();
-    let import = NATIVE.import_library(&opts.dir(), name);
+    let import = plan.import_library(name);
     NATIVE.library_flags(&mut cmd, &output, import.as_deref());
     if let Some(target) = &opts.cross {
         cmd.extend(target.link_flags(lang));
@@ -583,9 +588,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
     }
     for name in plan.libs.keys() {
         if let Some(path) = plan.library_artifact(name) {
-            if opts.shared
-                && let Some(import) = NATIVE.import_library(&opts.dir(), name)
-            {
+            if let Some(import) = plan.import_library(name) {
                 expected.insert(import);
                 expected.insert(test_library_path(opts, name));
             }

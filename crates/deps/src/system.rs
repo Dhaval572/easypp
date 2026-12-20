@@ -1162,6 +1162,14 @@ fn linker_arguments(flags: &[String]) -> impl Iterator<Item = LinkInput<'_>> {
     })
 }
 
+/// Explicit library directories in the order seen by the linker.
+pub fn library_search_dirs(flags: &[String]) -> impl Iterator<Item = &Path> {
+    linker_arguments(flags).filter_map(|input| match input {
+        LinkInput::Search(path) => Some(path),
+        _ => None,
+    })
+}
+
 /// Watch explicit search directories too: removing a candidate can
 /// change the selected library even when all remaining files are old.
 pub fn link_inputs(flags: &[String]) -> Vec<PathBuf> {

@@ -1225,12 +1225,38 @@ manifest directly to add or change a dependency.
 
 ## Installing a project
 
-Run `easypp install` to build and install the project's programs, libraries,
-headers, development metadata, and runtime data. The system prefix is
-`/usr/local`, with executables in `bin/`, libraries in `lib/`, headers in
-`include/`, and XDG data in `share/`.
-Use `--release` for an optimized build or `--linkage shared` to install
-shared libraries.
+Run `easypp install` to build and copy the project's programs, libraries,
+headers, development metadata and runtime data into one folder. Use
+`--prefix` with an absolute path to choose its location on any host.
+
+| Host | Default destination | Run a program named `demo` |
+|---|---|---|
+| Linux | `/usr/local`, falling back to `~/easypp` on permission errors | `/usr/local/bin/demo` or `~/easypp/bin/demo` |
+| macOS | `install/` in the project | `./install/bin/demo` |
+| Windows with MinGW | `install/` in the project | `.\install\bin\demo.exe` |
+
+For example, to install an optimized build with shared project libraries,
+run `easypp install --release --linkage shared`. Move the **whole folder**
+to keep programs in `bin/` together with their libraries, headers in
+`include/` and assets in `share/`. Tests and intermediate files stay in
+the build tree. You can run `easypp clean` after installing outside `build/`.
+
+Linux and macOS programs find project libraries in `../lib` relative to the
+executable. External system and SDK libraries must still be available on
+the destination machine. Windows puts project DLLs beside the executables
+and their import libraries in `lib/`. Easypp follows DLL imports through
+the linker's explicit library paths, sibling SDK `bin/` folders and compiler
+directories. Windows supplies its own system DLLs. Check warnings for
+missing DLLs. Plugins loaded by name at runtime may need separate setup.
+
+Use `easypp install --override` to update the folder, or `easypp uninstall`
+from the original checkout to remove the installed files. If you moved
+the folder, pass its current absolute path with `--prefix`. Uninstall keeps
+edited files. On macOS and Windows Easypp stages the copies first and rolls
+back replacements if publication fails or you interrupt it with Ctrl+C.
+
+### Installed libraries
+
 Both native and exported CMake installs include libraries from `src/libs/`.
 They include a library from `src/thirdparty/` only when an installed program
 or library depends on it, directly or transitively.
@@ -1271,6 +1297,8 @@ write it to pkg-config and to the CMake package version file. For example,
 `find_package(imagekit 1.2.3 EXACT CONFIG REQUIRED)` selects that version.
 Without a version, pkg-config uses `Version: 0` and CMake discovery is
 unversioned. The source layout still determines the build targets.
+
+### Linux installation and recovery
 
 If a destination file already exists, the install stops before publishing
 anything. Use `easypp install --override` to replace existing files in
@@ -1347,7 +1375,9 @@ In this example, the packager collects `package-root/usr/bin/`,
 contains the package files. Easypp's per-checkout installation manifest and
 home launcher are reserved for regular installations. Use a fresh staging
 directory for each package build so the package contains only current files.
-With `DESTDIR` alone, the final prefix defaults to `/usr/local`.
+With `DESTDIR` alone, Linux uses `/usr/local` inside the staging directory.
+On macOS and Windows the staging directory itself is the default destination.
+An explicit prefix is placed beneath it, omitting the drive letter on Windows.
 Use the same workflow with `--target aarch64-linux-gnu` to stage
 [cross-built programs and libraries](platforms.md#cross-compiling-for-linux-in-qemu).
 

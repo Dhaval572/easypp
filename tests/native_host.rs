@@ -221,11 +221,11 @@ int answer() { return number() + 1; }
     fs::write(
         root.join("src/bin/client.cpp"),
         r#"#include "calc/calc.hpp"
-#include <cstdio>
+#include <iostream>
 #ifdef calc_EXPORTS
 #error private export symbol leaked
 #endif
-int main() { std::printf("%d\n", answer()); }
+int main() { std::cout << answer() << '\n'; }
 "#,
     )
     .unwrap();
@@ -282,7 +282,80 @@ int main() { std::printf("%d\n", answer()); }
     run(&root, &["export-cmake", "--linkage", "shared"], true);
     let calc = fs::read_to_string(root.join("src/libs/calc/CMakeLists.txt")).unwrap();
     assert!(calc.contains("add_library(calc SHARED"), "{calc}");
+    fs::create_dir_all(root.join("data/client")).unwrap();
+    fs::write(root.join("data/client/message"), "installed").unwrap();
+    let prefix = root.join("install");
+    if cfg!(target_os = "linux") {
+        run(
+            &root,
+            &[
+                "install",
+                "--release",
+                "--linkage",
+                "shared",
+                "--prefix",
+                prefix.to_str().unwrap(),
+            ],
+            true,
+        );
+    } else {
+        shared("install");
+    }
     run(&root, &["clean", "--linkage", "shared"], true);
     assert!(!root.join("build/shared").exists());
     assert!(root.join("build/release/lib/libnumbers.a").is_file());
+
+    let moved = workspace
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("moved folder");
+    fs::rename(prefix, &moved).unwrap();
+    assert!(moved.join("include/calc/calc.hpp").is_file());
+    assert!(moved.join("lib/pkgconfig/calc.pc").is_file());
+    assert!(!moved.join("tests").exists());
+    let config =
+        fs::read_to_string(moved.join("lib/cmake/shared_project/shared_projectConfig.cmake"))
+            .unwrap();
+    if cfg!(windows) {
+        assert!(config.contains("IMPORTED_IMPLIB") && config.contains("/bin/libcalc.dll"));
+        assert!(moved.join("lib/libcalc.dll.a").is_file());
+        assert!(moved.join("bin/libnumbers.dll").is_file());
+    } else {
+        assert!(config.contains(&format!("/lib/libcalc{}", std::env::consts::DLL_SUFFIX)));
+    }
+    let run_installed = || {
+        let exe = moved.join(format!("bin/client{}", std::env::consts::EXE_SUFFIX));
+        let out = Command::new(exe)
+            .current_dir(workspace.path())
+            .env_remove("PATH")
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("DYLD_LIBRARY_PATH")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(run_installed(), "124");
+    let prefix = moved.to_str().unwrap();
+    run(
+        &root,
+        &["install", "--release", "--prefix", prefix, "--override"],
+        true,
+    );
+    assert_eq!(run_installed(), "1");
+    assert!(moved.join("lib/libcalc.a").is_file());
+    assert!(!moved.join("bin/libcalc.dll").exists());
+    assert!(!moved.join("lib/libcalc.dll.a").exists());
+    assert!(
+        !moved
+            .join(format!("lib/libcalc{}", std::env::consts::DLL_SUFFIX))
+            .exists()
+    );
+    let asset = moved.join("share/client/message");
+    assert_eq!(fs::read(&asset).unwrap(), b"installed");
+    fs::write(&asset, "local edit").unwrap();
+    run(&root, &["uninstall", "--prefix", prefix], true);
+    assert!(!moved.join("lib/libcalc.a").exists());
+    assert_eq!(fs::read(asset).unwrap(), b"local edit");
 }

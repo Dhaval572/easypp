@@ -18,10 +18,13 @@ Start with `easypp new hello`, then use `easypp build`, `easypp run`, and
 use debug symbols with sanitizers disabled. Windows also uses in-memory
 dependency discovery, while normal incremental compiler output is reused.
 
-Use `--linkage shared` on `build`, `run` and `test` for macOS dylibs or
+Use `--linkage shared` on `build`, `run`, `test` and `install` for macOS dylibs or
 Windows DLLs. See [Shared libraries](build.md#shared-libraries) for output paths.
 
-Linux remains the supported host for project installation, HPC, CUDA,
+Run `easypp install --release` to create a [runnable folder](build.md#installing-a-project)
+in `install/`. Move the whole folder and start a program from `bin/`.
+
+Linux remains the supported host for system-wide installation, HPC, CUDA,
 and embedded or cross-compiled targets. External
 package and desktop framework combinations are outside the native smoke
 test matrix.

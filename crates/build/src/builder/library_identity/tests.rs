@@ -193,6 +193,19 @@ fn shared_link_commands_produce_relocatable_dylibs_and_dlls() {
             .unwrap()
             .unwrap();
         assert_eq!(imports, [name]);
+        if format == Format::Pe {
+            let search = [root.join("bin")];
+            let dll = search[0].join(name);
+            assert_eq!(
+                runtime_dlls(vec![exe.clone()], &search).unwrap(),
+                std::slice::from_ref(&dll)
+            );
+            assert!(
+                runtime_dlls(vec![exe.clone(), dll], &search)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
         if format == Format::MachO {
             let bytes = fs::read(&exe).unwrap();
             for text in [file, "@loader_path/../lib"] {

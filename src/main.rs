@@ -31,7 +31,6 @@ use easypp_deps::{
 use easypp_experiments as experiment;
 #[cfg(target_os = "linux")]
 use easypp_hpc::{self as hpc, slurm};
-#[cfg(target_os = "linux")]
 use easypp_packaging::install;
 use easypp_platforms::{firmware, kernel};
 use easypp_runner::{self as runner, testrun};
@@ -175,11 +174,6 @@ fn run_action(
     build: BuildArgs,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
-    #[cfg(not(target_os = "linux"))]
-    if matches!(action, Actions::Uninstall { .. }) {
-        return Err("this command currently requires Linux".into());
-    }
-    #[cfg(target_os = "linux")]
     if let Actions::Uninstall { prefix } = &action {
         let destination = install::Destination::resolve(prefix.as_deref())?;
         let current = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -202,7 +196,7 @@ fn run_action(
         || opts.board.is_some()
         || matches!(
             action,
-            Actions::KernelTest { .. } | Actions::Install { .. } | Actions::CudaArch { .. }
+            Actions::KernelTest { .. } | Actions::CudaArch { .. }
         )
     {
         return Err("this command or target currently requires Linux".into());
@@ -267,9 +261,9 @@ fn run_action(
         return Ok(ExitCode::SUCCESS);
     }
     toolchain::validate_flags(&opts)?;
-    #[cfg(target_os = "linux")]
     let destination = if let Actions::Install { prefix, .. } = &action {
         let destination = install::Destination::resolve(prefix.as_deref())?;
+        #[cfg(target_os = "linux")]
         if opts.cross.is_some() && !matches!(destination, install::Destination::Staged { .. }) {
             return Err("set DESTDIR to an absolute staging directory to install cross-target programs and libraries".into());
         }
@@ -373,6 +367,11 @@ fn run_action(
         Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
             binaries,
             tests: test,
+            filter: NameFilter::All,
+        },
+        Actions::Install { .. } => ExecutableSelection {
+            binaries: true,
+            tests: false,
             filter: NameFilter::All,
         },
         Actions::Test(ref args) => ExecutableSelection {
@@ -655,7 +654,6 @@ fn run_action(
         Actions::Run { program: args, .. } | Actions::Debug(args) => {
             run_bin(&project, &mut opts, &args, &invoked_from, debug)
         }
-        #[cfg(target_os = "linux")]
         Actions::Install { overwrite, .. } => {
             let programs: Vec<_> = project.bins.iter().collect();
             let built = build_project(&project, &opts, &programs, builder::Libraries::All)?;
