@@ -10,6 +10,7 @@ use std::path::PathBuf;
 #[command(
     version,
     defer(scope_options),
+    infer_subcommands = true,
     about = "Build, run, and test C and C++ projects from their folder layout",
     after_help = "Start here:\n  easypp new hello\n  cd hello\n  easypp run\n\nSee `easypp build --help` for build and target options. Find more help with `easypp help <command>` or `easypp help deps add`."
 )]
@@ -444,6 +445,7 @@ pub enum Actions {
     },
     /// Manage project dependencies.
     #[command(
+        infer_subcommands = true,
         after_help = "Find more help with `easypp help deps add` or `easypp help deps install`."
     )]
     Deps {
@@ -519,6 +521,15 @@ pub enum Actions {
         /// nvcc target such as sm_86, or default. Omit to choose the detected recommendation.
         #[arg(value_name = "ARCHITECTURE")]
         architecture: Option<String>,
+    },
+    /// Print shell completion code for easypp.
+    #[command(
+        after_help = "Example: easypp completions bash > ~/.local/share/bash-completion/completions/easypp"
+    )]
+    Completions {
+        /// Shell to generate completions for.
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
     },
 }
 

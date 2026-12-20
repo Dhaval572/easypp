@@ -167,6 +167,12 @@ fn new_project_builds_runs_and_tests() {
     assert!(p.ok(&["test"]).contains("1 passed; 0 failed"));
     assert!(p.exists("compile_commands.json"));
     assert!(p.exists(".clang-format") && p.exists(".clang-tidy"));
+    assert!(
+        fs::read_to_string(p.dir.join(".gitignore"))
+            .unwrap()
+            .lines()
+            .any(|line| line == "/.cache/")
+    );
     assert!(p.ok(&["--version"]).starts_with("easypp "));
 }
 

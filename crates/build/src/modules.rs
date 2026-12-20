@@ -362,6 +362,12 @@ fn scan_named_modules<'a>(
             let output = format!("easypp-scan-{index}.o");
             let src = source.path;
             let mut arguments = flags(*source);
+            if let Some(compiler) = arguments
+                .first()
+                .and_then(|program| process::compiler_in_path(program))
+            {
+                arguments[0] = compiler.to_string_lossy().into_owned();
+            }
             if unit.provides.is_some()
                 || matches!(
                     src.extension().and_then(|s| s.to_str()),
