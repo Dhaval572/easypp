@@ -352,7 +352,7 @@ endif()
 "#
         );
     }
-    for (lang, standard) in [("CXX", 23), ("C", 17)] {
+    for (lang, standard) in [("CXX", 23), ("C", 23)] {
         let _ = writeln!(w, "set(CMAKE_{lang}_STANDARD {standard})");
         let _ = writeln!(w, "set(CMAKE_{lang}_STANDARD_REQUIRED ON)");
         let _ = writeln!(w, "set(CMAKE_{lang}_EXTENSIONS OFF)");

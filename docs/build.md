@@ -309,7 +309,7 @@ generated locale directory to `bindtextdomain`.
 
 ### Toolchain and development commands
 
-- **Compilers**: `.c` files use the C17 profile. C++ files use C++23, and executables containing C++ link
+- **Compilers**: `.c` files use the C23 profile. C++ files use C++23, and executables containing C++ link
   through the C++ driver. easypp honors `CC` and `CXX`, prefers Clang by default,
   and falls back to GCC. The warning flags are `-Wall -Wextra -pedantic -Werror`.
 - **Moving on to CMake**. `easypp export-cmake` writes a root `CMakeLists.txt`

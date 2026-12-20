@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub const WARNINGS: [&str; 4] = ["-Wall", "-Wextra", "-pedantic", "-Werror"];
 
-const C_STD: &str = "-std=c17";
+const C_STD: &str = "-std=c23";
 pub const CPP_STD: &str = "-std=c++23";
 
 pub(super) fn header_unit(
@@ -356,7 +356,7 @@ fn source_class_flags(
     let std = match (lang, third_party) {
         (Lang::C, false) => C_STD,
         (Lang::Cpp, false) => CPP_STD,
-        (Lang::C, true) => "-std=gnu17",
+        (Lang::C, true) => "-std=gnu23",
         (Lang::Cpp, true) => "-std=gnu++23",
         (Lang::Cuda, _) => "-std=c++20",
     };

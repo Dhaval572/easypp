@@ -443,7 +443,7 @@ fn host_builds_follow_compilers_and_flags_from_the_environment() {
         text(&out)
     };
     let output = run("compiler/one");
-    assert!(output.contains("gcc -std=c17"), "{output}");
+    assert!(output.contains("gcc -std=c23"), "{output}");
     assert!(output.contains("g++ -std=c++23"), "{output}");
     assert!(output.contains("-Wl,--build-id=sha1"), "{output}");
     assert!(!run("compiler/one").contains("Compiling"));

@@ -374,7 +374,7 @@ impl System {
         let stderr = scratch.join("probe.stderr");
         for (lang, filename, standard) in [
             (Lang::Cpp, "probe.cpp", "-std=c++23"),
-            (Lang::C, "probe.c", "-std=c17"),
+            (Lang::C, "probe.c", "-std=c23"),
         ] {
             let input = scratch.join(filename);
             if let Err(error) = fs::write(
