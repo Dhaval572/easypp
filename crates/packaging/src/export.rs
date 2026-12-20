@@ -11,6 +11,7 @@ use easypp_build::{
 use easypp_core::{
     generated,
     layout::{BIN_DIR, LIBS_DIR, TESTS_DIR},
+    project_config::MANAGED_SOURCES,
 };
 use easypp_deps::codegen::Tool;
 use easypp_deps::{codegen, dependency, gettext, glib, grammar, qt, soap, system::SysDep};
@@ -489,8 +490,20 @@ endif()
             );
             files.push((Path::new("cmake").join(format!("{name}.pc.in")), pc));
         }
-        add_subdirectory(&mut src, Path::new("src"), &lib.dir);
-        files.push((lib.dir.join(CMAKE_LISTS), content));
+        let cmake_dir = library_cmake_dir(lib);
+        if cmake_dir == lib.dir {
+            add_subdirectory(&mut src, Path::new("src"), &lib.dir);
+        } else {
+            // Keep the build tree layout of an ordinary third-party folder.
+            let binary = lib.dir.strip_prefix("src").unwrap_or(&lib.dir);
+            let _ = writeln!(
+                src,
+                "add_subdirectory(\"{}\" {})",
+                project_path_body(&cmake_dir),
+                path(binary)
+            );
+        }
+        files.push((cmake_dir.join(CMAKE_LISTS), content));
     }
     if has_compiled_targets {
         let _ = writeln!(w, "include({SANITIZERS})\n");
@@ -601,7 +614,7 @@ fn install_library(
         |source| {
             let path = source.strip_prefix(&project.root).unwrap_or(source);
             check_path(path)?;
-            Ok(source_path(project, &lib.dir, path))
+            Ok(source_path(project, &library_cmake_dir(lib), path))
         },
         bindings,
     )?;
@@ -624,6 +637,15 @@ fn install_library(
         );
     }
     Ok(())
+}
+
+/// Where a library's CMake definition goes. Easypp verifies the copies of
+/// source dependencies, so their definitions go outside them, under `cmake/`.
+fn library_cmake_dir(lib: &Library) -> PathBuf {
+    match lib.dir.strip_prefix(MANAGED_SOURCES) {
+        Ok(name) => Path::new("cmake/thirdparty").join(name),
+        Err(_) => lib.dir.clone(),
+    }
 }
 
 fn add_subdirectory(w: &mut String, parent: &Path, dir: &Path) {
@@ -1180,7 +1202,8 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
     let named_qml = inputs.qt.qml_module().is_some();
     let dir = &lib.dir;
     let generator = generator_commands(w, project, dir, target, &names.generator_prefix);
-    let sources = component_sources(w, project, dir, target, &lib.build, names, false);
+    let cmake_dir = library_cmake_dir(lib);
+    let sources = component_sources(w, project, &cmake_dir, target, &lib.build, names, false);
     let mut include_dir = format!(
         "\"$<BUILD_INTERFACE:{}>\"",
         project_path_body(&lib.include_root)

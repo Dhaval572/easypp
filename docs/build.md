@@ -778,6 +778,8 @@ solver = { path = "../solver", files = ["include", "src"] }
 
 Easypp builds these libraries using the usual `src/thirdparty` layout.
 It does not run upstream CMake or resolve nested `FetchContent` declarations.
+`easypp export-cmake` defines them in `cmake/thirdparty/<name>/CMakeLists.txt`
+and leaves the verified copies unchanged.
 Only use sources you trust.
 
 ```sh

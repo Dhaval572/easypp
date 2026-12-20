@@ -1244,3 +1244,48 @@ helper = {path="../helper"}
     ok(&mut run(&["clean"]));
     assert!(!p.exists("build"));
 }
+
+#[test]
+fn cmake_export_leaves_source_dependency_copies_unmodified() {
+    let p = Project::temporary("source-export");
+    p.write(
+        "src/tests/check.c",
+        "#include <twice.h>\nint main(void) { return twice(2) != 4; }\n",
+    )
+    .write("easypp.conf", "[dependencies]\ntwice = {path='../lib'}\n")
+    .write("../lib/include/twice.h", "int twice(int x);\n")
+    .write(
+        "../lib/src/twice.c",
+        "#include \"twice.h\"\nint twice(int x) { return 2 * x; }\n",
+    );
+    p.ok(&["test"]);
+    p.ok(&["export-cmake"]);
+    assert!(!p.exists("src/thirdparty/.easypp/twice/CMakeLists.txt"));
+    assert!(p.exists("cmake/thirdparty/twice/CMakeLists.txt"));
+    let src = fs::read_to_string(p.dir.join("src/CMakeLists.txt")).unwrap();
+    assert!(
+        src.contains(
+            "add_subdirectory(\"${PROJECT_SOURCE_DIR}/cmake/thirdparty/twice\" \"thirdparty/.easypp/twice\")"
+        ),
+        "{src}"
+    );
+    // The verified copy still matches, so easypp keeps building.
+    assert!(p.ok(&["test"]).contains("1 passed; 0 failed"));
+    if have("cmake") {
+        let build = p.dir.join("build-cmake");
+        let configure = Command::new("cmake")
+            .arg("-S")
+            .arg(&p.dir)
+            .arg("-B")
+            .arg(&build)
+            .output()
+            .unwrap();
+        assert!(configure.status.success(), "{}", text(&configure));
+        let compile = Command::new("cmake")
+            .arg("--build")
+            .arg(&build)
+            .output()
+            .unwrap();
+        assert!(compile.status.success(), "{}", text(&compile));
+    }
+}
