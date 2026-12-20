@@ -145,67 +145,6 @@ fn examples_build_and_pass_their_tests() {
             })
     }
 
-    /// Skip only when easypp names an external tool or package that is really
-    /// absent here, or a header no system include directory provides. A tool
-    /// that exists but fails is a real example failure, and so is a typo'd
-    /// system include.
-    fn missing_external_dependency(output: &str) -> bool {
-        for line in output.lines() {
-            if let Some(message) = line.strip_prefix("error: ") {
-                let quoted = message
-                    .split_once('`')
-                    .and_then(|(_, rest)| rest.split_once('`'))
-                    .filter(|(_, tail)| tail.starts_with(" was not found"));
-                let named = quoted.map(|(_, name)| name).or_else(|| {
-                    [" requires ", " needs ", " require "]
-                        .iter()
-                        .find_map(|marker| message.split_once(marker))
-                        .map(|(_, rest)| {
-                            rest.split([';', ' ', '\n'])
-                                .next()
-                                .unwrap_or(rest)
-                                .trim_end_matches(['.', ','])
-                        })
-                });
-                // Only a tool or package name is probed. Angle brackets, flags
-                // and prose ("requires --linkage static") are not names.
-                let plausible = |name: &str| {
-                    name.bytes()
-                        .next()
-                        .is_some_and(|b| b.is_ascii_alphanumeric())
-                        && name.bytes().all(|b| {
-                            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-')
-                        })
-                };
-                let absent = named.filter(|name| plausible(name)).is_some_and(|name| {
-                    let name = name.to_ascii_lowercase();
-                    !have(&name) && !pkg_exists(&name)
-                });
-                if absent {
-                    return true;
-                }
-            }
-            let header = line
-                .strip_prefix("help: '")
-                .and_then(|rest| rest.split("' is not part of the project").next());
-            if header.is_some_and(|header| {
-                !Path::new("/usr/include").join(header).exists()
-                    && !Path::new("/usr/local/include").join(header).exists()
-            }) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn pkg_exists(package: &str) -> bool {
-        Command::new("pkg-config")
-            .arg("--exists")
-            .arg(package)
-            .status()
-            .is_ok_and(|status| status.success())
-    }
-
     let mut examples: Vec<_> = directories(&example_path(""))
         .flat_map(|kind| directories(&kind))
         .flat_map(|library| directories(&library))
@@ -221,6 +160,7 @@ fn examples_build_and_pass_their_tests() {
         let name = example.file_name().unwrap().to_string_lossy();
         eprintln!("Checking example {name}");
         let project = Project::copy_example(&example);
+        let mut removed_target = false;
         if project.exists("src/kernel-module") {
             let release = Command::new("uname").arg("-r").output().unwrap();
             let headers = Path::new("/lib/modules")
@@ -231,6 +171,7 @@ fn examples_build_and_pass_their_tests() {
                     "Checking only the user-space targets in {name}; kernel build tools or headers are missing"
                 );
                 project.remove("src/kernel-module");
+                removed_target = true;
             }
         }
         if project.exists("src/firmware")
@@ -240,20 +181,20 @@ fn examples_build_and_pass_their_tests() {
                 "Checking only the host targets in {name}; the bare-metal toolchain is missing"
             );
             project.remove("src/firmware");
+            removed_target = true;
         }
-        if ![
-            "src/bin",
-            "src/libs",
-            "src/tests",
-            "src/kernel-module",
-            "src/firmware",
-        ]
-        .iter()
-        .any(|dir| project.exists(dir))
+        if removed_target
+            && ![
+                "src/bin",
+                "src/libs",
+                "src/tests",
+                "src/kernel-module",
+                "src/firmware",
+            ]
+            .iter()
+            .any(|dir| project.exists(dir))
         {
-            eprintln!(
-                "Skipping {name}; only bare-metal targets exist and their toolchain is missing"
-            );
+            eprintln!("Skipping {name}; no host targets remain after removing unsupported targets");
             continue;
         }
         let mut commands = vec![vec!["build", "-j4"], vec!["test", "-j4"]];
@@ -294,18 +235,49 @@ fn examples_build_and_pass_their_tests() {
                 commands.push(vec!["lint", "-j4"]);
             }
         }
-        for args in &commands {
-            let out = project.run(args);
-            if !out.status.success() {
-                let output = text(&out);
-                if missing_external_dependency(&output) {
-                    eprintln!("Skipping {name}; an external dependency or tool is missing");
-                    break;
-                }
-                failures.push(format!("{name}: easypp {args:?}\n{output}"));
-                break;
-            }
+        if let Err(failure) = check_example(&project, &commands) {
+            failures.push(format!("{name}: {failure}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// Decide which prerequisites are available before running the example.
+// Diagnostics include arbitrary compiler input and test program output.
+fn check_example(project: &Project, commands: &[Vec<&str>]) -> Result<(), String> {
+    for args in commands {
+        let out = project.run(args);
+        if !out.status.success() {
+            return Err(format!("easypp {args:?}\n{}", text(&out)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn example_diagnostics_cannot_turn_failures_into_skips() {
+    for message in [
+        "required input was not found",
+        "required input missing",
+        "tests require nvcc",
+        "error: test requires easypp_imaginary_package_497",
+        "is not part of the project. If it belongs to a library",
+    ] {
+        let project = Project::temporary("failed-example");
+        project.write("src/bin/broken.cpp", &format!("#error {message}\n"));
+        let error = check_example(&project, &[vec!["build", "--release"]]).unwrap_err();
+        assert!(error.contains(message), "{error}");
+
+        project.remove("src/bin");
+        project.write(
+            "src/tests/verify.c",
+            &format!(
+                r#"#include <stdio.h>
+int main(void) {{ fputs("{message}", stderr); return 1; }}
+"#
+            ),
+        );
+        let error = check_example(&project, &[vec!["test", "--release"]]).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
 }
