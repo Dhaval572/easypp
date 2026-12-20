@@ -127,17 +127,14 @@ mkdir bin
     verify(root).unwrap();
 }
 
-#[test]
-fn runtime_dlls_follow_each_sdk_and_reject_conflicting_copies() {
-    if !["clang", "lld-link"].into_iter().all(in_path) {
-        return;
-    }
-    let dir = fixtures(
+fn dll_sdks() -> tempfile::TempDir {
+    fixtures(
         r#"
 mkdir left right
 echo 'int codec(void); int value(void) { return codec(); }' > wrapper.c
 echo 'int codec(void) { return 7; }' > other.c
 clang --target=x86_64-pc-windows-msvc -c app.c -o app.obj
+clang --target=x86_64-pc-windows-msvc -c app.c -Dvalue=codec -o direct.obj
 clang --target=x86_64-pc-windows-msvc -c wrapper.c -o wrapper.obj
 clang --target=x86_64-pc-windows-msvc -c lib.c -Dvalue=codec -o left.obj
 clang --target=x86_64-pc-windows-msvc -c other.c -o right.obj
@@ -145,37 +142,92 @@ for sdk in left right; do
     lld-link /dll /noentry /nodefaultlib /export:codec "$sdk.obj" /out:"$sdk/codec.dll" /implib:"$sdk/codec.lib"
     lld-link /dll /noentry /nodefaultlib /export:value wrapper.obj "$sdk/codec.lib" /out:"$sdk/$sdk.dll" /implib:"$sdk.lib"
     lld-link /nodefaultlib /entry:main /subsystem:console app.obj "$sdk.lib" /out:"$sdk.exe"
+    lld-link /nodefaultlib /entry:main /subsystem:console direct.obj "$sdk/codec.lib" /out:"direct-$sdk.exe"
 done
 "#,
-    );
+    )
+}
+
+#[test]
+fn runtime_dlls_respect_each_programs_linker_order() {
+    if !["clang", "lld-link"].into_iter().all(in_path) {
+        return;
+    }
+    let dir = dll_sdks();
     let root = dir.path();
-    let search = [root.join("left"), root.join("right")];
+    let left = root.join("left");
+    let right = root.join("right");
+    let programs = [
+        (
+            root.join("direct-left.exe"),
+            vec![left.clone(), right.clone()],
+        ),
+        (
+            root.join("direct-right.exe"),
+            vec![right.clone(), left.clone()],
+        ),
+    ];
+    assert_eq!(
+        runtime_dlls(&programs[..1]).unwrap(),
+        [left.join("codec.dll")]
+    );
+    assert_eq!(
+        runtime_dlls(&programs[1..]).unwrap(),
+        [right.join("codec.dll")]
+    );
+    let conflict = |programs: &[(PathBuf, Vec<PathBuf>)]| {
+        let error = runtime_dlls(programs).unwrap_err();
+        for path in ["left/codec.dll", "right/codec.dll"] {
+            assert!(error.contains(path), "{error}");
+        }
+    };
+    conflict(&programs);
+
+    // Both programs now use the same DLL, with no codec beside it.
+    fs::rename(left.join("left.dll"), root.join("left.dll")).unwrap();
+    fs::copy(root.join("left.exe"), root.join("second.exe")).unwrap();
+    conflict(&[
+        (root.join("left.exe"), vec![root.to_owned(), left]),
+        (root.join("second.exe"), vec![root.to_owned(), right]),
+    ]);
+}
+
+#[test]
+fn runtime_dlls_follow_each_sdk_and_reject_conflicting_copies() {
+    if !["clang", "lld-link"].into_iter().all(in_path) {
+        return;
+    }
+    let dir = dll_sdks();
+    let root = dir.path();
+    let search = vec![root.join("left"), root.join("right")];
     let left = root.join("left/codec.dll");
     let right = root.join("right/codec.dll");
-    let app = root.join("right.exe");
+    let apps = [
+        (root.join("left.exe"), search.clone()),
+        (root.join("right.exe"), search.clone()),
+    ];
     assert_eq!(
-        runtime_dlls(vec![app.clone()], &search).unwrap(),
+        runtime_dlls(&apps[1..]).unwrap(),
         [root.join("right/right.dll"), right.clone()]
     );
 
-    let apps = vec![root.join("left.exe"), app];
-    let error = runtime_dlls(apps.clone(), &search).unwrap_err();
+    let error = runtime_dlls(&apps).unwrap_err();
     for path in [&left, &right] {
         assert!(error.contains(path.to_str().unwrap()), "{error}");
     }
 
     let project = root.join("CODEC.DLL");
     fs::rename(&right, &project).unwrap();
-    let files = runtime_dlls(vec![root.join("right.exe")], &search).unwrap();
+    let files = runtime_dlls(&apps[1..]).unwrap();
     assert!(files.contains(&left));
-    let error = runtime_dlls(vec![root.join("left.exe"), project], &search).unwrap_err();
+    let error = runtime_dlls(&[apps[0].clone(), (project, search)]).unwrap_err();
     assert!(
         error.contains("CODEC.DLL") && error.contains("left/codec.dll"),
         "{error}"
     );
 
     fs::copy(&left, &right).unwrap();
-    let files = runtime_dlls(apps, &search).unwrap();
+    let files = runtime_dlls(&apps).unwrap();
     assert_eq!(files.len(), 3);
     assert_ne!(files.contains(&left), files.contains(&right));
 }
@@ -247,17 +299,14 @@ fn shared_link_commands_produce_relocatable_dylibs_and_dlls() {
             .unwrap();
         assert_eq!(imports, [name]);
         if format == Format::Pe {
-            let search = [root.join("bin")];
+            let search = vec![root.join("bin")];
             let dll = search[0].join(name);
+            let binaries = [(exe.clone(), search.clone()), (dll.clone(), search)];
             assert_eq!(
-                runtime_dlls(vec![exe.clone()], &search).unwrap(),
+                runtime_dlls(&binaries[..1]).unwrap(),
                 std::slice::from_ref(&dll)
             );
-            assert!(
-                runtime_dlls(vec![exe.clone(), dll], &search)
-                    .unwrap()
-                    .is_empty()
-            );
+            assert!(runtime_dlls(&binaries).unwrap().is_empty());
         }
         if format == Format::MachO {
             let bytes = fs::read(&exe).unwrap();

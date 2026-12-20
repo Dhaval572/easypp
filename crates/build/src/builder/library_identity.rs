@@ -127,24 +127,25 @@ fn identity(path: &Path, format: Format) -> Option<String> {
     unique(names.into_iter())
 }
 
-/// Follow PE imports through the selected SDK and compiler directories.
+/// Follow PE imports using each binary's ordered SDK and compiler directories.
 /// Project DLLs are already installed. Leave Windows system DLLs to the OS.
-pub fn runtime_dlls(binaries: Vec<PathBuf>, search: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+pub fn runtime_dlls(binaries: &[(PathBuf, Vec<PathBuf>)]) -> Result<Vec<PathBuf>, String> {
     let system = std::env::var_os("SystemRoot").map(|dir| PathBuf::from(dir).join("System32"));
-    let mut selected = HashMap::new();
+    let mut project = HashMap::new();
     let mut pending = Vec::new();
-    for path in binaries {
+    for (path, search) in binaries {
         if let Some(name) = path.file_name() {
-            selected.insert(name.to_ascii_lowercase(), path.clone());
+            project.insert(name.to_ascii_lowercase(), path.clone());
         }
-        pending.push((path, false));
+        pending.push((path.clone(), search, false));
     }
-    // Global lookup is the same for every importer. Project files already
-    // satisfy those imports, and missing DLLs should only warn once.
-    let mut searched: HashSet<_> = selected.keys().cloned().collect();
+    // Two programs can load the same DLL but resolve its imports through
+    // different SDKs. Only the installed filenames are shared globally.
+    let mut searched = HashSet::new();
     let mut visited = HashSet::new();
+    let mut selected = HashMap::new();
     let mut result = Vec::new();
-    while let Some((path, external)) = pending.pop() {
+    while let Some((path, search, external)) = pending.pop() {
         let file = generated::open_regular(&path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         let Some((Format::Pe, imports)) = inspect(file, Names::Imports)
@@ -167,7 +168,9 @@ pub fn runtime_dlls(binaries: Vec<PathBuf>, search: &[PathBuf]) -> Result<Vec<Pa
                 .then(|| path.with_file_name(&name))
                 .filter(|p| p.is_file());
             let key = OsStr::new(&name);
-            if sibling.is_none() && !searched.insert(key.to_owned()) {
+            if sibling.is_none()
+                && (project.contains_key(key) || !searched.insert((search, key.to_owned())))
+            {
                 continue;
             }
             let dll = sibling.or_else(|| {
@@ -183,16 +186,14 @@ pub fn runtime_dlls(binaries: Vec<PathBuf>, search: &[PathBuf]) -> Result<Vec<Pa
                 ));
                 continue;
             };
-            // Even identical copies can have different dependencies beside
-            // them. Visit each source once, but install only one per name.
-            if !visited.insert(dll.clone()) {
+            if !visited.insert((search, dll.clone())) {
                 continue;
             }
-            if let Some(previous) = selected.get(key) {
+            if let Some(previous) = project.get(key).or_else(|| selected.get(key)) {
                 let digest = |p: &Path| {
                     generated::digest(p).map_err(|e| format!("cannot compare {}: {e}", p.display()))
                 };
-                if digest(previous)? != digest(&dll)? {
+                if previous != &dll && digest(previous)? != digest(&dll)? {
                     return Err(format!(
                         "{} and {} have different contents and would both install as {}",
                         previous.display(),
@@ -204,7 +205,7 @@ pub fn runtime_dlls(binaries: Vec<PathBuf>, search: &[PathBuf]) -> Result<Vec<Pa
                 selected.insert(key.to_owned(), dll.clone());
                 result.push(dll.clone());
             }
-            pending.push((dll, true));
+            pending.push((dll, search, true));
         }
     }
     Ok(result)

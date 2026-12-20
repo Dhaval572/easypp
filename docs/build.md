@@ -1256,8 +1256,9 @@ The original SDK and build files stay unchanged. Two different libraries
 that need the same installed filename stop the install.
 
 Windows puts project DLLs beside the executables and their import libraries
-in `lib/`. Easypp follows DLL imports through the linker's explicit library
-paths, sibling SDK `bin/` folders and compiler directories.
+in `lib/`. Easypp follows DLL imports using the library search order of
+each installed executable or project DLL. It checks the sibling SDK `bin/`
+folder for each `lib/` or `lib64/` directory and checks compiler directories last.
 For dependencies of an external DLL, Easypp looks beside that DLL first.
 If two selected DLLs have the same filename, Easypp installs one copy when
 their contents match. Otherwise, it stops before writing the folder and

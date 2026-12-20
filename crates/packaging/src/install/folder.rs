@@ -278,36 +278,55 @@ fn publish(
 
 #[cfg(windows)]
 pub(super) fn runtime_dlls(
-    project: &easypp_build::project::Project,
+    plan: &easypp_build::builder::BuildPlan<'_>,
     files: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<(), String> {
+    use easypp_build::builder;
     use easypp_core::{process, source::Lang, toolchain};
-    let mut search = Vec::new();
-    let flags = std::iter::once(toolchain::link_flags())
-        .chain(project.build_inputs().map(|b| b.link_flags.as_slice()));
-    for path in flags.flat_map(easypp_deps::system::library_search_dirs) {
-        if let Some(prefix) = path
-            .parent()
-            .filter(|_| path.ends_with("lib") || path.ends_with("lib64"))
-        {
-            search.push(prefix.join("bin"));
-        }
-        search.push(path.to_owned());
-    }
+    let mut compilers = Vec::new();
     for lang in [Lang::C, Lang::Cpp] {
         let driver = toolchain::host(lang);
         if let Some(path) = process::program_path(driver.program().as_ref())
             && let Some(bin) = path.parent()
         {
-            search.push(bin.to_owned());
+            compilers.push(bin.to_owned());
         }
     }
-    let binaries = files
-        .iter()
-        .filter(|(p, _)| p.starts_with("bin"))
-        .map(|(_, p)| p.clone())
-        .collect();
-    for dll in easypp_build::builder::runtime_dlls(binaries, &search)? {
+    // Match builder::link for each installed output. Tests and unrelated
+    // targets must not supply search paths for this binary.
+    let project = plan.project();
+    let mut binaries = Vec::new();
+    let mut add = |path, flags: &[String]| {
+        let mut search = Vec::new();
+        for dir in [toolchain::link_flags(), flags]
+            .into_iter()
+            .flat_map(easypp_deps::system::library_search_dirs)
+        {
+            if let Some(prefix) = dir
+                .parent()
+                .filter(|_| dir.ends_with("lib") || dir.ends_with("lib64"))
+            {
+                search.push(prefix.join("bin"));
+            }
+            search.push(dir.to_owned());
+        }
+        search.extend_from_slice(&compilers);
+        binaries.push((path, search));
+    };
+    for program in &project.bins {
+        add(
+            builder::exe_path(plan.options(), program),
+            &program.build.link_flags,
+        );
+    }
+    if plan.options().shared {
+        for name in super::package::libraries(project) {
+            if let Some(path) = plan.library_artifact(name) {
+                add(path, &project.libs[name].build.link_flags);
+            }
+        }
+    }
+    for dll in builder::runtime_dlls(&binaries)? {
         super::add_file(files, Path::new("bin").join(dll.file_name().unwrap()), dll)?;
     }
     Ok(())

@@ -117,7 +117,7 @@ pub fn run(
     }
     let metadata = install_libraries(&built.plan, &mut files)?;
     #[cfg(windows)]
-    folder::runtime_dlls(project, &mut files)?;
+    folder::runtime_dlls(&built.plan, &mut files)?;
     #[cfg(target_os = "macos")]
     let _relocated = {
         let search = std::iter::once(easypp_core::toolchain::link_flags())
