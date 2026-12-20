@@ -36,7 +36,8 @@ own builds may make additional decisions that easypp cannot report.
   Inside a library, its own headers can be included as `"lib1_header.hpp"`
   (quoted includes are found next to the including file). Writing a bare
   `"lib1_header.hpp"` elsewhere gets a warning naming the right form. Each
-  `src/thirdparty/<x>/` folder (or its `include/` sub-folder) goes on with
+  `src/thirdparty/<x>/` folder (or its `include/` sub-folder, or its `src/`
+  sub-folder when only that one holds headers) goes on with
   `-isystem`, so warnings from third-party code don't break the build. A
   third-party folder with `.c`/`.cpp` files (in it or its `src/`) is compiled
   into a library, in the GNU dialect and without warnings, and linked into
@@ -508,7 +509,8 @@ To select the settings from a separate file for one build, run
   with 0. Tests run in parallel (`-j`), each with a time limit (`--timeout`,
   60 s by default), and only failing tests show their output. GoogleTest and
   Catch2 work out of the box: a test that includes them without defining
-  `main()` is linked with `gtest_main` or `catch2-with-main`. Qt Test works
+  `main()` is linked with `gtest_main` or `catch2-with-main`. A [Unity](#unity-tests)
+  test without `main()` gets a generated runner. Qt Test works
   too: write the test class with `QTEST_MAIN` and end the file with
   `#include "<file>.moc"`. Tests that use Qt run on the `offscreen` platform,
   so widget tests need no display and open no windows, and Qt's warnings
@@ -530,6 +532,44 @@ To select the settings from a separate file for one build, run
   builds have no sanitizers. Debug builds of CUDA projects use
   UndefinedBehaviorSanitizer for host code. Use `--no-sanitize` to turn
   off the Debug sanitizers.
+
+### Unity tests
+
+[Unity](https://github.com/ThrowTheSwitch/Unity) is a C test framework that
+distributions rarely package. Declare it as a
+[source dependency](#git-and-local-source-dependencies) in `easypp.conf`.
+
+```toml
+[dependencies]
+unity = { git = "https://github.com/ThrowTheSwitch/Unity.git", tag = "v2.7.0", files = ["src", "LICENSE.txt"] }
+```
+
+Easypp compiles `unity.c` and puts Unity's `src/` folder on the include path,
+so tests write `#include <unity.h>`. A copy in `src/thirdparty/unity/` works
+the same way. For Unity installed from source in `/usr/local`, write
+`#include <unity/unity.h>` and easypp links `libunity`. Unity installed with
+Meson provides a pkg-config file, so `<unity.h>` works.
+
+A test that includes `unity.h` without defining `main()` gets a generated
+runner. It calls every function defined as `void test_name(void)`, in source
+order. Unity's `spec` and `should` prefixes also work. Unity reports failures
+against the test file and the line of the failing assertion.
+
+```c
+#include "score/score.h"
+#include <unity.h>
+
+void test_counts_points(void)
+{
+    TEST_ASSERT_EQUAL_INT(3, score(3));
+}
+```
+
+Define `setUp()` and `tearDown()` only when you need them. The runner also
+calls `suiteSetUp()` and `suiteTearDown()` when the test defines them. It
+cannot call `static` test functions, and easypp warns about them. A test that
+defines `main()` runs its own tests with `RUN_TEST`. `easypp export-cmake`
+writes the runner into the CMake build tree, so re-export after adding tests.
 
 ### Incremental builds and caching
 

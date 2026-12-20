@@ -271,3 +271,111 @@ int main(void) {
     assert!(out.contains("[easypp: stdout truncated"));
     assert!(out.len() < 300 * 1024);
 }
+
+/// A small stand-in for Unity with its headers in `src/`, as in the upstream repository.
+const UNITY_STUB_HEADER: &str = r#"#ifndef UNITY_STUB_H
+#define UNITY_STUB_H
+#include <stdio.h>
+typedef void (*UnityTestFunction)(void);
+struct UNITY_STORAGE_T { const char *TestFile; const char *CurrentTest; int Failed; int Failures; };
+extern struct UNITY_STORAGE_T Unity;
+void setUp(void);
+void tearDown(void);
+void UnityBegin(const char *file);
+void UnityDefaultTestRun(UnityTestFunction func, const char *name, int line);
+int UnityEnd(void);
+#define TEST_ASSERT_EQUAL_INT(expected, actual) \
+    do { if ((expected) != (actual)) { printf("%s:%d:%s:FAIL\n", Unity.TestFile, __LINE__, Unity.CurrentTest); Unity.Failed = 1; return; } } while (0)
+#endif
+"#;
+
+const UNITY_STUB_SOURCE: &str = r#"#include "unity.h"
+struct UNITY_STORAGE_T Unity;
+void UnityBegin(const char *file) { Unity.TestFile = file; }
+void UnityDefaultTestRun(UnityTestFunction func, const char *name, int line)
+{
+    Unity.CurrentTest = name;
+    Unity.Failed = 0;
+    setUp();
+    func();
+    tearDown();
+    Unity.Failures += Unity.Failed;
+    printf("%s:%d:%s:%s\n", Unity.TestFile, line, name, Unity.Failed ? "FAIL" : "PASS");
+}
+int UnityEnd(void) { return Unity.Failures; }
+"#;
+
+#[test]
+fn unity_tests_without_main_get_a_generated_runner() {
+    let p = Project::temporary("unity-runner");
+    p.write("src/thirdparty/unity/src/unity.h", UNITY_STUB_HEADER);
+    p.write("src/thirdparty/unity/src/unity.c", UNITY_STUB_SOURCE);
+    p.write("src/thirdparty/unity/README.md", "Unity\n");
+    p.write(
+        "src/tests/arithmetic.c",
+        r#"#include <unity.h>
+
+static int base;
+
+void setUp(void) { base = 40; }
+
+void test_adds(void) { TEST_ASSERT_EQUAL_INT(42, base + 2); }
+
+/* void test_commented_out(void) {} */
+void test_subtracts(void)
+{
+    TEST_ASSERT_EQUAL_INT(38, base - 2);
+}
+"#,
+    );
+    let out = p.ok(&["test"]);
+    assert!(out.contains("1 passed; 0 failed"), "{out}");
+    let runner = std::fs::read_to_string(
+        p.dir
+            .join("build/debug/gen/tests/arithmetic/unity_runner.c"),
+    )
+    .unwrap();
+    assert!(
+        runner.contains("UnityDefaultTestRun(test_adds, \"test_adds\", 7);"),
+        "{runner}"
+    );
+    assert!(runner.contains("UnityDefaultTestRun(test_subtracts, \"test_subtracts\", 10);"));
+    assert!(!runner.contains("test_commented_out"), "{runner}");
+
+    p.write(
+        "src/tests/arithmetic.c",
+        "#include <unity.h>\n\nvoid test_fails(void)\n{\n    TEST_ASSERT_EQUAL_INT(1, 2);\n}\n",
+    );
+    let output = p.run(&["test"]);
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    // The failure names the test file and the assertion's line, not the runner.
+    assert!(
+        text(&output).contains("src/tests/arithmetic.c:5:test_fails:FAIL"),
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn unity_tests_with_main_keep_their_own_runner() {
+    let p = Project::temporary("unity-main");
+    p.write("src/thirdparty/unity/src/unity.h", UNITY_STUB_HEADER);
+    p.write("src/thirdparty/unity/src/unity.c", UNITY_STUB_SOURCE);
+    p.write(
+        "src/tests/own.c",
+        r#"#include <unity.h>
+void setUp(void) {}
+void tearDown(void) {}
+static void test_static(void) { TEST_ASSERT_EQUAL_INT(1, 1); }
+int main(void)
+{
+    UnityBegin(__FILE__);
+    UnityDefaultTestRun(test_static, "test_static", 4);
+    return UnityEnd();
+}
+"#,
+    );
+    let out = p.ok(&["test"]);
+    assert!(out.contains("1 passed; 0 failed"), "{out}");
+    assert!(!p.exists("build/debug/gen/tests/own/unity_runner.c"));
+}

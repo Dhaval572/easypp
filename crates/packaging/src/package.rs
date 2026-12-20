@@ -1,6 +1,7 @@
 //! Development metadata shared by the native installer and the CMake export.
 
 use easypp_build::project::{Library, Project};
+use easypp_core::source::has_header_extension;
 use easypp_deps::{kde, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -97,7 +98,7 @@ pub(crate) fn headers<T>(
             }
         }
         walk(&base, false, &mut |path, kind| {
-            if kind.is_file() && is_header(&path) {
+            if kind.is_file() && has_header_extension(&path) {
                 let relative = path.strip_prefix(&base).unwrap();
                 add(relative, file(&path)?)?;
             }
@@ -108,7 +109,7 @@ pub(crate) fn headers<T>(
         add(&relative, source)?;
     }
     for (relative, source) in project.generated_files(&lib.dir) {
-        if is_header(source) {
+        if has_header_extension(source) {
             add(relative, file(source)?)?;
         }
     }
@@ -138,17 +139,6 @@ pub(crate) fn walk(
         }
     }
     Ok(())
-}
-
-fn is_header(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "h" | "hh" | "hpp" | "hxx" | "h++" | "cuh" | "inc" | "inl" | "ipp" | "tcc" | "tpp"
-            )
-        })
 }
 
 pub(crate) fn check_name(name: &str) -> Result<(), String> {

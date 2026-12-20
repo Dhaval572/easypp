@@ -25,7 +25,7 @@ use easypp_core::{
     },
     options::Options,
     project_config,
-    source::{Lang, executable_name, thirdparty_files},
+    source::{Lang, executable_name, thirdparty_files, thirdparty_include_root},
     toolchain, ui,
 };
 use easypp_deps::{
@@ -86,6 +86,8 @@ pub struct BuildInputs {
     pub cflags: Vec<String>,
     pub link_flags: Vec<String>,
     pub codegen: codegen::Inputs,
+    /// A Unity test without main() gets a generated runner.
+    pub unity: Option<crate::unity::Runner>,
 }
 
 #[derive(Debug)]
@@ -107,12 +109,7 @@ pub struct Library {
 impl Library {
     fn new(name: String, dir: PathBuf, files: &[PathBuf], third_party: bool) -> Self {
         let include_root = if third_party {
-            let include = dir.join("include");
-            if include.is_dir() {
-                include
-            } else {
-                dir.clone()
-            }
+            thirdparty_include_root(&dir)
         } else {
             LIBS_DIR.into()
         };
@@ -561,6 +558,26 @@ fn discover(
     for (target, scan) in scans {
         let build = &mut target.build;
         let defines_main = scan.defines_main;
+        if !defines_main
+            && target.kind == Kind::Test
+            && let Some(include) = discovery.unity_include(&target.entry)
+        {
+            let runner = crate::unity::Runner::discover(&target.entry, include, &build.sources);
+            let test = target.entry.display();
+            for name in &runner.skipped {
+                ui::warn(&format!(
+                    "{test}: {name} is static, so the generated Unity runner cannot call it; \
+                     remove `static` or define main()"
+                ));
+            }
+            if runner.tests.is_empty() {
+                ui::warn(&format!(
+                    "{test} includes {} but defines no test functions such as `void test_name(void)`",
+                    crate::unity::HEADER
+                ));
+            }
+            build.unity = Some(runner);
+        }
         let (mut deps, packages) = discovery.resolve(&target.entry, &target.name, build, scan)?;
         deps.extend(modules.libraries(&build.sources, None)?);
         build.libs = link_order(&deps, &libs, &lib_order);

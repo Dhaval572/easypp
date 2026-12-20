@@ -159,7 +159,7 @@ fn component<'a>(
                 .map(|dir| format!("-I{}", dir.display())),
         );
     }
-    let plan = inputs.plan(&codegen::Context {
+    let mut plan = inputs.plan(&codegen::Context {
         release: opts.release,
         tools: &project.tools,
         gen_dir: &gen_dir,
@@ -168,6 +168,13 @@ fn component<'a>(
         collect_qml_metatypes,
         foreign_qml_metatypes: &foreign_qml_metatypes,
     });
+    if let Some(runner) = &build.unity {
+        plan.write(
+            gen_dir.join(runner.file_name()),
+            runner.source(),
+            codegen::Role::Source,
+        );
+    }
     Component {
         originals: &build.sources,
         cflags,

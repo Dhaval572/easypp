@@ -66,6 +66,14 @@ fn missing_header(project: &Project, name: &str) -> String {
     {
         return format!("'{name}' is a Qt 5 header; easypp supports Qt 6 only");
     }
+    // Distributions rarely package Unity, so a package search finds nothing.
+    if name == crate::unity::HEADER {
+        return "'unity.h' is the Unity test framework, which distributions rarely package. \
+                Declare it in easypp.conf under [dependencies] as \
+                `unity = { git = \"https://github.com/ThrowTheSwitch/Unity.git\", tag = \"v2.7.0\", files = [\"src\", \"LICENSE.txt\"] }`, \
+                or write #include <unity/unity.h> if Unity is installed from source."
+            .into();
+    }
     format!(
         "'{name}' is not part of the project. If it belongs to a library, install its \
          development package{}. Run `easypp info --check` to check project dependencies.",
@@ -359,6 +367,13 @@ fn project_files(project: &Project) -> Vec<(PathBuf, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn points_missing_unity_at_a_source_dependency() {
+        let help = missing_header(&Project::default(), "unity.h");
+        assert!(help.contains("ThrowTheSwitch/Unity.git"), "{help}");
+        assert!(help.contains("<unity/unity.h>"), "{help}");
+    }
 
     #[test]
     fn extracts_base_names() {

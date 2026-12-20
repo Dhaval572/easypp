@@ -159,6 +159,18 @@ pub fn is_header(path: &Path) -> bool {
     Lang::of(path).is_none()
 }
 
+/// Whether the file has a C, C++ or CUDA header or include-fragment extension.
+pub fn has_header_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "h" | "hh" | "hpp" | "hxx" | "h++" | "cuh" | "inc" | "inl" | "ipp" | "tcc" | "tpp"
+            )
+        })
+}
+
 /// The executable name of a top-level source file or target directory.
 pub fn executable_name(entry: &Path) -> Option<String> {
     let name = if entry.is_dir() {
@@ -202,6 +214,27 @@ pub fn thirdparty_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// The folder that users of a third-party library include from: its `include/`
+/// sub-folder, or its `src/` sub-folder when only that one holds headers, as
+/// in Unity. Otherwise the library folder itself.
+pub fn thirdparty_include_root(dir: &Path) -> PathBuf {
+    let include = dir.join("include");
+    if include.is_dir() {
+        return include;
+    }
+    let has_headers = |dir: &Path| {
+        sorted_entries(dir)
+            .iter()
+            .any(|path| path.is_file() && has_header_extension(path))
+    };
+    let src = dir.join("src");
+    if !has_headers(dir) && has_headers(&src) {
+        src
+    } else {
+        dir.to_path_buf()
+    }
+}
+
 #[derive(Default)]
 pub struct ProjectDependencies {
     pub headers: BTreeSet<String>,
@@ -241,10 +274,7 @@ pub fn project_dependencies(
     // Only quoted includes depend on the including file's directory.
     // Check shared search paths once per distinct remaining header.
     let mut local = vec![root.join(LIBS_DIR), thirdparty];
-    local.extend(vendors.into_iter().map(|dir| {
-        let include = dir.join("include");
-        if include.is_dir() { include } else { dir }
-    }));
+    local.extend(vendors.iter().map(|dir| thirdparty_include_root(dir)));
     deps.headers
         .retain(|name| !local.iter().any(|dir| dir.join(name).is_file()));
     deps

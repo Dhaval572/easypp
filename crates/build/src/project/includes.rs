@@ -86,6 +86,22 @@ impl Discovery<'_> {
             .any(|i| i == DEFINES_MAIN)
     }
 
+    /// How the component's own files include Unity's header, if they do.
+    pub(super) fn unity_include(&self, entry: &Path) -> Option<String> {
+        self.inventory[entry].iter().find_map(|file| {
+            self.file_includes(&canonical(file))
+                .iter()
+                .filter(|token| !token.starts_with('#'))
+                .map(|token| include_target(token).0)
+                .find(|include| {
+                    Path::new(include)
+                        .file_name()
+                        .is_some_and(|name| name == crate::unity::HEADER)
+                })
+                .map(str::to_owned)
+        })
+    }
+
     fn file_includes(&self, canonical: &Path) -> Vec<String> {
         self.index.borrow_mut().includes(canonical, include_tokens)
     }

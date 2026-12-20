@@ -1288,6 +1288,19 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         generated_options(w, &step.output, builder::generated_c_flags(&step.output));
         sources.files.push(format!("\"{output}\""));
     }
+    if let Some(runner) = &build.unity {
+        // Single-file tests share a CMake directory, so name the runner after its test.
+        let output = format!(
+            "${{CMAKE_CURRENT_BINARY_DIR}}/{name}_{}",
+            runner.file_name()
+        );
+        let _ = writeln!(
+            w,
+            "file(GENERATE OUTPUT \"{output}\" CONTENT [=[{}]=])",
+            runner.source()
+        );
+        sources.files.push(format!("\"{output}\""));
+    }
     let _ = writeln!(w, "add_executable({name} {})", sources.files.join(" "));
     sources.attach(w, name, "PRIVATE", false);
     if project.target_has_cuda_sources(target) {
