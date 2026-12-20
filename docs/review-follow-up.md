@@ -127,3 +127,26 @@ this check. Header version macros have no common encoding across libraries.
 Use an explicit selection for ambiguous providers or runtime plugins.
 For projects needing arbitrary target-specific toolchains or language modes,
 keep CMake export as the documented handoff and identify any settings it loses.
+
+## 1.0 follow-up from the two code reviews
+
+These checks use the issues recorded above as a checklist. The baseline
+was `3f0089a` with example catalog `182132a`. The table distinguishes
+local Linux results from work that still needs a release artifact or a
+different host.
+
+| Priority | Area | Result and remaining work |
+| --- | --- | --- |
+| BLOCKING | Reliability of the example suite | Fixed failure masking in [the catalog test](../tests/cli/examples.rs). Compiler errors and failed executables with dependency-like messages now fail the suite. Check the pinned catalog on a runner with package and loopback access. |
+| HIGH | Public headers and shared flags | [Consumer tests](../paper/eval/visibility/README.md) cover private and public dependencies for native and CMake installs. Replacing an SDK with one that adds or overrides an ABI flag used to produce a working link and an incorrect runtime result. Generated CMake now compares the complete set of recognized ABI flags. |
+| HIGH | Compiler overrides | The second pass reproduced a library installed with a different libstdc++ ABI from its advertised flags. The [ABI check](../crates/build/src/project/abi.rs) now rejects an explicit macro undefinition and checks split macro arguments before compilation. |
+| HIGH | Toolchain discovery | The module scanner and compiler test wrappers share executable lookup. The tests exercise non-executable files and compiler-named cache symlinks. Keep package resolution generic and use binary identities where available. |
+| MEDIUM | First use and automation | Completion generation works without a valid project environment. Option parsing still accepts the same command lines. Linux checks covered the starter project, grading, staged static and shared consumers, and a cached Conan install. |
+| INFO | Documentation and CI | Both MrDocs extraction tests ran with release 2026.11.10. The documentation and ReFrame jobs remain separate from the main build. |
+| Pending | Distribution and portability | Repeat the classroom pilot and fresh-cache checks on the actual archive. Qualify Windows and macOS on their own hosts. Linux fixture tests cannot qualify MSVC or Apple Clang. |
+
+A provider can omit ABI metadata, an application can choose macros unknown to
+the producer, and a runtime loader can select a different binary. The checks
+above cannot prove compatibility in those cases. Preserve the selected build
+report when investigating a mismatch. CMake export remains the handoff for
+projects that need more control over individual targets.
