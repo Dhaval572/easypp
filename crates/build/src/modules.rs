@@ -362,11 +362,16 @@ fn scan_named_modules<'a>(
             let output = format!("easypp-scan-{index}.o");
             let src = source.path;
             let mut arguments = flags(*source);
+            // The scan runs through a JSON compilation database, so the
+            // cache-free driver is recorded only when its path is valid
+            // UTF-8. A lossy path would corrupt both the database and the
+            // scan, so a non-UTF-8 driver is left as written.
             if let Some(compiler) = arguments
                 .first()
                 .and_then(|program| process::compiler_in_path(program))
+                .and_then(|compiler| compiler.into_os_string().into_string().ok())
             {
-                arguments[0] = compiler.to_string_lossy().into_owned();
+                arguments[0] = compiler;
             }
             if unit.provides.is_some()
                 || matches!(
