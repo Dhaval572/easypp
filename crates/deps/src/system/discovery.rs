@@ -1,6 +1,6 @@
 //! Compiler search paths, pkg-config metadata, and the discovery cache snapshot.
 
-use super::{Flags, declared_library_names, flag_dirs};
+use super::{Flags, LinkInput, declared_library_names, flag_dirs, linker_arguments};
 use crate::dependency::pc_paths;
 use easypp_core::{cross, generated, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 19; // Keep Boost components distinct from unqualified providers.
+const RULES_VERSION: u32 = 20; // Include explicit linker search paths in host discovery.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -52,7 +52,7 @@ pub struct Snapshot {
     pub builtin_dirs: Vec<PathBuf>,
     /// Folders searched for `lib<name>.so` / `.a`.
     pub lib_dirs: Vec<PathBuf>,
-    /// Folders the linker already searches without `-L`.
+    /// Folders the linker searches without any additional flags from Easypp.
     pub default_lib_dirs: Vec<PathBuf>,
     /// Folders searched for `.pc` files, existing or not.
     pub pc_dirs: Vec<PathBuf>,
@@ -121,7 +121,16 @@ impl Snapshot {
                 .arg("-print-resource-dir"),
         )
         .and_then(|out| fs::canonicalize(out.trim()).ok());
-        let libs = compiler_lib_dirs(toolchain::host(Lang::Cpp), toolchain::link_flags());
+        // -print-search-dirs can omit -L arguments. The linker searches them
+        // before its default paths, including for SDKs installed outside /usr.
+        let flags = toolchain::link_flags();
+        let mut libs: Vec<_> = linker_arguments(flags)
+            .filter_map(|arg| match arg {
+                LinkInput::Search(path) => Some(path.to_owned()),
+                _ => None,
+            })
+            .collect();
+        libs.extend(compiler_lib_dirs(toolchain::host(Lang::Cpp), flags));
         let mut snapshot = Self::compiler_paths(includes, libs, |dir| {
             resource.as_ref().is_some_and(|root| dir.starts_with(root))
         });

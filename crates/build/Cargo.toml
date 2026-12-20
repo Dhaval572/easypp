@@ -20,3 +20,6 @@ branches = { version = "0.4.6", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std", "unaligned"] }

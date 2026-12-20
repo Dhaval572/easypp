@@ -337,7 +337,8 @@ package looks up pkg-config dependencies when configuring the client.
      version. For equally ranked paths it prefers a package matching the
      first directory in the include, then one with fewer include paths
      and a shorter name.
-  3. A `lib<name>.so`/`.a` in the compiler's library folders or `/usr/local/lib`,
+  3. A `lib<name>.so`/`.a` in the `-L` directories from `LDFLAGS`,
+     the compiler's library folders or `/usr/local/lib`,
      `/usr/lib64`, ...: `<pthread.h>` → `-lpthread`. For `<prefix/module...>`
      it tries `lib<prefix>_<module>` first, which covers compiled Boost
      libraries: `<boost/json.hpp>` → `-lboost_json`. Libraries outside the
@@ -362,6 +363,15 @@ package looks up pkg-config dependencies when configuring the client.
   library at link time. Use `easypp info --explain` to see the lookup and
   `easypp build --report` to check the header directory and header version
   when using the compiler's default paths.
+
+  On native Linux builds, Easypp checks the Boost shared library names
+  recorded in each executable and project shared library, including cached
+  outputs. For example, if the selected headers report Boost 1.92.0 and
+  the linker recorded `libboost_json.so.1.81.0`, the build stops. Check the
+  include and library search paths for conflicting SDKs. This check covers
+  inferred components with a readable `boost/version.hpp` and a conventional
+  three-part library version. It allows patch differences. Static Boost
+  archives and unversioned names provide no such version information.
 
   Generated CMake projects and installed CMake packages try Boost's own
   component targets for these default-path dependencies. Those targets can

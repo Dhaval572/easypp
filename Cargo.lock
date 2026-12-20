@@ -635,6 +635,7 @@ dependencies = [
  "branches",
  "easypp-core",
  "easypp-deps",
+ "object",
  "rustix 1.1.6",
  "serde",
  "serde_json",

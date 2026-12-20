@@ -6,6 +6,8 @@
 //! started. For objects, track both Clang's depfile and header search paths.
 
 mod archive;
+#[cfg(target_os = "linux")]
+mod boost;
 mod compile;
 pub(crate) mod generator_hook;
 mod jobs;
@@ -418,6 +420,25 @@ fn link(
     if needed {
         ui::status("Linking", &output.display().to_string());
         run_step(output, &[], &cmd, opts, Step::Link(Some((project, build))))?;
+    }
+    // Check cached outputs too. The version header can change independently
+    // of the link command and may not appear in the compiler's depfile.
+    #[cfg(target_os = "linux")]
+    if opts.cross.is_none() {
+        let deps = if opts.shared {
+            &build.compile_system
+        } else {
+            &build.system
+        };
+        if let Err(error) = boost::check(output, deps) {
+            // Retry the linker after an SDK repair even if its command and
+            // explicit inputs stay the same. Preserve a previous build.
+            let _ = generated::remove_file(&stamp_path(output));
+            if needed {
+                let _ = generated::remove_file(output);
+            }
+            return Err(error);
+        }
     }
     Ok(needed)
 }

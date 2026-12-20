@@ -193,6 +193,117 @@ fn rebuilds_replaced_outputs_without_following_symlinks() {
 }
 
 #[test]
+fn checks_the_boost_release_recorded_by_the_linker_even_on_cached_builds() {
+    let p = Project::temporary("boost-release");
+    // Keep version.hpp outside the depfile. Updating only this metadata must
+    // still catch a mismatch on a previously successful link.
+    let version = "sdk/include/boost/version.hpp";
+    p.write(
+        "sdk/include/boost/json.hpp",
+        "extern \"C\" int json_value();\n",
+    )
+    .write("sdk/json.c", "int json_value(void) { return 42; }\n")
+    .write("src/libs/wire/wire.hpp", "int wire();\n")
+    .write(
+        "src/libs/wire/wire.cpp",
+        "#include \"wire.hpp\"\n#include <boost/json.hpp>\nint wire() { return json_value(); }\n",
+    )
+    .write(
+        "src/bin/app.cpp",
+        "#include \"wire/wire.hpp\"\nint main() { return wire() != 42; }\n",
+    );
+    let library = Command::new("clang")
+        .current_dir(p.dir.join("sdk"))
+        .args([
+            "-shared",
+            "-fPIC",
+            "json.c",
+            "-Wl,-soname,libboost_json.so.1.81.0",
+            "-o",
+            "libboost_json.so",
+        ])
+        .output()
+        .unwrap();
+    assert!(library.status.success(), "{}", text(&library));
+    std::os::unix::fs::symlink(
+        "libboost_json.so",
+        p.dir.join("sdk/libboost_json.so.1.81.0"),
+    )
+    .unwrap();
+    let build = |linkage| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CPLUS_INCLUDE_PATH", p.dir.join("sdk/include"))
+            .env("LDFLAGS", "-L sdk -Wl,-rpath-link,sdk")
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("pc"))
+            .env_remove("PKG_CONFIG_PATH")
+            .args(["build", "--release", "--linkage", linkage])
+            .output()
+            .unwrap()
+    };
+    for (mode, artifact) in [("static", "bin/app"), ("shared", "lib/libwire.so")] {
+        p.write(version, "#define BOOST_VERSION 108100\n");
+        let matched = build(mode);
+        assert!(matched.status.success(), "{}", text(&matched));
+        p.write(version, "#define BOOST_VERSION 109200\n");
+        let mixed = build(mode);
+        let log = text(&mixed);
+        assert!(!mixed.status.success() && !log.contains("Linking"), "{log}");
+        for expected in [
+            "Boost version mismatch",
+            artifact,
+            "1.92.0",
+            "libboost_json.so.1.81.0",
+        ] {
+            assert!(log.contains(expected), "{log}");
+        }
+        let retried = build(mode);
+        let log = text(&retried);
+        assert!(
+            !retried.status.success() && log.contains("Linking"),
+            "{log}"
+        );
+        assert!(log.contains("Boost version mismatch"), "{log}");
+    }
+
+    // An unused -lboost_json dropped by --as-needed cannot cause a conflict.
+    p.write(
+        "src/libs/wire/wire.cpp",
+        "#include \"wire.hpp\"\n#include <boost/json.hpp>\nint wire() { return 42; }\n",
+    );
+    let unused = build("shared");
+    assert!(unused.status.success(), "{}", text(&unused));
+}
+
+#[test]
+fn discovers_libraries_added_to_an_explicit_linker_search_path() {
+    let p = Project::temporary("explicit-library-search");
+    p.write(
+        "src/bin/main.c",
+        "#include <easypp_fixture.h>\nint main(void) { return 0; }\n",
+    )
+    .write("sdk/include/easypp_fixture.h", "");
+    let explain = |flags| {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CPATH", p.dir.join("sdk/include"))
+            .env("LDFLAGS", flags)
+            .args(["info", "--explain"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let provider = "Provider -leasypp_fixture";
+    assert!(!explain("-Lsdk/lib").contains(provider));
+    p.write("sdk/lib/libeasypp_fixture.a", "");
+    assert!(explain("-Lsdk/lib").contains(provider));
+    assert!(explain("-L sdk/lib").contains(provider));
+    p.remove("sdk/lib/libeasypp_fixture.a");
+    assert!(!explain("-L sdk/lib").contains(provider));
+}
+
+#[test]
 fn relinks_when_external_archives_change_or_disappear() {
     let p = Project::temporary("external-link");
     p.write(

@@ -106,9 +106,16 @@ The [prefix regression](../tests/cli/editor_tools.rs) uses synthetic 1.81
 and 1.92 packages to check that one export picks up each selected target's
 headers and transitive definitions.
 
-Native builds still rely on compiler and linker searches in the absence
-of package metadata. The reported header version cannot establish which
-binary the linker selected or prove ABI compatibility. Ask Boost maintainers
+The [native regression](../tests/cli/incremental.rs) reproduces a silent
+version mismatch with synthetic 1.92 headers and a 1.81 shared library.
+Easypp now reads the Linux ELF `DT_NEEDED` entries to check the major and
+minor release recorded by the linker. The check runs on the executable for
+static project libraries and on the shared library that uses Boost for
+private shared dependencies. A library dropped by `--as-needed` is ignored.
+
+Matching versions cannot prove ABI compatibility. Static Boost archives,
+unversioned names and runtime substitutions remain outside this check.
+Ask Boost maintainers
 which missing facts they could publish before designing a new format.
 Use an explicit selection for ambiguous providers or runtime plugins.
 For projects needing arbitrary target-specific toolchains or language modes,
