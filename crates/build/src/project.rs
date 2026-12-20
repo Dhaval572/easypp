@@ -85,7 +85,8 @@ pub struct BuildInputs {
     pub compile_libs: Vec<String>,
     /// Dependencies used to compile this component, excluding static link-only inputs.
     pub compile_system: Vec<SysDep>,
-    /// Direct dependencies for libraries, full linker order for executables.
+    /// Direct dependencies for libraries. Executables retain the full runtime
+    /// closure in static link order, including private shared-library dependencies.
     pub system: Vec<SysDep>,
     pub(crate) header_libraries: BTreeMap<String, Option<SysDep>>,
     pub cflags: Vec<String>,
@@ -698,11 +699,9 @@ fn discover(
             ordered
         };
         build.compile_system = dependencies(&build.compile_libs, true);
-        build.system = if opts.shared {
-            build.compile_system.clone()
-        } else {
-            dependencies(&build.libs, false)
-        };
+        // The launcher needs to know about MPI and Qt even when a shared
+        // library is the only component that uses them.
+        build.system = dependencies(&build.libs, false);
     }
 
     discovery.save();
@@ -758,7 +757,7 @@ fn discover(
                 .as_deref()
                 .filter(|_| build.codegen.qt.qml_module().is_some());
             if link || qml.is_some() {
-                let ordered = if library.is_some() {
+                let ordered = if library.is_some() || opts.shared {
                     &build.compile_system
                 } else {
                     &build.system

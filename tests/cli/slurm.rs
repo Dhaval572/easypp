@@ -50,18 +50,38 @@ fn slurm_runs_create_and_reuse_a_launcher() {
         "src/bin/probe.c",
         "/*\n#include <mpi.h>\n*/\n#include <string.h>\nint main(int argc, char **argv) { return argc != 2 || strcmp(argv[1], \"two words\"); }\n",
     );
+    // The launcher needs all four ranks and both libraries, but only the
+    // private worker should receive the MPI compiler flags.
     p.write(
         "src/bin/parallel.c",
-        "#include \"parallel/parallel.h\"\nint main(void) { return run_parallel(); }\n",
+        r#"#include "parallel/parallel.h"
+#ifdef MPI_PRIVATE
+#error MPI flags leaked to the executable
+#endif
+int main(void) { return run_parallel(); }
+"#,
     );
     p.write("src/libs/parallel/parallel.h", "int run_parallel(void);\n");
     p.write(
         "src/libs/parallel/parallel.c",
+        r#"#include <worker/worker.h>
+#ifdef MPI_PRIVATE
+#error MPI flags leaked to the wrapper
+#endif
+int run_parallel(void) { return run_worker(); }
+"#,
+    );
+    p.write("src/libs/worker/worker.h", "int run_worker(void);\n");
+    p.write(
+        "src/libs/worker/worker.c",
         r#"#include <mpi.h>
+#ifndef MPI_PRIVATE
+#error Missing MPI flags
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-int run_parallel(void) {
+int run_worker(void) {
     const char *rank = getenv("SLURM_PROCID");
     const char *value = getenv("MPI_FIXTURE");
     if (!rank || !value || strcmp(value, "line one\nline two=2")
@@ -75,7 +95,7 @@ int run_parallel(void) {
     p.write(
         "mpi/pkgconfig/ompi-c.pc",
         &format!(
-            "Name: MPI fixture\nDescription: MPI fixture\nVersion: 1\nCflags: -I{}/mpi/include\n",
+            "Name: MPI fixture\nDescription: MPI fixture\nVersion: 1\nCflags: -I{}/mpi/include -DMPI_PRIVATE\n",
             p.dir.display(),
         ),
     );
@@ -308,10 +328,12 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
         &format!(r#"
 set -eu
 cp "$EASYPP_SLURM_PLAN" saved-plan.json
-sha256sum build/environment/hpc/shared/release/bin/parallel build/environment/hpc/shared/release/lib/libparallel.so > expected-hashes
-cp /bin/false build/environment/hpc/shared/release/bin/parallel
-: > build/environment/hpc/shared/release/lib/libparallel.so
-export LD_LIBRARY_PATH="$PWD/build/environment/hpc/shared/release/lib:${{LD_LIBRARY_PATH-}}"
+release="$PWD/build/environment/hpc/shared/release"
+sha256sum "$release/bin/parallel" "$release/lib/libparallel.so" "$release/lib/libworker.so" > expected-hashes
+cp /bin/false "$release/bin/parallel"
+: > "$release/lib/libparallel.so"
+: > "$release/lib/libworker.so"
+export LD_LIBRARY_PATH="$release/lib:${{LD_LIBRARY_PATH-}}"
 {launcher}"#),
     );
     let isolated = run(

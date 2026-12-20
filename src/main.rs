@@ -839,10 +839,7 @@ fn run_bin(
         && slurm::save(
             &project.root,
             &builder::exe_path(opts, target),
-            _built
-                .plan
-                .linked_libraries(&target.build)
-                .filter(|_| opts.shared),
+            _built.plan.runtime_libraries(&target.build),
             target.build.system.iter().any(SysDep::is_mpi),
             qml,
             |bundle, hash| {

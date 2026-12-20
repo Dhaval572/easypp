@@ -351,6 +351,12 @@ impl BuildPlan<'_> {
             .iter()
             .filter_map(|name| self.library_artifact(name))
     }
+
+    /// Library files needed in a staged launch, including indirect dependencies.
+    pub fn runtime_libraries(&self, build: &BuildInputs) -> impl Iterator<Item = PathBuf> {
+        let names: &[String] = if self.opts.shared { &build.libs } else { &[] };
+        names.iter().filter_map(|name| self.library_artifact(name))
+    }
 }
 
 /// Append inputs in linker order and track the same files for incremental builds.
