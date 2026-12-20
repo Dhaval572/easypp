@@ -145,6 +145,67 @@ fn examples_build_and_pass_their_tests() {
             })
     }
 
+    /// Skip only when easypp names an external tool or package that is really
+    /// absent here, or a header no system include directory provides. A tool
+    /// that exists but fails is a real example failure, and so is a typo'd
+    /// system include.
+    fn missing_external_dependency(output: &str) -> bool {
+        for line in output.lines() {
+            if let Some(message) = line.strip_prefix("error: ") {
+                let quoted = message
+                    .split_once('`')
+                    .and_then(|(_, rest)| rest.split_once('`'))
+                    .filter(|(_, tail)| tail.starts_with(" was not found"));
+                let named = quoted.map(|(_, name)| name).or_else(|| {
+                    [" requires ", " needs ", " require "]
+                        .iter()
+                        .find_map(|marker| message.split_once(marker))
+                        .map(|(_, rest)| {
+                            rest.split([';', ' ', '\n'])
+                                .next()
+                                .unwrap_or(rest)
+                                .trim_end_matches(['.', ','])
+                        })
+                });
+                // Only a tool or package name is probed. Angle brackets, flags
+                // and prose ("requires --linkage static") are not names.
+                let plausible = |name: &str| {
+                    name.bytes()
+                        .next()
+                        .is_some_and(|b| b.is_ascii_alphanumeric())
+                        && name.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-')
+                        })
+                };
+                let absent = named.filter(|name| plausible(name)).is_some_and(|name| {
+                    let name = name.to_ascii_lowercase();
+                    !have(&name) && !pkg_exists(&name)
+                });
+                if absent {
+                    return true;
+                }
+            }
+            let header = line
+                .strip_prefix("help: '")
+                .and_then(|rest| rest.split("' is not part of the project").next());
+            if header.is_some_and(|header| {
+                !Path::new("/usr/include").join(header).exists()
+                    && !Path::new("/usr/local/include").join(header).exists()
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn pkg_exists(package: &str) -> bool {
+        Command::new("pkg-config")
+            .arg("--exists")
+            .arg(package)
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
     let mut examples: Vec<_> = directories(&example_path(""))
         .flat_map(|kind| directories(&kind))
         .flat_map(|library| directories(&library))
@@ -237,10 +298,7 @@ fn examples_build_and_pass_their_tests() {
             let out = project.run(args);
             if !out.status.success() {
                 let output = text(&out);
-                if output.contains("is not part of the project. If it belongs to a library")
-                    || output.contains("require nvcc")
-                    || output.contains("was not found")
-                {
+                if missing_external_dependency(&output) {
                     eprintln!("Skipping {name}; an external dependency or tool is missing");
                     break;
                 }
