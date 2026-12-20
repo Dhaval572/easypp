@@ -61,9 +61,8 @@ pub(super) fn package_flags<'a>(
 struct Requirements(BTreeMap<&'static str, (String, String)>);
 
 impl Requirements {
-    fn check(&self, flag: &str, origin: &str) -> Result<(), String> {
-        if let Some(key) = option(flag)
-            && let Some((previous, provider)) = self.0.get(key)
+    fn check(&self, key: &str, flag: &str, origin: &str) -> Result<(), String> {
+        if let Some((previous, provider)) = self.0.get(key)
             && previous != flag
         {
             return Err(format!(
@@ -73,11 +72,44 @@ impl Requirements {
         Ok(())
     }
 
+    fn check_overrides<'a>(
+        &self,
+        flags: impl IntoIterator<Item = &'a String>,
+        origin: &str,
+    ) -> Result<(), String> {
+        let mut flags = flags.into_iter();
+        while let Some(flag) = flags.next() {
+            let joined;
+            let flag = match flag.as_str() {
+                "-D" | "-U" => {
+                    let Some(value) = flags.next() else { break };
+                    joined = format!("{flag}{value}");
+                    joined.as_str()
+                }
+                other => other,
+            };
+            // A bare definition means 1. Undefining the macro delegates the ABI
+            // choice to the local libstdc++ headers, invalidating the guarantee.
+            let flag = match flag {
+                "-D_GLIBCXX_USE_CXX11_ABI" => "-D_GLIBCXX_USE_CXX11_ABI=1",
+                "-U_GLIBCXX_USE_CXX11_ABI" => {
+                    self.check("libstdc++ ABI", flag, origin)?;
+                    continue;
+                }
+                other => other,
+            };
+            if let Some(key) = option(flag) {
+                self.check(key, flag, origin)?;
+            }
+        }
+        Ok(())
+    }
+
     fn add(&mut self, flag: &str, origin: &str) -> Result<(), String> {
         let Some(key) = option(flag) else {
             return Ok(());
         };
-        self.check(flag, origin)?;
+        self.check(key, flag, origin)?;
         self.0
             .entry(key)
             .or_insert_with(|| (flag.to_owned(), origin.to_owned()));
@@ -119,20 +151,48 @@ impl Discovery<'_> {
             if !sources.iter().any(|src| Lang::of(src) == Some(lang)) {
                 continue;
             }
-            for flag in toolchain::driver(self.opts, lang).args() {
-                abi.check(flag, "compiler arguments")?;
-            }
+            abi.check_overrides(
+                toolchain::driver(self.opts, lang).args(),
+                "compiler arguments",
+            )?;
             if self.opts.cross.is_none() {
-                for flag in toolchain::compile_flags(lang) {
-                    abi.check(flag, "environment")?;
-                }
+                abi.check_overrides(toolchain::compile_flags(lang), "environment")?;
             }
         }
         for source in sources {
-            for flag in project_config::compile_options(&self.config.compile, source) {
-                abi.check(flag, &source.display().to_string())?;
-            }
+            abi.check_overrides(
+                project_config::compile_options(&self.config.compile, source),
+                &source.display().to_string(),
+            )?;
         }
         Ok(abi.0.into_values().map(|(flag, _)| flag).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn libstdcxx_overrides_respect_split_arguments_and_macro_defaults() {
+        let mut abi = Requirements::default();
+        abi.add("-D_GLIBCXX_USE_CXX11_ABI=1", "sdk").unwrap();
+        let check = |flags: &[&str]| {
+            let args = flags.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            abi.check_overrides(&args, "environment")
+        };
+        check(&["-D", "_GLIBCXX_USE_CXX11_ABI", "-UUNRELATED"]).unwrap();
+        check(&["-D_GLIBCXX_USE_CXX11_ABI=1"]).unwrap();
+        for args in [
+            &["-D", "_GLIBCXX_USE_CXX11_ABI=0"][..],
+            &["-U", "_GLIBCXX_USE_CXX11_ABI"],
+            &["-U_GLIBCXX_USE_CXX11_ABI"],
+        ] {
+            let error = check(args).unwrap_err();
+            assert!(
+                error.contains("sdk") && error.contains("environment"),
+                "{error}"
+            );
+        }
     }
 }

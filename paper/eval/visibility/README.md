@@ -29,15 +29,16 @@ installation prefix. A dash means that the client check does not apply.
 
 ## Regression checks
 
-The Linux CI job runs both commands. Each backend runs all fifteen cases
+The Linux CI job runs both commands. Each backend runs all sixteen cases
 with both linkages. The eleven successful cases must run the project program
-and both independent clients. The remaining four must fail during discovery.
+and both independent clients. The remaining five must fail during discovery.
 
 | Case | Expected outcome |
 | --- | --- |
 | `private_control` | The SDK definition stays private. |
 | `short_enum` | The client and library agree on enum size. |
 | `string_abi` | All clients link and call the function returning `std::string`. |
+| `undefine_abi` | Reject a source flag that undefines the SDK’s required libstdc++ ABI macro. |
 | `conflicting_abi` | Reject two packages sharing an include directory with opposite enum settings. Name both packages and flags. |
 | `client_override` | Reject a conflicting per-source flag and identify the client source. |
 | `macro_header` | Reject a macro-expanded private include and identify both files. |

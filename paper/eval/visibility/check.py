@@ -122,6 +122,17 @@ int main() { return label() != "test"; }
     )
 
 
+def undefine_abi(root):
+    string_abi(root)
+    write(
+        root / "easypp.conf",
+        """[[compile]]
+path = "src/libs/api/api.cpp"
+flags = ["-U_GLIBCXX_USE_CXX11_ABI"]
+""",
+    )
+
+
 def conflicting_abi(root):
     short_enum(root)
     write(root / "sdk/include/othersdk/other.h", "")
@@ -264,6 +275,12 @@ REJECTIONS = {
         "-fshort-enums",
         "-fno-short-enums",
     ),
+    undefine_abi: (
+        "incompatible ABI settings",
+        "api.cpp",
+        "-D_GLIBCXX_USE_CXX11_ABI=0",
+        "-U_GLIBCXX_USE_CXX11_ABI",
+    ),
     conflicting_abi: (
         "incompatible ABI settings",
         "probesdk",
@@ -366,6 +383,7 @@ CASES = {
         private_control,
         short_enum,
         string_abi,
+        undefine_abi,
         conflicting_abi,
         client_override,
         macro_header,
