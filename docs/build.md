@@ -345,7 +345,7 @@ The default extracts documented and undocumented declarations from
 It respects the project's [source exclusions](#source-selection-and-compiler-flags),
 skips hidden files and directories, symlinks and `src/thirdparty`, and writes
 `build/doc/xml`. A symlink at `src` itself stops generation. An explicit
-Doxyfile or QDoc configuration controls its own inputs.
+Doxyfile, MrDocs or QDoc configuration controls its own inputs.
 
 The default parses CUDA sources (`.cu` and `.cuh`) and include fragments
 (`.inc`, `.inl`, `.ipp`, `.tcc` and `.tpp`) as C++. No compiler or dependency
@@ -432,6 +432,7 @@ for required boards, toolchains and runtime dependencies.
 in an existing directory without `src/`. Existing editor settings are preserved.
 
 The binary includes the Git commit ID from [catalog.rev](../catalog.rev).
+| `easypp doc --config docs/mrdocs.yml` | Run [MrDocs](#mrdocs) for a C++ HTML reference. The filename `mrdocs.yaml` also works. |
 Both catalog commands fetch that revision of the official catalog. If the
 revision is unavailable, the command fails without switching to a newer one.
 
@@ -470,6 +471,36 @@ for nested folders. A matching folder applies to its contents. Each flag is
 one compiler argument. Matching compile rules are applied in file order,
 after project-wide compiler flags. Compilation databases and CMake exports
 include the scoped flags and omit excluded sources.
+#### MrDocs
+
+Put [MrDocs](https://github.com/cppalliance/mrdocs/releases/tag/2026.11.10)
+on `PATH`. To document headers such as `money.hpp` above without a build,
+save these settings in `docs/mrdocs.yml`.
+
+```yaml
+source-root: ..
+input: [../src/libs]
+```
+
+Run `easypp doc --config docs/mrdocs.yml` and open `build/doc/html/index.html`.
+With `multipage: false`, open `build/doc/html/reference.html` instead.
+MrDocs resolves paths relative to its configuration file. Set `extract-all: true`
+to include undocumented declarations.
+
+If headers need the project's include paths or compiler definitions, run
+`easypp build` first and add this line to the same file.
+
+```yaml
+compilation-database: ../compile_commands.json
+```
+
+This mode sees headers included by the translation units in the database.
+Refresh the database after changing build settings. Easypp passes your
+configuration directly to MrDocs, forces HTML into a temporary directory,
+and rejects empty results and extraction errors before replacing the site.
+Use trusted configurations only. MrDocs can run CMake if configured with a
+`CMakeLists.txt` as its compilation database.
+
 
 A library can put its own `[[compile]]` rules in an `easypp.conf` at the
 top of its directory. Patterns there are relative to the library. Use

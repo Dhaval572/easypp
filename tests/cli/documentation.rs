@@ -64,10 +64,14 @@ fn documentation_cannot_replace_its_own_configuration() {
 fn missing_documentation_tools_fail_before_creating_outputs() {
     let p = Project::temporary("doc-tools");
     p.write("src/bin/main.c", "int main() {}\n")
+        .write("docs/mrdocs.yml", "")
+        .write("docs/mrdocs.yaml", "")
         .write("docs/conf.py", "")
         .write("docs/project.qdocconf", "");
     for (args, tool) in [
         (&["doc"][..], "doxygen"),
+        (&["doc", "--config", "docs/mrdocs.yml"], "mrdocs"),
+        (&["doc", "--config", "docs/mrdocs.yaml"], "mrdocs"),
         (
             &["doc", "--config", "docs/project.qdocconf"],
             "qdoc6 or qdoc",
@@ -88,6 +92,53 @@ fn missing_documentation_tools_fail_before_creating_outputs() {
         );
         assert!(!p.exists("build"));
     }
+}
+
+#[test]
+fn mrdocs_extracts_headers_and_preserves_the_site_on_failure() {
+    if !have("mrdocs") {
+        return;
+    }
+    let p = Project::temporary("doc mrdocs");
+    let header = "src/libs/money/money.hpp";
+    p.write(header, HEADER).write(
+        "docs/mrdocs.yml",
+        "source-root: ..\ninput: [../src/libs]\ngenerator: xml\noutput: ../other\n",
+    );
+    let args = ["doc", "--config", "docs/mrdocs.yml"];
+    let status = p.ok(&args);
+    assert!(status.contains("build/doc/html/index.html"), "{status}");
+    let index = p.dir.join("build/doc/html/index.html");
+    let page = fs::read_to_string(&index).unwrap();
+    assert!(page.contains("Total for all purchases"));
+    assert!(!p.exists("other"));
+    assert!(!p.exists("compile_commands.json"));
+    for source in ["// empty\n", "#include \"missing.hpp\"\n"] {
+        p.write(header, source);
+        assert!(p.fails(&args).contains("mrdocs"));
+        assert_eq!(fs::read_to_string(&index).unwrap(), page);
+    }
+}
+
+#[test]
+fn mrdocs_uses_build_flags_without_writing_dependency_files() {
+    if !have("mrdocs") {
+        return;
+    }
+    let p = Project::temporary("doc-db");
+    p.write("src/libs/money/money.hpp", HEADER)
+        .write("src/bin/main.cpp", "#include <money/money.hpp>\nint main() {}\n")
+        .write("src/tests/check.cpp", "int main() {}\n")
+        .write("docs/mrdocs.yaml", "source-root: ..\ninput: [../src/libs]\ncompilation-database: ../compile_commands.json\nmultipage: false\n");
+    p.ok(&["build"]);
+    let depfile = p.dir.join("build/debug/obj/bin/main.cpp.o.d");
+    let before = fs::read(&depfile).unwrap();
+    let status = p.ok(&["doc", "--config", "docs/mrdocs.yaml"]);
+    assert!(status.contains("build/doc/html/reference.html"), "{status}");
+    let page = fs::read_to_string(p.dir.join("build/doc/html/reference.html")).unwrap();
+    assert!(page.contains("Total for all purchases"));
+    assert_eq!(fs::read(depfile).unwrap(), before);
+    assert!(!p.exists("build/debug/obj/tests/check.cpp.o.d"));
 }
 
 #[test]

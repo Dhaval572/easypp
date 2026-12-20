@@ -144,6 +144,7 @@ fn doxygen(
 
 enum Generator<'a> {
     Doxygen(PathBuf, Option<&'a Path>),
+    MrDocs(PathBuf, &'a Path),
     Qdoc(PathBuf, &'a Path),
     Sphinx {
         builder: PathBuf,
@@ -158,6 +159,14 @@ fn select(config: Option<&Path>) -> io::Result<Generator<'_>> {
             "cannot find documentation configuration {}",
             file.display()
         ))),
+        Some(file)
+            if matches!(
+                file.file_name().and_then(|n| n.to_str()),
+                Some("mrdocs.yml" | "mrdocs.yaml")
+            ) =>
+        {
+            Ok(Generator::MrDocs(tool(&["mrdocs"])?, file))
+        }
         Some(file) if file.extension().is_some_and(|ext| ext == "qdocconf") => {
             Ok(Generator::Qdoc(tool(&["qdoc6", "qdoc"])?, file))
         }
@@ -168,9 +177,9 @@ fn select(config: Option<&Path>) -> io::Result<Generator<'_>> {
                 source: file.parent().unwrap(),
             })
         }
-        Some(file) if !file.file_name().is_some_and(|name| name == "Doxyfile") => {
-            Err(Error::other("expected Doxyfile, *.qdocconf or conf.py"))
-        }
+        Some(file) if !file.file_name().is_some_and(|name| name == "Doxyfile") => Err(
+            Error::other("expected Doxyfile, mrdocs.yml, mrdocs.yaml, *.qdocconf or conf.py"),
+        ),
         config => Ok(Generator::Doxygen(tool(&["doxygen"])?, config)),
     }
 }
@@ -180,11 +189,13 @@ fn is_page(path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
-// QDoc and Sphinx projects can name their start page differently.
+// Single-page MrDocs writes reference.html. Other generators may use custom names.
 fn html_start(html: &Path) -> io::Result<&'static str> {
     if generated::directory_exists(html)? {
-        if is_page(&html.join("index.html")) {
-            return Ok("index.html");
+        for start in ["index.html", "reference.html"] {
+            if is_page(&html.join(start)) {
+                return Ok(start);
+            }
         }
         for entry in fs::read_dir(html)? {
             let path = entry?.path();
@@ -223,6 +234,23 @@ pub fn generate(opts: &Options, root: &Path, config: Option<&Path>, tests: bool)
     let html = stage.join("html");
     fs::create_dir_all(&html)?;
     match generator {
+        Generator::MrDocs(tool, config) => {
+            // Keep paths relative to the original config. Reject partial and empty
+            // extractions before replacing the previous reference.
+            run(
+                root,
+                opts.build_command(tool)
+                    .arg("--config")
+                    .arg(config)
+                    .args([
+                        "--generator=html",
+                        "--error-on-empty-corpus",
+                        "--ignore-map-errors=false",
+                    ])
+                    .arg("--output")
+                    .arg(&html),
+            )?;
+        }
         Generator::Qdoc(tool, config) => {
             // QDoc needs both the switch and a limit. Include the project's
             // config last to preserve relative paths and explicit overrides.

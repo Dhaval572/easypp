@@ -450,15 +450,15 @@ pub enum Actions {
         #[command(subcommand)]
         action: DependencyAction,
     },
-    /// Extract C and C++ documentation with Doxygen, QDoc or Sphinx.
+    /// Extract C and C++ documentation with Doxygen, MrDocs, QDoc or Sphinx.
     #[command(
-        after_help = "Examples\n  easypp doc\n  easypp doc --tests\n  easypp doc --config docs/project.qdocconf\n  easypp doc --config docs/conf.py"
+        after_help = "Examples\n  easypp doc\n  easypp doc --tests\n  easypp doc --config docs/mrdocs.yml\n  easypp doc --config docs/project.qdocconf\n  easypp doc --config docs/conf.py"
     )]
     Doc {
         /// Document src/tests, including private Qt Test slots and file-local cases, in build/doc-tests.
         #[arg(long, conflicts_with = "config")]
         tests: bool,
-        /// Use a trusted Doxyfile, *.qdocconf or Sphinx conf.py. Defaults to built-in Doxygen settings.
+        /// Use a trusted Doxyfile, mrdocs.yml, mrdocs.yaml, *.qdocconf or Sphinx conf.py. Defaults to built-in Doxygen settings.
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
     },

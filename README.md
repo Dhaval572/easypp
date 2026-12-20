@@ -15,6 +15,7 @@ Use `easypp new .` to start in the current directory. Browse the catalog with
 
 With Doxygen installed, `easypp doc` turns C and C++ comments into
 [API documentation](docs/build.md#c-and-c-api-documentation) in `build/doc/html/`.
+For C++ projects using [MrDocs](docs/build.md#mrdocs), run `easypp doc --config docs/mrdocs.yml`.
 
 An optional `easypp.conf` can set the project version for installed
 libraries. Easypp also reads a project `.env` and accepts alternate

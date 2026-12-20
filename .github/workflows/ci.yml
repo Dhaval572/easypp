@@ -94,7 +94,7 @@ jobs:
         run: cargo test --locked --release --workspace -- --include-ignored --skip "documentation::"
 
   documentation:
-    name: Documentation (Doxygen, QDoc and Sphinx)
+    name: Documentation (Doxygen, MrDocs, QDoc and Sphinx)
     runs-on: ubuntu-latest
     container: archlinux:latest
     env:
@@ -103,7 +103,17 @@ jobs:
       - name: Install documentation tools and Qt headers
         run: |
           pacman -Syu --noconfirm --needed git rust gcc clang pkgconf \
-            doxygen python-sphinx python-breathe qt6-base qt6-tools qt6-declarative
+            doxygen python-sphinx python-breathe qt6-base qt6-tools qt6-declarative curl tar xz
+
+      - name: Install MrDocs for extraction tests
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o mrdocs.tar.xz https://github.com/cppalliance/mrdocs/releases/download/2026.11.10/MrDocs-2026.11.10-Linux.tar.xz
+          echo 'c7e24b9986ec27740582a01b8ca6f86efcda105d0eaedb5faf10d9acf563ef14  mrdocs.tar.xz' | sha256sum --check
+          mkdir mrdocs
+          tar -xf mrdocs.tar.xz -C mrdocs --strip-components=1
+          "$RUNNER_TEMP/mrdocs/bin/mrdocs" --version
+          echo "$RUNNER_TEMP/mrdocs/bin" >> "$GITHUB_PATH"
 
       - *checkout
       - *revision

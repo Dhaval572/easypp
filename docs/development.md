@@ -62,7 +62,8 @@ programs.
 ### Documentation checks
 
 The Documentation job runs independently of the full Linux build. It requires
-Doxygen, Qt 6 QDoc, Qt Core headers discoverable by pkg-config, and Sphinx
+Doxygen, [MrDocs 2026.11.10](https://github.com/cppalliance/mrdocs/releases/tag/2026.11.10),
+Qt 6 QDoc, Qt Core headers discoverable by pkg-config, and Sphinx
 with Breathe in the active Python 3 environment. To run the same checks
 locally from the repository root, use the following commands.
 
@@ -71,7 +72,9 @@ cargo test --locked --test cli "documentation::" -- --include-ignored
 PATH="$PWD/target/debug:$PATH" bash .github/scripts/installed-smoke.sh documentation
 ```
 
-The check builds Life, Asio KV and Qt Tasks documentation from fresh copies
+The CLI tests exercise MrDocs with headers alone and with Easypp's compilation
+database. They skip these cases when `mrdocs` is missing from `PATH`.
+The installed command check builds Life, Asio KV and Qt Tasks documentation from fresh copies
 of the pinned catalog. It also builds the Life and Qt Tasks test references.
 It checks rendered code from tests, C++ symbols, linked files and local anchors.
 The only anchor exception is Doxygen's generated alphabet shortcuts on short
