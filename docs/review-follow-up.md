@@ -115,6 +115,12 @@ Boost installation when the headers have a companion library. It also
 handles names such as `libmosaic_json.so.7` without interpreting the number
 as a package release. A library dropped by `--as-needed` is ignored.
 
+The [native host test](../tests/native_host.rs) builds a matching SDK,
+changes its library identity, then repairs the link search path. The
+[binary format tests](../crates/build/src/builder/library_identity/tests.rs)
+exercise Mach-O install names, universal dylibs, PE imports, Windows import
+libraries and DLL export names with LLVM cross-linkers on Linux.
+
 Matching names cannot prove ABI compatibility. Static archives, unversioned
 names, standalone header trees and runtime substitutions remain outside
 this check. Header version macros have no common encoding across libraries.

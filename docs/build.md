@@ -371,12 +371,23 @@ package looks up pkg-config dependencies when configuring the client.
   Explicit pkg-config providers and libraries outside the linker search
   path keep their original selection. Native builds do not run CMake.
 
-  On Linux, Easypp checks for conflicting shared libraries on both fresh
-  and cached native builds. For example, if the SDK's `libvendor_json.so`
-  declares its runtime name as `libvendor_json.so.8` and the executable
-  needs `libvendor_json.so.7`, the build stops. Check the include and
-  library search paths. Easypp skips the comparison when the SDK has no
-  unique matching shared library or either versioned name is unavailable.
+  On fresh and cached native builds, Easypp checks whether the linked
+  executable uses the shared library supplied by the SDK next to the
+  selected headers. For example, if the SDK supplies `libvendor_json.so.8`
+  and the executable needs `libvendor_json.so.7`, the build stops. Check
+  the include and library search paths for conflicting installations.
+
+  | Host | Names compared | Example |
+  |---|---|---|
+  | Linux | ELF dependency and library SONAME | `libvendor_json.so.7` |
+  | macOS | Mach-O load command and dylib install name, ignoring directory changes | `libvendor_json.7.dylib` |
+  | Windows | PE import and the DLL name in the SDK's import library or DLL, ignoring case | `vendor_json-7.dll` |
+
+  Easypp reads these names without loading the libraries. It skips the
+  comparison for static archives, missing or ambiguous SDK libraries and
+  names without a recognizable version. The check covers inferred external
+  dependencies. Building the project's own shared libraries with
+  `--linkage shared` still requires Linux.
 
   If an inferred provider links a library with the same linker name as a
   library in the checkout, Easypp asks for a checkout header. For example,

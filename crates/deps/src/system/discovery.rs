@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 21; // Keep namespaced includes and their SDK metadata together.
+const RULES_VERSION: u32 = 22; // Discover native macOS and Windows linker inputs.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -50,7 +50,7 @@ pub struct Snapshot {
     pub include_dirs: Vec<PathBuf>,
     /// The C++ standard library and compiler built-ins: never a library to link.
     pub builtin_dirs: Vec<PathBuf>,
-    /// Folders searched for `lib<name>.so` / `.a`.
+    /// Folders searched for shared libraries, import libraries and static archives.
     pub lib_dirs: Vec<PathBuf>,
     /// Folders the linker searches without any additional flags from Easypp.
     pub default_lib_dirs: Vec<PathBuf>,

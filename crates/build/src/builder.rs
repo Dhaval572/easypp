@@ -9,9 +9,8 @@ mod archive;
 mod compile;
 pub(crate) mod generator_hook;
 mod jobs;
+mod library_identity;
 mod plan;
-#[cfg(target_os = "linux")]
-mod soname;
 
 pub(crate) use self::compile::source_flags;
 pub use self::compile::{CPP_STD, WARNINGS, generated_c_flags};
@@ -423,14 +422,13 @@ fn link(
     }
     // Check cached outputs too. The SDK library can change independently
     // of the link command and its explicit inputs.
-    #[cfg(target_os = "linux")]
     if opts.cross.is_none() {
         let deps = if opts.shared {
             &build.compile_system
         } else {
             &build.system
         };
-        if let Err(error) = soname::check(output, deps, &project.compiler_lib_dirs) {
+        if let Err(error) = library_identity::check(output, deps, &project.compiler_lib_dirs) {
             // Retry the linker after an SDK repair even if its command and
             // explicit inputs stay the same. Preserve a previous build.
             let _ = generated::remove_file(&stamp_path(output));

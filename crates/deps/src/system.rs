@@ -1,4 +1,4 @@
-//! System libraries (Linux only).
+//! System libraries.
 //!
 //! An `#include` that is not part of the project is looked up in the
 //! compiler's own search folders (`/usr/local/include`, `/usr/include`, ...),
@@ -7,13 +7,12 @@
 //! 1. a pkg-config package whose name matches the header (`<SDL2/SDL.h>` ->
 //!    `sdl2`, `<curl/curl.h>` -> `libcurl`), or whose private include folder
 //!    contains it (`<SDL.h>` lives in `/usr/include/SDL2`, owned by `sdl2`);
-//! 2. otherwise a `lib<name>.so` / `lib<name>.a` in `/usr/lib`, `/usr/lib64`,
-//!    `/usr/local/lib`, ... (`<foo/foo.h>` or `<foo.h>` -> `-lfoo`).
+//! 2. otherwise a library in the linker's search path, such as `libfoo.so`,
+//!    `libfoo.dylib`, `libfoo.dll.a`, `foo.lib` or `libfoo.a` for `<foo.h>`.
 //!
 //! Flags for packages come from `pkg-config` (which follows `Requires:`), or
-//! from the `.pc` file itself when `pkg-config` is not installed. System
-//! libraries are linked with `--as-needed`, so a guess that turns out to be
-//! unnecessary is dropped by the linker and costs nothing.
+//! from the `.pc` file itself when `pkg-config` is not installed. On Linux
+//! the linker drops unnecessary shared libraries with `--as-needed`.
 
 mod discovery;
 
@@ -215,9 +214,17 @@ pub fn sdk_library_dirs<'a>(
 }
 
 fn has_library(dir: &Path, name: &str) -> bool {
-    ["so", "a"]
-        .iter()
-        .any(|ext| dir.join(format!("lib{name}.{ext}")).is_file())
+    let suffixes: &[&str] = if cfg!(target_os = "macos") {
+        &["dylib", "a"]
+    } else if cfg!(windows) {
+        &["dll.a", "a", "lib", "dll"]
+    } else {
+        &["so", "a"]
+    };
+    suffixes.iter().any(|ext| {
+        dir.join(format!("lib{name}.{ext}")).is_file()
+            || (cfg!(windows) && dir.join(format!("{name}.{ext}")).is_file())
+    })
 }
 
 fn flag_dirs<'a>(flags: &'a [String], prefix: &'a str) -> impl Iterator<Item = &'a Path> {
@@ -1179,6 +1186,12 @@ pub fn link_inputs(flags: &[String]) -> Vec<PathBuf> {
                     names.extend(
                         ["so", "a", "dylib", "dll.a"].map(|ext| format!("lib{name}.{ext}")),
                     );
+                    if cfg!(windows) {
+                        names.extend(
+                            ["a", "dll.a", "lib", "dll"].map(|ext| format!("{name}.{ext}")),
+                        );
+                        names.extend(["lib", "dll"].map(|ext| format!("lib{name}.{ext}")));
+                    }
                 }
             }
         }
