@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Names {
@@ -141,55 +142,73 @@ pub fn runtime_dlls(binaries: &[(PathBuf, Vec<PathBuf>)]) -> Result<Vec<PathBuf>
     }
     // Two programs can load the same DLL but resolve its imports through
     // different SDKs. Only the installed filenames are shared globally.
-    let mut searched = HashSet::new();
+    let mut images = HashMap::new();
+    let mut load = |path: &Path| {
+        images
+            .entry(path.to_owned())
+            .or_insert_with(|| windows::Image::read(path).map(Rc::new))
+            .clone()
+    };
+    let mut warned = HashSet::new();
     let mut visited = HashSet::new();
     let mut selected = HashMap::new();
     let mut result = Vec::new();
     while let Some((path, search, external)) = pending.pop() {
-        let file = generated::open_regular(&path)
-            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        let Some((Format::Pe, imports)) = inspect(file, Names::Imports)
-            .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?
-        else {
-            continue;
-        };
-        for name in imports {
+        let importer =
+            load(&path).map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
+        for dep in &importer.imports {
+            let name = dep.name.as_str();
             if !name.ends_with(".dll")
                 || name.contains(['/', '\\', ':'])
                 || name.starts_with("api-ms-")
                 || name.starts_with("ext-ms-")
-                || system.as_ref().is_some_and(|dir| dir.join(&name).is_file())
+                || system.as_ref().is_some_and(|dir| dir.join(name).is_file())
             {
                 continue;
             }
             // An SDK may ship private dependencies beside its DLL. Never
             // pick up stale files beside project outputs in the build tree.
-            let sibling = external
-                .then(|| path.with_file_name(&name))
-                .filter(|p| p.is_file());
-            let key = OsStr::new(&name);
-            if sibling.is_none()
-                && (project.contains_key(key) || !searched.insert((search, key.to_owned())))
-            {
-                continue;
-            }
-            let dll = sibling.or_else(|| {
+            let key = OsStr::new(name);
+            let local = project.get(key);
+            let sibling = external.then(|| path.with_file_name(name));
+            let candidates = sibling.into_iter().chain(local.cloned()).chain(
                 search
                     .iter()
-                    .map(|dir| dir.join(&name))
-                    .find(|p| p.is_file())
+                    .filter(|_| local.is_none())
+                    .map(|dir| dir.join(name)),
+            );
+            let mut rejected = Vec::new();
+            let dll = candidates.filter(|p| p.is_file()).find(|candidate| {
+                match load(candidate).and_then(|image| image.check(&importer, dep)) {
+                    Ok(()) => true,
+                    Err(reason) => {
+                        rejected.push(format!("{} ({reason})", candidate.display()));
+                        false
+                    }
+                }
             });
             let Some(dll) = dll else {
-                easypp_core::ui::warn(&format!(
-                    "{} imports {name}, which was not found in the SDK or compiler directories",
-                    path.display()
-                ));
+                if !rejected.is_empty() {
+                    return Err(format!(
+                        "{} imports {name}, but no compatible DLL was found: {}",
+                        path.display(),
+                        rejected.join(", ")
+                    ));
+                }
+                if warned.insert((search, key.to_owned())) {
+                    easypp_core::ui::warn(&format!(
+                        "{} imports {name}, which was not found in the SDK or compiler directories",
+                        path.display()
+                    ));
+                }
                 continue;
             };
-            if !visited.insert((search, dll.clone())) {
+            // Validate every importer, even when a previous importer used
+            // this path. Only traversal of the candidate's own imports is shared.
+            if local == Some(&dll) || !visited.insert((search, dll.clone())) {
                 continue;
             }
-            if let Some(previous) = project.get(key).or_else(|| selected.get(key)) {
+            if let Some(previous) = local.or_else(|| selected.get(key)) {
                 let digest = |p: &Path| {
                     generated::digest(p).map_err(|e| format!("cannot compare {}: {e}", p.display()))
                 };
@@ -198,7 +217,7 @@ pub fn runtime_dlls(binaries: &[(PathBuf, Vec<PathBuf>)]) -> Result<Vec<PathBuf>
                         "{} and {} have different contents and would both install as {}",
                         previous.display(),
                         dll.display(),
-                        Path::new("bin").join(&name).display()
+                        Path::new("bin").join(name).display()
                     ));
                 }
             } else {

@@ -273,18 +273,31 @@ fn moved_install_uses_the_dll_from_the_importing_sdk() {
     )
     .unwrap();
 
-    let installed = Command::new(env!("CARGO_BIN_EXE_easypp"))
+    let mut install = Command::new(env!("CARGO_BIN_EXE_easypp"));
+    install
         .current_dir(&root)
         .env("CPPFLAGS", "-Isdk/include")
         .env("LDFLAGS", "-Lshadow -Lsdk/lib")
-        .args(["install", "--release"])
-        .output()
-        .unwrap();
+        .args(["install", "--release"]);
+    let installed = install.output().unwrap();
     assert!(
         installed.status.success(),
         "{}",
         String::from_utf8_lossy(&installed.stderr)
     );
+    // A bad SDK update must leave the previous installation runnable.
+    let manifest = root.join("install/.easypp-installed.json");
+    let previous = fs::read(&manifest).unwrap();
+    fs::remove_file(root.join("shadow/easyppcodec.dll")).unwrap();
+    fs::write(root.join("sdk/bin/easyppcodec.dll"), "invalid DLL").unwrap();
+    let failed = install.arg("--override").output().unwrap();
+    let log = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        !failed.status.success() && log.contains("easyppcodec.dll") && log.contains("PE"),
+        "{log}"
+    );
+    assert_eq!(fs::read(manifest).unwrap(), previous);
+
     let moved = workspace.path().join("moved install");
     fs::rename(root.join("install"), &moved).unwrap();
     fs::rename(&root, workspace.path().join("old project")).unwrap();

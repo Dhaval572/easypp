@@ -149,6 +149,78 @@ done
 }
 
 #[test]
+fn runtime_dlls_validate_candidates_before_selecting_a_copy() {
+    if !["clang", "lld-link"].into_iter().all(in_path) {
+        return;
+    }
+    let dir = fixtures(
+        r#"
+mkdir sdk sdk/lib sdk/bin wrong x86 arm64 text renamed ordinal
+clang --target=x86_64-pc-windows-msvc -c app.c -o app.obj
+clang --target=x86_64-pc-windows-msvc -c lib.c -o lib.obj
+clang --target=i686-pc-windows-msvc -c lib.c -o x86.obj
+clang --target=aarch64-pc-windows-msvc -c lib.c -o arm64.obj
+lld-link /dll /noentry /nodefaultlib /export:value lib.obj /out:sdk/bin/codec.dll /implib:sdk/lib/codec.lib
+lld-link /dll /noentry /nodefaultlib /export:Value=value lib.obj /out:wrong/codec.dll
+lld-link /dll /noentry /nodefaultlib /export:value x86.obj /out:x86/codec.dll
+lld-link /dll /noentry /nodefaultlib /export:value arm64.obj /out:arm64/codec.dll
+lld-link /dll /noentry /nodefaultlib /export:value,@7,NONAME lib.obj /out:ordinal/codec.dll /implib:ordinal/codec.lib
+lld-link /nodefaultlib /entry:main /subsystem:console app.obj sdk/lib/codec.lib /out:client.exe
+lld-link /nodefaultlib /entry:main /subsystem:console app.obj ordinal/codec.lib /out:ordinal.exe
+echo 'void __delayLoadHelper2(void) {}' > helper.c
+clang --target=x86_64-pc-windows-msvc -c helper.c -o helper.obj
+lld-link /nodefaultlib /entry:main /subsystem:console app.obj helper.obj sdk/lib/codec.lib /delayload:codec.dll /out:delayed.exe
+cp client.exe renamed/codec.dll
+echo 'not a DLL' > text/codec.dll
+"#,
+    );
+    let root = dir.path();
+    let exe = root.join("client.exe");
+    let sdk = root.join("sdk/bin");
+    let archive = root.join("sdk/lib/codec.lib");
+    let dirs = easypp_deps::system::dll_search_dirs(&[archive.to_str().unwrap().to_owned()]);
+    assert_eq!(
+        runtime_dlls(&[(exe.clone(), dirs)]).unwrap(),
+        [sdk.join("codec.dll")]
+    );
+    let delayed = (
+        root.join("delayed.exe"),
+        vec![root.join("wrong"), sdk.clone()],
+    );
+    assert_eq!(runtime_dlls(&[delayed]).unwrap(), [sdk.join("codec.dll")]);
+    for (bad, reason) in [
+        ("wrong", "value"),
+        ("x86", "architecture"),
+        ("arm64", "architecture"),
+        ("text", "PE"),
+        ("renamed", "DLL"),
+    ] {
+        let bad = root.join(bad);
+        let search = vec![bad.clone(), sdk.clone()];
+        assert_eq!(
+            runtime_dlls(&[(exe.clone(), search)]).unwrap(),
+            [sdk.join("codec.dll")]
+        );
+        let error = runtime_dlls(&[(exe.clone(), vec![bad.clone()])]).unwrap_err();
+        assert!(
+            error.contains("client.exe")
+                && error.contains(bad.join("codec.dll").to_str().unwrap())
+                && error.contains(reason),
+            "{error}"
+        );
+    }
+    let ordinal = root.join("ordinal");
+    let client = root.join("ordinal.exe");
+    assert_eq!(
+        runtime_dlls(&[(client.clone(), vec![sdk.clone(), ordinal.clone()])]).unwrap(),
+        [ordinal.join("codec.dll")]
+    );
+    // A previous lookup must not bypass a second importer's requirements.
+    let error = runtime_dlls(&[(client, vec![sdk.clone()]), (exe, vec![sdk])]).unwrap_err();
+    assert!(error.contains("ordinal 7"), "{error}");
+}
+
+#[test]
 fn runtime_dlls_respect_each_programs_linker_order() {
     if !["clang", "lld-link"].into_iter().all(in_path) {
         return;
@@ -299,8 +371,9 @@ fn shared_link_commands_produce_relocatable_dylibs_and_dlls() {
             .unwrap();
         assert_eq!(imports, [name]);
         if format == Format::Pe {
-            let search = vec![root.join("bin")];
-            let dll = search[0].join(name);
+            // The link command names the import archive directly, without -L.
+            let search = easypp_deps::system::dll_search_dirs(&args);
+            let dll = root.join("bin").join(name);
             let binaries = [(exe.clone(), search.clone()), (dll.clone(), search)];
             assert_eq!(
                 runtime_dlls(&binaries[..1]).unwrap(),

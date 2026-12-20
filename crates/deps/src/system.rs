@@ -1170,6 +1170,41 @@ pub fn library_search_dirs(flags: &[String]) -> impl Iterator<Item = &Path> {
     })
 }
 
+/// Windows SDKs can be linked by a direct import archive or DLL path,
+/// without adding its directory to the linker's search path.
+pub fn dll_search_dirs(flags: &[String]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for input in linker_arguments(flags) {
+        let dir = match input {
+            LinkInput::Search(dir) => dir,
+            LinkInput::File(file) => {
+                let path = Path::new(file);
+                if !path.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("lib")
+                        || ext.eq_ignore_ascii_case("a")
+                        || ext.eq_ignore_ascii_case("dll")
+                }) {
+                    continue;
+                }
+                let Some(parent) = path.parent() else {
+                    continue;
+                };
+                parent
+            }
+            LinkInput::Library(_) => continue,
+        };
+        if let Some(prefix) = dir.parent()
+            && dir.file_name().is_some_and(|name| {
+                name.eq_ignore_ascii_case("lib") || name.eq_ignore_ascii_case("lib64")
+            })
+        {
+            dirs.push(prefix.join("bin"));
+        }
+        dirs.push(dir.to_owned());
+    }
+    dirs
+}
+
 /// Watch explicit search directories too: removing a candidate can
 /// change the selected library even when all remaining files are old.
 pub fn link_inputs(flags: &[String]) -> Vec<PathBuf> {
@@ -1297,6 +1332,36 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn dll_paths_include_direct_link_inputs_in_order() {
+        let flags = [
+            "-Lfirst/lib",
+            "-lcodec",
+            "SDK path/lib64/libcodec.dll.a",
+            "-L",
+            "other",
+            "third/LIB/codec.LIB",
+            "last/codec.dll",
+            "-Xlinker",
+            "ignored/option.lib",
+            "objects/app.obj",
+        ];
+        assert_eq!(
+            dll_search_dirs(&flags.map(str::to_owned)),
+            [
+                "first/bin",
+                "first/lib",
+                "SDK path/bin",
+                "SDK path/lib64",
+                "other",
+                "third/bin",
+                "third/LIB",
+                "last"
+            ]
+            .map(PathBuf::from)
+        );
     }
 
     #[test]

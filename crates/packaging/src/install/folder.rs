@@ -297,19 +297,8 @@ pub(super) fn runtime_dlls(
     let project = plan.project();
     let mut binaries = Vec::new();
     let mut add = |path, flags: &[String]| {
-        let mut search = Vec::new();
-        for dir in [toolchain::link_flags(), flags]
-            .into_iter()
-            .flat_map(easypp_deps::system::library_search_dirs)
-        {
-            if let Some(prefix) = dir
-                .parent()
-                .filter(|_| dir.ends_with("lib") || dir.ends_with("lib64"))
-            {
-                search.push(prefix.join("bin"));
-            }
-            search.push(dir.to_owned());
-        }
+        let mut search = easypp_deps::system::dll_search_dirs(toolchain::link_flags());
+        search.extend(easypp_deps::system::dll_search_dirs(flags));
         search.extend_from_slice(&compilers);
         binaries.push((path, search));
     };
