@@ -207,9 +207,9 @@ fn run_action(
     {
         return Err("this command or target currently requires Linux".into());
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     if opts.shared {
-        return Err("--linkage shared currently requires Linux".into());
+        return Err("--linkage shared requires Linux, macOS or Windows".into());
     }
     let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
     let select_environment = |opts: &mut Options, root: &Path, slurm| -> Result<(), String> {

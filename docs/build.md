@@ -313,7 +313,7 @@ or `--frozen` with a previous report to reject a change of SDK.
 A static archive can still need its private libraries at the final link.
 Easypp keeps those link arguments in native builds, CMake and the installed
 pkg-config file. Shared libraries link their private dependencies themselves.
-The `--linkage shared` option adds `-fPIC` to library compilation. Individual
+On Linux and macOS, `--linkage shared` adds `-fPIC` to library compilation. Individual
 dependencies such as Qt can independently require position-independent code.
 
 Static `.pc` files retain concrete link flags for compatibility. For unpinned
@@ -386,8 +386,7 @@ package looks up pkg-config dependencies when configuring the client.
   Easypp reads these names without loading the libraries. It skips the
   comparison for static archives, missing or ambiguous SDK libraries and
   names without a recognizable version. The check covers inferred external
-  dependencies. Building the project's own shared libraries with
-  `--linkage shared` still requires Linux.
+  dependencies. For project libraries, see [Shared libraries](#shared-libraries).
 
   If an inferred provider links a library with the same linker name as a
   library in the checkout, Easypp asks for a checkout header. For example,
@@ -887,10 +886,20 @@ uses these reports with a reference solution and a student checkout.
 
 ## Shared libraries
 
-Use the same source layout and includes for static and shared builds. On Linux,
-`--linkage shared` builds project libraries as `.so` files. It uses
-position-independent code and records relative runtime search paths so programs
-and tests can find their libraries from any working directory.
+Use the same source layout and includes for static and shared builds.
+Static archives are the default. Use `--linkage shared` to build shared
+libraries on Linux and on the [experimental macOS and Windows hosts](development.md#experimental-macos-and-windows-support).
+Programs and tests can find the libraries from any working directory.
+
+| Host | Outputs for `src/libs/codec/` under `build/shared/debug/` | Runtime lookup |
+|---|---|---|
+| Linux | `lib/libcodec.so` | Relative to `$ORIGIN` |
+| macOS | `lib/libcodec.dylib` | `@rpath/libcodec.dylib` with paths relative to `@loader_path` |
+| Windows with MinGW | `bin/libcodec.dll` and `lib/libcodec.dll.a` | DLLs beside programs and copies beside tests in `tests/` |
+
+On Windows the linker exports symbols automatically. It uses the import
+library (`.dll.a`) when linking clients. Easypp rebuilds the DLL and import
+library together if either goes missing.
 
 When compiling a shared library, easypp defines `<target>_EXPORTS` from the
 library directory name. For example, `src/libs/codec-core/` gets
@@ -900,7 +909,7 @@ the library compile without its definition.
 
 ```sh
 easypp build                          # static archives in build/debug/lib/
-easypp build --linkage shared         # shared objects in build/shared/debug/lib/
+easypp build --linkage shared         # shared build in build/shared/debug/
 easypp run --linkage shared
 easypp test --linkage shared
 ```

@@ -4,8 +4,8 @@
 
 ## Experimental macOS and Windows support
 
-The native CI jobs exercise project creation, builds with static project
-libraries, no-op rebuilds, running C and C++ programs, test reporting,
+The native CI jobs exercise project creation, builds with static and shared
+project libraries, no-op rebuilds, running C and C++ programs, test reporting,
 and clean builds in both Debug and Release. Use Apple Clang from the Xcode
 Command Line Tools on macOS. On Windows, install
 `mingw-w64-ucrt-x86_64-gcc` in MSYS2 and put the UCRT64 `bin` directory on
@@ -18,8 +18,11 @@ Start with `easypp new hello`, then use `easypp build`, `easypp run`, and
 use debug symbols with sanitizers disabled. Windows also uses in-memory
 dependency discovery, while normal incremental compiler output is reused.
 
-Linux remains the supported host for project installation, shared project
-libraries, HPC, CUDA, and embedded or cross-compiled targets. External
+Use `--linkage shared` on `build`, `run` and `test` for macOS dylibs or
+Windows DLLs. See [Shared libraries](build.md#shared-libraries) for output paths.
+
+Linux remains the supported host for project installation, HPC, CUDA,
+and embedded or cross-compiled targets. External
 package and desktop framework combinations are outside the native smoke
 test matrix.
 

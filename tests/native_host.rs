@@ -185,3 +185,104 @@ fn rejects_a_different_shared_library_from_the_linker_search_path() {
         String::from_utf8_lossy(&repaired.stderr)
     );
 }
+
+#[test]
+fn shared_project_libraries_work_for_programs_and_tests() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().join("shared project");
+    for dir in ["src/libs/numbers", "src/libs/calc", "src/bin", "src/tests"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    fs::write(
+        root.join("src/libs/numbers/numbers.h"),
+        "int number(void);\n",
+    )
+    .unwrap();
+    let update = |n| {
+        fs::write(root.join("src/libs/numbers/numbers.c"), format!(
+            "#include \"numbers.h\"\n#ifdef numbers_EXPORTS\nint number(void) {{ return {n}; }}\n#else\nint number(void) {{ return 0; }}\n#endif\n"
+        )).unwrap();
+    };
+    update(41);
+    fs::write(root.join("src/libs/calc/calc.hpp"), "int answer();\n").unwrap();
+    fs::write(
+        root.join("src/libs/calc/calc.cpp"),
+        r#"#include "calc.hpp"
+extern "C" {
+#include "numbers/numbers.h"
+}
+#ifdef numbers_EXPORTS
+#error private export symbol leaked
+#endif
+int answer() { return number() + 1; }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/bin/client.cpp"),
+        r#"#include "calc/calc.hpp"
+#include <cstdio>
+#ifdef calc_EXPORTS
+#error private export symbol leaked
+#endif
+int main() { std::printf("%d\n", answer()); }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/tests/verify.cpp"),
+        "#include \"calc/calc.hpp\"\nint main() { return answer() != 42; }\n",
+    )
+    .unwrap();
+
+    let shared = |cmd| run(&root, &[cmd, "--release", "--linkage", "shared"], true);
+    assert_eq!(
+        run(&root, &["run", "--release", "--linkage", "static"], true)
+            .0
+            .trim(),
+        "1"
+    );
+    shared("build");
+    let dir = root.join("build/shared/release");
+    for name in ["calc", "numbers"] {
+        if cfg!(windows) {
+            assert!(dir.join(format!("bin/lib{name}.dll")).is_file());
+            assert!(dir.join(format!("lib/lib{name}.dll.a")).is_file());
+        } else {
+            assert!(
+                dir.join(format!("lib/lib{name}{}", std::env::consts::DLL_SUFFIX))
+                    .is_file()
+            );
+        }
+    }
+    let (_, log) = shared("build");
+    assert!(
+        !log.contains("Linking") && !log.contains("Compiling"),
+        "{log}"
+    );
+    assert_eq!(shared("run").0.trim(), "42");
+    shared("test");
+    let test = dir.join(format!("tests/verify{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        Command::new(&test)
+            .current_dir(workspace.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    if cfg!(windows) {
+        fs::remove_file(dir.join("lib/libnumbers.dll.a")).unwrap();
+        fs::remove_file(dir.join("tests/libnumbers.dll")).unwrap();
+        shared("test");
+        assert!(dir.join("lib/libnumbers.dll.a").is_file());
+        assert!(dir.join("tests/libnumbers.dll").is_file());
+    }
+    update(123);
+    assert_eq!(shared("run").0.trim(), "124");
+    run(&root, &["export-cmake", "--linkage", "shared"], true);
+    let calc = fs::read_to_string(root.join("src/libs/calc/CMakeLists.txt")).unwrap();
+    assert!(calc.contains("add_library(calc SHARED"), "{calc}");
+    run(&root, &["clean", "--linkage", "shared"], true);
+    assert!(!root.join("build/shared").exists());
+    assert!(root.join("build/release/lib/libnumbers.a").is_file());
+}

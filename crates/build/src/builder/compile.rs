@@ -310,7 +310,7 @@ pub(super) fn compile_class_flags(
     }
     if standard_module {
         // Standard module objects can be linked into any shared library.
-        if opts.shared {
+        if opts.shared && !cfg!(windows) {
             flags.push("-fPIC".into());
         }
         flags.push("-w".into());

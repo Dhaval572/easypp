@@ -168,13 +168,19 @@ pub(crate) fn check_literal(value: &str) -> Result<(), String> {
 }
 
 pub(crate) fn check_path(path: &Path) -> Result<(), String> {
-    check_literal(
-        path.to_str()
-            .ok_or_else(|| format!("cannot export non-UTF-8 CMake path {path:?}"))?,
-    )
+    let value = path
+        .to_str()
+        .ok_or_else(|| format!("cannot export non-UTF-8 CMake path {path:?}"))?;
+    #[cfg(windows)]
+    let value = &value.replace('\\', "/");
+    check_literal(value)
 }
 
 pub(crate) fn quoted_body(value: &str) -> String {
+    // CMake treats backslashes as escapes, including inside double quotes.
+    // Non-path literals with backslashes are rejected by check_literal.
+    #[cfg(windows)]
+    let value = &value.replace('\\', "/");
     value.replace('"', "\\\"").replace('$', "\\$")
 }
 

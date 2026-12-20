@@ -11,6 +11,7 @@ pub(crate) mod generator_hook;
 mod jobs;
 mod library_identity;
 mod plan;
+mod shared;
 
 pub(crate) use self::compile::source_flags;
 pub use self::compile::{CPP_STD, WARNINGS, generated_c_flags};
@@ -18,6 +19,7 @@ use self::compile::{CompileMode, compile_units, header_unit};
 pub use self::plan::{BuildPlan, COMPILE_DB, FirmwareCommands, qml_typeinfo_path};
 use self::plan::{Component, moc_predefines_path, run_codegen};
 pub(crate) use self::plan::{gen_dir, lib_key, target_key};
+use self::shared::NATIVE;
 
 use crate::hints;
 use crate::project::{BuildInputs, Library, Project, Target};
@@ -246,9 +248,15 @@ fn build_targets<'a>(
 
     // 3. Produce the project libraries.
     if opts.shared {
+        let windows_tests =
+            cfg!(windows) && targets.iter().any(|t| t.kind == crate::project::Kind::Test);
         for &name in &libraries {
             if libs[name].produces_library(opts) {
                 work.shared_library_links += usize::from(link_shared_library(&plan, name)?);
+                if windows_tests {
+                    let dll = library_path(opts, name);
+                    copy_output(opts, &dll, &test_library_path(opts, name))?;
+                }
             }
         }
     } else {
@@ -334,7 +342,7 @@ fn build_targets<'a>(
 
 enum LinkKind {
     Program(Option<PathBuf>),
-    Shared,
+    Shared(Option<PathBuf>),
 }
 
 impl BuildPlan<'_> {
@@ -350,7 +358,15 @@ impl BuildPlan<'_> {
         build
             .linked_libs(self.opts.shared)
             .iter()
-            .filter_map(|name| self.library_artifact(name))
+            .filter_map(|name| {
+                let path = self.library_artifact(name)?;
+                if self.opts.shared
+                    && let Some(import) = NATIVE.import_library(&self.opts.dir(), name)
+                {
+                    return Some(import);
+                }
+                Some(path)
+            })
     }
 
     /// Library files needed in a staged launch, including indirect dependencies.
@@ -372,21 +388,13 @@ fn link(
     let opts = plan.opts;
     let project = plan.project;
     cmd.extend(inputs.iter().map(|path| path_str(path)));
-    let mut paths = plan.linked_libraries(build).peekable();
-    let shared = opts.shared && paths.peek().is_some();
-    if shared {
-        if matches!(kind, LinkKind::Program(..)) {
-            cmd.push("-Wl,-rpath,$ORIGIN/../lib".into());
-        }
-        // Libraries can register resources at startup without exporting a used symbol.
-        cmd.push("-Wl,--push-state,--no-as-needed".into());
-    }
-    for path in paths {
-        cmd.push(path_str(&path));
-        inputs.push(path);
-    }
-    if shared {
-        cmd.push("-Wl,--pop-state".into());
+    let start = inputs.len();
+    inputs.extend(plan.linked_libraries(build));
+    let libraries = &inputs[start..];
+    if opts.shared {
+        NATIVE.link_libraries(&mut cmd, libraries, matches!(kind, LinkKind::Program(..)));
+    } else {
+        cmd.extend(libraries.iter().map(|path| path_str(path)));
     }
     let flags_start = cmd.len();
     if opts.cross.is_none() {
@@ -394,10 +402,10 @@ fn link(
     }
     cmd.extend_from_slice(&build.link_flags);
     inputs.extend(easypp_deps::system::link_inputs(&cmd[flags_start..]));
-    if let LinkKind::Program(runtime) = kind {
+    if let LinkKind::Program(runtime) = &kind {
         if let Some(runtime) = runtime {
-            cmd.push(path_str(&runtime));
-            inputs.push(runtime);
+            cmd.push(path_str(runtime));
+            inputs.push(runtime.clone());
         }
         if build.system.contains(&SysDep::CudaRuntime) {
             let dir = &project.cuda.as_ref().expect("discovered CUDA toolkit").lib;
@@ -415,10 +423,20 @@ fn link(
         cmd.extend(native_sanitizer_flags(project.cuda.is_some()).map(String::from));
     }
     cmd.extend(["-o".into(), path_str(output)]);
-    let needed = !up_to_date(opts, output, &[], &cmd, &inputs);
+    let additional = match &kind {
+        LinkKind::Shared(import) => import.as_slice(),
+        LinkKind::Program(_) => &[],
+    };
+    let needed = !up_to_date(opts, output, additional, &cmd, &inputs);
     if needed {
         ui::status("Linking", &output.display().to_string());
-        run_step(output, &[], &cmd, opts, Step::Link(Some((project, build))))?;
+        run_step(
+            output,
+            additional,
+            &cmd,
+            opts,
+            Step::Link(Some((project, build))),
+        )?;
     }
     // Check cached outputs too. The SDK library can change independently
     // of the link command and its explicit inputs.
@@ -434,6 +452,9 @@ fn link(
             let _ = generated::remove_file(&stamp_path(output));
             if needed {
                 let _ = generated::remove_file(output);
+                for path in additional {
+                    let _ = generated::remove_file(path);
+                }
             }
             return Err(error);
         }
@@ -460,18 +481,19 @@ fn link_shared_library(plan: &BuildPlan<'_>, name: &str) -> Result<bool, String>
         .collect();
     let output = library_path(opts, name);
     let mut cmd = toolchain::driver(opts, lang).argv();
-    cmd.push("-shared".into());
+    let import = NATIVE.import_library(&opts.dir(), name);
+    NATIVE.library_flags(&mut cmd, &output, import.as_deref());
     if let Some(target) = &opts.cross {
         cmd.extend(target.link_flags(lang));
     }
-    cmd.extend([
-        "-Xlinker".into(),
-        "-soname".into(),
-        "-Xlinker".into(),
-        output.file_name().unwrap().to_string_lossy().into_owned(),
-        "-Wl,-rpath,$ORIGIN".into(),
-    ]);
-    link(plan, &output, cmd, objects, &lib.build, LinkKind::Shared)
+    link(
+        plan,
+        &output,
+        cmd,
+        objects,
+        &lib.build,
+        LinkKind::Shared(import),
+    )
 }
 
 fn cuda_device_object(opts: &Options, target: &Target) -> PathBuf {
@@ -559,11 +581,17 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             expected.extend(jobs::auxiliary_outputs(&step.output).into_iter().flatten());
         }
     }
-    expected.extend(
-        plan.libs
-            .keys()
-            .filter_map(|name| plan.library_artifact(name)),
-    );
+    for name in plan.libs.keys() {
+        if let Some(path) = plan.library_artifact(name) {
+            if opts.shared
+                && let Some(import) = NATIVE.import_library(&opts.dir(), name)
+            {
+                expected.insert(import);
+                expected.insert(test_library_path(opts, name));
+            }
+            expected.insert(path);
+        }
+    }
     for target in project.targets() {
         expected.insert(exe_path(opts, target));
         if project.target_has_cuda_sources(target) {
@@ -944,9 +972,19 @@ fn archive_path(opts: &Options, lib: &str) -> PathBuf {
 
 pub fn library_path(opts: &Options, lib: &str) -> PathBuf {
     if opts.shared {
-        opts.dir().join("lib").join(format!("lib{lib}.so"))
+        NATIVE.library(&opts.dir(), lib)
     } else {
         archive_path(opts, lib)
+    }
+}
+
+/// Windows looks for dependencies next to each executable, including tests.
+pub fn test_library_path(opts: &Options, lib: &str) -> PathBuf {
+    let path = library_path(opts, lib);
+    if cfg!(windows) && opts.shared {
+        opts.dir().join("tests").join(path.file_name().unwrap())
+    } else {
+        path
     }
 }
 

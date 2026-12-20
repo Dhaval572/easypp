@@ -221,7 +221,7 @@ pub struct BuildArgs {
     /// Disable AddressSanitizer and UBSan in Debug builds.
     #[arg(long, global = true)]
     no_sanitize: bool,
-    /// Build static archives (default) or shared objects.
+    /// Build static archives (default) or shared libraries.
     #[arg(long, global = true, value_enum)]
     pub linkage: Option<Linkage>,
     /// Cross-compile for a target triple such as aarch64-linux-gnu.

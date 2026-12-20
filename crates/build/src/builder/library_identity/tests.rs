@@ -126,3 +126,78 @@ mkdir bin
     }
     verify(root).unwrap();
 }
+
+#[test]
+fn shared_link_commands_produce_relocatable_dylibs_and_dlls() {
+    if !["clang", "ld64.lld", "ld.lld"].into_iter().all(in_path) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("shared output");
+    for folder in ["lib", "bin"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    fs::write(root.join("lib.c"), "int answer(void) { return 42; }").unwrap();
+    fs::write(
+        root.join("client.c"),
+        "int answer(void); int start(void) { return answer(); }",
+    )
+    .unwrap();
+    for (format, triple, file, entry) in [
+        (
+            Format::MachO,
+            "arm64-apple-macos11",
+            "@rpath/libanswer.dylib",
+            "-Wl,-e,_start",
+        ),
+        (
+            Format::Pe,
+            "x86_64-w64-windows-gnu",
+            "libanswer.dll",
+            "-Wl,--entry,start",
+        ),
+    ] {
+        let link = |args: &[String], output: &Path| {
+            let out = Command::new("clang")
+                .current_dir(&root)
+                .args([&format!("--target={triple}"), "-fuse-ld=lld", "-nostdlib"])
+                .args(args)
+                .arg("-o")
+                .arg(output)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let library = format.library(&root, "answer");
+        let import = format.import_library(&root, "answer");
+        let mut args = vec!["lib.c".into()];
+        format.library_flags(&mut args, &library, import.as_deref());
+        if format == Format::Pe {
+            args.push("-Wl,--entry,answer".into());
+        }
+        link(&args, &library);
+        let name = file.rsplit('/').next().unwrap();
+        assert_eq!(identity(&library, format).as_deref(), Some(name));
+        let mut args = vec!["client.c".into(), entry.into()];
+        if format == Format::MachO {
+            args.push("-Wl,-undefined,dynamic_lookup".into());
+        }
+        format.link_libraries(&mut args, &[import.unwrap_or(library)], true);
+        let exe = root.join("bin/client.exe");
+        link(&args, &exe);
+        let (_, imports) = inspect(File::open(&exe).unwrap(), Names::Imports)
+            .unwrap()
+            .unwrap();
+        assert_eq!(imports, [name]);
+        if format == Format::MachO {
+            let bytes = fs::read(&exe).unwrap();
+            for text in [file, "@loader_path/../lib"] {
+                assert!(bytes.windows(text.len()).any(|s| s == text.as_bytes()));
+            }
+        }
+    }
+}

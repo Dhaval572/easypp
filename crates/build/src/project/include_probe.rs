@@ -37,7 +37,7 @@ impl Discovery<'_> {
         if self.opts.shared
             && let Some(name) = library
         {
-            if !flags.iter().any(|flag| flag == "-fPIC") {
+            if !cfg!(windows) && !flags.iter().any(|flag| flag == "-fPIC") {
                 flags.push("-fPIC".into());
             }
             flags.push(format!("-D{}", shared_export_symbol(name)));

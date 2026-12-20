@@ -311,7 +311,10 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
     let _ = writeln!(w, "cmake_minimum_required(VERSION {version})");
     let cuda = project.has_cuda_sources();
     let flags = builder::sanitizer_flags(project.cuda.is_some());
-    let pkg_config_sanitizers = format!("$<$<CONFIG:Debug>:{}>", flags[0]);
+    let pkg_config_sanitizers = format!(
+        "$<$<AND:$<PLATFORM_ID:Linux>,$<CONFIG:Debug>>:{}>",
+        flags[0]
+    );
     if cuda
         && let Some(code) = project
             .cuda
@@ -333,6 +336,9 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         "project({name}{project_version} LANGUAGES C CXX{})\n",
         if cuda { " CUDA" } else { "" }
     );
+    if shared {
+        w.push_str("set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)\n");
+    }
     if cuda {
         let _ = writeln!(
             w,
@@ -659,7 +665,11 @@ fn add_subdirectory(w: &mut String, parent: &Path, dir: &Path) {
 
 fn sanitizers(has_programs: bool, flags: &[&str]) -> String {
     let mut out = GENERATED.to_string();
-    let _ = writeln!(out, "set(EASYPP_SANITIZER_LINK {})", flags[0]);
+    let _ = writeln!(
+        out,
+        "if(CMAKE_SYSTEM_NAME STREQUAL \"Linux\")\n  set(EASYPP_SANITIZER_LINK {})\nendif()",
+        flags[0]
+    );
     let sanitize = format!("$<$<CONFIG:Debug>:{}>", flags.join(";"));
     let _ = writeln!(
         out,
@@ -671,7 +681,9 @@ fn sanitizers(has_programs: bool, flags: &[&str]) -> String {
     );
     out.push_str(r#"
 function(easypp_configure_target target vendor)
-  easypp_enable_sanitizers(${target})
+  if(EASYPP_SANITIZER_LINK)
+    easypp_enable_sanitizers(${target})
+  endif()
   if(vendor)
     target_compile_options(${target} PRIVATE -w)
   else()
@@ -680,9 +692,13 @@ function(easypp_configure_target target vendor)
   get_target_property(kind ${target} TYPE)
   if(kind STREQUAL "EXECUTABLE")
     target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src/libs" "${CMAKE_CURRENT_BINARY_DIR}")
-    target_sources(${target} PRIVATE "$<$<CONFIG:Debug>:${EASYPP_SANITIZER_DEFAULTS}>")
+    if(EASYPP_SANITIZER_LINK)
+      target_sources(${target} PRIVATE "$<$<CONFIG:Debug>:${EASYPP_SANITIZER_DEFAULTS}>")
+    endif()
   elseif(kind STREQUAL "SHARED_LIBRARY" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_property(TARGET ${target} PROPERTY INSTALL_RPATH "$ORIGIN")
+  elseif(kind STREQUAL "SHARED_LIBRARY" AND APPLE)
+    set_property(TARGET ${target} PROPERTY INSTALL_RPATH "@loader_path")
   endif()
 endfunction()
 "#);

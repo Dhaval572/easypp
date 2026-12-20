@@ -33,9 +33,10 @@ impl Stage {
         for catalog in &project.gettext {
             stage.link(&generated.join(catalog.destination()))?;
         }
-        if opts.shared {
+        // Windows program DLLs are already included in the bin directory below.
+        if opts.shared && (!cfg!(windows) || !project.tests.is_empty()) {
             for name in project.libs.keys() {
-                let path = builder::library_path(opts, name);
+                let path = builder::test_library_path(opts, name);
                 if path.is_file() {
                     stage.link(&path)?;
                 }

@@ -4,18 +4,12 @@
 mod darwin;
 mod windows;
 
+use super::shared::Format;
 use easypp_core::generated;
 use easypp_deps::system::{SysDep, sdk_library_dirs};
 use object::{Endianness, FileKind, ReadCache, elf, read::elf::FileHeader};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-
-#[derive(Clone, Copy, PartialEq)]
-enum Format {
-    Elf,
-    MachO,
-    Pe,
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Names {
