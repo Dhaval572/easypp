@@ -298,8 +298,10 @@ Keep other ABI settings consistent across the project and its consumers.
 Easypp cannot verify the settings used to build a precompiled binary.
 
 When CMake looks up a pkg-config dependency, Easypp's generated CMake
-files check that it still declares the recognized ABI flags recorded at
-export or install time. Two SDKs can have the same version and disagree
+files compare the full set of recognized ABI flags against the set recorded
+at export or install time. Adding a flag, removing one or appending a
+conflicting option fails configuration. Reordering the same flags is safe.
+Two SDKs can have the same version and disagree
 on enum size. This check also applies to a static library's private link
 dependencies. A shared library's private SDK stays out of the installed
 CMake interface.

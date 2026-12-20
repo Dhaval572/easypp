@@ -5,19 +5,37 @@ use easypp_deps::system::{SysDep, System};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-/// Only accept known spellings and values. These flags also appear verbatim
-/// in generated CMake targets and pkg-config files.
+// These exact spellings also appear in generated CMake targets and .pc files.
+const OPTIONS: &[(&str, &[&str])] = &[
+    ("enum size", &["-fshort-enums", "-fno-short-enums"]),
+    ("wchar_t size", &["-fshort-wchar", "-fno-short-wchar"]),
+    (
+        "struct packing",
+        &[
+            "-fpack-struct",
+            "-fno-pack-struct",
+            "-fpack-struct=1",
+            "-fpack-struct=2",
+            "-fpack-struct=4",
+            "-fpack-struct=8",
+            "-fpack-struct=16",
+        ],
+    ),
+    (
+        "libstdc++ ABI",
+        &["-D_GLIBCXX_USE_CXX11_ABI=0", "-D_GLIBCXX_USE_CXX11_ABI=1"],
+    ),
+];
+
 fn option(flag: &str) -> Option<&'static str> {
-    match flag {
-        "-fshort-enums" | "-fno-short-enums" => Some("enum size"),
-        "-fshort-wchar" | "-fno-short-wchar" => Some("wchar_t size"),
-        "-fpack-struct" | "-fno-pack-struct" => Some("struct packing"),
-        "-D_GLIBCXX_USE_CXX11_ABI=0" | "-D_GLIBCXX_USE_CXX11_ABI=1" => Some("libstdc++ ABI"),
-        _ => flag
-            .strip_prefix("-fpack-struct=")
-            .filter(|n| matches!(*n, "1" | "2" | "4" | "8" | "16"))
-            .map(|_| "struct packing"),
-    }
+    OPTIONS
+        .iter()
+        .find_map(|(key, flags)| flags.contains(&flag).then_some(*key))
+}
+
+/// Keep installed consumer checks in sync with native discovery.
+pub fn recognized_abi_flags() -> impl Iterator<Item = &'static str> {
+    OPTIONS.iter().flat_map(|(_, flags)| flags.iter().copied())
 }
 
 /// Keep the declared ABI settings with the package that supplied them.

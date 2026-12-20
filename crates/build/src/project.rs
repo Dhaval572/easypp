@@ -12,6 +12,7 @@
 //! ```
 
 mod abi;
+pub use abi::recognized_abi_flags;
 mod include_probe;
 mod includes;
 

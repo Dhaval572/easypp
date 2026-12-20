@@ -221,12 +221,12 @@ def codec(root, source, *flags):
     run(root, "ar", "rcs", "sdk/lib/libprobe_codec.a", "codec.o")
 
 
-def switched_sdk(root):
+def sdk_pair(root, original, alternate):
     # Same package name and version, different binary layouts.
     source = "enum Status { idle, ready };\nint codec() { return sizeof(Status); }\n"
-    codec(root, source, "-fno-short-enums")
+    codec(root, source, *alternate)
     (root / "sdk").rename(root / "alternate")
-    codec(root, source, "-fshort-enums")
+    codec(root, source, *original)
     project(
         root,
         "enum Status { idle, ready };",
@@ -234,6 +234,18 @@ def switched_sdk(root):
 int value() { return codec() == sizeof(Status) ? codec() : -1; }""",
         "sizeof(Status)",
     )
+
+
+def switched_sdk(root):
+    sdk_pair(root, ["-fshort-enums"], ["-fno-short-enums"])
+
+
+def added_abi(root):
+    sdk_pair(root, [], ["-fshort-enums"])
+
+
+def overridden_abi(root):
+    sdk_pair(root, ["-fshort-enums"], ["-fshort-enums", "-fno-short-enums"])
 
 
 def moved_sdk(root):
@@ -315,7 +327,7 @@ def check(root, easypp, linkage, case, backend):
         run(root, *configure, "-B", "out")
         run(root, "cmake", "--build", "out")
         run(root, "./out/client")
-        if case != switched_sdk:
+        if case not in (switched_sdk, added_abi, overridden_abi):
             return
 
         # Use a fresh cache, so CMake actually looks up the other provider.
@@ -364,6 +376,8 @@ CASES = {
         unrelated_macro,
         moved_sdk,
         switched_sdk,
+        added_abi,
+        overridden_abi,
     )
 }
 

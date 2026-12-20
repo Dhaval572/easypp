@@ -29,8 +29,8 @@ installation prefix. A dash means that the client check does not apply.
 
 ## Regression checks
 
-The Linux CI job runs both commands. Each backend runs all thirteen cases
-with both linkages. The nine successful cases must run the project program
+The Linux CI job runs both commands. Each backend runs all fifteen cases
+with both linkages. The eleven successful cases must run the project program
 and both independent clients. The remaining four must fail during discovery.
 
 | Case | Expected outcome |
@@ -48,13 +48,16 @@ and both independent clients. The remaining four must fail during discovery.
 | `unrelated_macro` | An implementation macro leaves the private SDK definition local. |
 | `moved_sdk` | Both installed clients link after the SDK moves and `PKG_CONFIG_PATH` changes. |
 | `switched_sdk` | CMake rejects a conflicting SDK for the installed static archive. The shared client still runs. |
+| `added_abi` | Reject an SDK that adds `-fshort-enums` to a previously empty set of ABI flags. |
+| `overridden_abi` | Reject an SDK that declares the original flag followed by its opposite. |
 
 `switched_sdk` builds two real archives that both advertise `probesdk`
 version 1. One uses `-fshort-enums`, the other uses `-fno-short-enums`.
+The two additional SDK checks vary the flags on the same pair of archives.
 After checking the original clients, the driver configures a fresh CMake
 client with the second SDK. For the static case, the CMake column reads
 `ok` only if configuration fails with the diagnostic naming the package
-and its required flag. The shared case must build and run with the second
+and the changed flag. The shared case must build and run with the second
 SDK on the search path.
 
 The SDK in `moved_sdk` has only an include path in its compiler flags.

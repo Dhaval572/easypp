@@ -327,22 +327,35 @@ impl<'a> CMakePackages<'a> {
         };
         if !self.pc.is_empty() {
             let _ = writeln!(w, "{find}(PkgConfig{required})");
+            let recognized = easypp_build::project::recognized_abi_flags()
+                .collect::<Vec<_>>()
+                .join("|");
             for (&name, &flags) in &self.pc {
                 let var = pkg_var(name);
                 let _ = writeln!(
                     w,
                     "pkg_check_modules({var} REQUIRED IMPORTED_TARGET {name})"
                 );
-                // A link-only dependency can still change the ABI of an
-                // archive. Check the selected SDK without exposing its Cflags.
-                for flag in flags {
-                    let _ = writeln!(
-                        w,
-                        r#"if(NOT "{flag}" IN_LIST {var}_CFLAGS_OTHER)
-  message(FATAL_ERROR "Incompatible ABI for {name}. Expected {flag} but version ${{{var}_VERSION}} does not declare it. Check PKG_CONFIG_PATH.")
-endif()"#
-                    );
-                }
+                // A replacement SDK can add an ABI option or override one
+                // already present. Compare sets, including the empty set.
+                let expected = flags
+                    .iter()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(";");
+                let _ = writeln!(
+                    w,
+                    r#"set({var}_ABI "${{{var}_CFLAGS_OTHER}}")
+list(FILTER {var}_ABI INCLUDE REGEX "^({recognized})$")
+list(REMOVE_DUPLICATES {var}_ABI)
+list(SORT {var}_ABI)
+if(NOT "${{{var}_ABI}}" STREQUAL "{expected}")
+  message(FATAL_ERROR "Incompatible ABI for {name}. Expected [{expected}] but version ${{{var}_VERSION}} declares [${{{var}_ABI}}]. Check PKG_CONFIG_PATH.")
+endif()
+unset({var}_ABI)"#
+                );
             }
         }
         for (package, names) in &self.components {
