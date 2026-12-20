@@ -128,6 +128,59 @@ mkdir bin
 }
 
 #[test]
+fn runtime_dlls_follow_each_sdk_and_reject_conflicting_copies() {
+    if !["clang", "lld-link"].into_iter().all(in_path) {
+        return;
+    }
+    let dir = fixtures(
+        r#"
+mkdir left right
+echo 'int codec(void); int value(void) { return codec(); }' > wrapper.c
+echo 'int codec(void) { return 7; }' > other.c
+clang --target=x86_64-pc-windows-msvc -c app.c -o app.obj
+clang --target=x86_64-pc-windows-msvc -c wrapper.c -o wrapper.obj
+clang --target=x86_64-pc-windows-msvc -c lib.c -Dvalue=codec -o left.obj
+clang --target=x86_64-pc-windows-msvc -c other.c -o right.obj
+for sdk in left right; do
+    lld-link /dll /noentry /nodefaultlib /export:codec "$sdk.obj" /out:"$sdk/codec.dll" /implib:"$sdk/codec.lib"
+    lld-link /dll /noentry /nodefaultlib /export:value wrapper.obj "$sdk/codec.lib" /out:"$sdk/$sdk.dll" /implib:"$sdk.lib"
+    lld-link /nodefaultlib /entry:main /subsystem:console app.obj "$sdk.lib" /out:"$sdk.exe"
+done
+"#,
+    );
+    let root = dir.path();
+    let search = [root.join("left"), root.join("right")];
+    let left = root.join("left/codec.dll");
+    let right = root.join("right/codec.dll");
+    let app = root.join("right.exe");
+    assert_eq!(
+        runtime_dlls(vec![app.clone()], &search).unwrap(),
+        [root.join("right/right.dll"), right.clone()]
+    );
+
+    let apps = vec![root.join("left.exe"), app];
+    let error = runtime_dlls(apps.clone(), &search).unwrap_err();
+    for path in [&left, &right] {
+        assert!(error.contains(path.to_str().unwrap()), "{error}");
+    }
+
+    let project = root.join("CODEC.DLL");
+    fs::rename(&right, &project).unwrap();
+    let files = runtime_dlls(vec![root.join("right.exe")], &search).unwrap();
+    assert!(files.contains(&left));
+    let error = runtime_dlls(vec![root.join("left.exe"), project], &search).unwrap_err();
+    assert!(
+        error.contains("CODEC.DLL") && error.contains("left/codec.dll"),
+        "{error}"
+    );
+
+    fs::copy(&left, &right).unwrap();
+    let files = runtime_dlls(apps, &search).unwrap();
+    assert_eq!(files.len(), 3);
+    assert_ne!(files.contains(&left), files.contains(&right));
+}
+
+#[test]
 fn shared_link_commands_produce_relocatable_dylibs_and_dlls() {
     if !["clang", "ld64.lld", "ld.lld"].into_iter().all(in_path) {
         return;

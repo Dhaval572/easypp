@@ -216,6 +216,86 @@ fn rejects_a_different_shared_library_from_the_linker_search_path() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn moved_install_uses_the_dll_from_the_importing_sdk() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().join("project");
+    for dir in ["shadow", "sdk/include", "sdk/lib", "sdk/bin", "src/bin"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let dll = |source: &str, output: &str, flags: &[&str]| {
+        let out = easypp_core::toolchain::host(easypp_core::source::Lang::C)
+            .command()
+            .current_dir(&root)
+            .args(["-shared", source, "-o", output])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    fs::write(
+        root.join("codec.c"),
+        "__declspec(dllexport) int codec(void) { return VALUE; }\n",
+    )
+    .unwrap();
+    dll("codec.c", "shadow/easyppcodec.dll", &["-DVALUE=7"]);
+    dll(
+        "codec.c",
+        "sdk/bin/easyppcodec.dll",
+        &["-DVALUE=42", "-Wl,--out-implib,codec.dll.a"],
+    );
+    fs::write(
+        root.join("wrapper.c"),
+        "int codec(void); __declspec(dllexport) int answer(void) { return codec(); }\n",
+    )
+    .unwrap();
+    dll(
+        "wrapper.c",
+        "sdk/bin/easyppwrapper.dll",
+        &[
+            "codec.dll.a",
+            "-Wl,--out-implib,sdk/lib/libeasyppwrapper.dll.a",
+        ],
+    );
+    fs::write(
+        root.join("sdk/include/easyppwrapper.h"),
+        "int answer(void);\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/bin/check.c"),
+        "#include <easyppwrapper.h>\nint main(void) { return answer() != 42; }\n",
+    )
+    .unwrap();
+
+    let installed = Command::new(env!("CARGO_BIN_EXE_easypp"))
+        .current_dir(&root)
+        .env("CPPFLAGS", "-Isdk/include")
+        .env("LDFLAGS", "-Lshadow -Lsdk/lib")
+        .args(["install", "--release"])
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let moved = workspace.path().join("moved install");
+    fs::rename(root.join("install"), &moved).unwrap();
+    fs::rename(&root, workspace.path().join("old project")).unwrap();
+    let out = Command::new(moved.join("bin/check.exe"))
+        .current_dir(workspace.path())
+        .env_remove("PATH")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
 #[test]
 fn shared_project_libraries_work_for_programs_and_tests() {
     let workspace = tempfile::tempdir().unwrap();

@@ -1258,6 +1258,10 @@ that need the same installed filename stop the install.
 Windows puts project DLLs beside the executables and their import libraries
 in `lib/`. Easypp follows DLL imports through the linker's explicit library
 paths, sibling SDK `bin/` folders and compiler directories.
+For dependencies of an external DLL, Easypp looks beside that DLL first.
+If two selected DLLs have the same filename, Easypp installs one copy when
+their contents match. Otherwise, it stops before writing the folder and
+reports both paths.
 
 Check warnings for missing libraries before moving the folder. The host
 supplies system libraries. macOS frameworks and plugins loaded by name at
