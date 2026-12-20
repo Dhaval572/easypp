@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 20; // Include explicit linker search paths in host discovery.
+const RULES_VERSION: u32 = 21; // Keep namespaced includes and their SDK metadata together.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -245,6 +245,48 @@ impl Snapshot {
                 .hash(&mut key);
         }
         key.finish()
+    }
+
+    fn config_dirs(&self, prefix: &Path) -> impl Iterator<Item = PathBuf> {
+        super::sdk_library_dirs(prefix, &self.lib_dirs)
+            .chain([prefix.join("share")])
+            .map(|path| path.join("cmake"))
+    }
+
+    /// Take the package spelling from an installed config. Never run CMake
+    /// during discovery. Generated projects test for the actual imported target.
+    pub(super) fn component_package(&self, prefix: &Path, namespace: &str) -> Option<String> {
+        if !namespace
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return None;
+        }
+        let mut names = BTreeSet::new();
+        for root in self.config_dirs(prefix) {
+            let Ok(entries) = fs::read_dir(root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let dir = entry.file_name();
+                let Some(dir) = dir.to_str() else { continue };
+                let name = super::package_api_version(dir).map_or(dir, |(name, _)| name);
+                if name.eq_ignore_ascii_case(namespace)
+                    && (entry.path().join(format!("{name}Config.cmake")).is_file()
+                        || entry
+                            .path()
+                            .join(format!("{}-config.cmake", name.to_ascii_lowercase()))
+                            .is_file())
+                {
+                    names.insert(name.to_owned());
+                }
+            }
+        }
+        if names.len() == 1 {
+            names.pop_first()
+        } else {
+            None
+        }
     }
 
     fn load_packages(&mut self) {

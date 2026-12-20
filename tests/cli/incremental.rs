@@ -193,48 +193,48 @@ fn rebuilds_replaced_outputs_without_following_symlinks() {
 }
 
 #[test]
-fn checks_the_boost_release_recorded_by_the_linker_even_on_cached_builds() {
-    let p = Project::temporary("boost-release");
-    // Keep version.hpp outside the depfile. Updating only this metadata must
-    // still catch a mismatch on a previously successful link.
-    let version = "sdk/include/boost/version.hpp";
+fn checks_the_sdk_soname_even_on_cached_builds() {
+    let p = Project::temporary("sdk-soname");
+    let companion = p.dir.join("sdk/lib/libmosaic_json.so");
     p.write(
-        "sdk/include/boost/json.hpp",
+        "sdk/include/mosaic/json.hpp",
         "extern \"C\" int json_value();\n",
     )
-    .write("sdk/json.c", "int json_value(void) { return 42; }\n")
+    .write("link/json.c", "int json_value(void) { return 42; }\n")
     .write("src/libs/wire/wire.hpp", "int wire();\n")
     .write(
         "src/libs/wire/wire.cpp",
-        "#include \"wire.hpp\"\n#include <boost/json.hpp>\nint wire() { return json_value(); }\n",
+        "#include \"wire.hpp\"\n#include <mosaic/json.hpp>\nint wire() { return json_value(); }\n",
     )
     .write(
         "src/bin/app.cpp",
         "#include \"wire/wire.hpp\"\nint main() { return wire() != 42; }\n",
     );
-    let library = Command::new("clang")
-        .current_dir(p.dir.join("sdk"))
-        .args([
-            "-shared",
-            "-fPIC",
-            "json.c",
-            "-Wl,-soname,libboost_json.so.1.81.0",
-            "-o",
-            "libboost_json.so",
-        ])
-        .output()
+    // The files have the same linker name. Only their embedded ABI names differ.
+    fs::create_dir_all(p.dir.join("sdk/lib")).unwrap();
+    let library = |output: &Path, abi: u32| {
+        let out = Command::new("clang")
+            .current_dir(&p.dir)
+            .args([
+                "-shared",
+                "-fPIC",
+                "link/json.c",
+                &format!("-Wl,-soname,libmosaic_json.so.{abi}"),
+                "-o",
+            ])
+            .arg(output)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    library(Path::new("link/libmosaic_json.so"), 7);
+    std::os::unix::fs::symlink("libmosaic_json.so", p.dir.join("link/libmosaic_json.so.7"))
         .unwrap();
-    assert!(library.status.success(), "{}", text(&library));
-    std::os::unix::fs::symlink(
-        "libboost_json.so",
-        p.dir.join("sdk/libboost_json.so.1.81.0"),
-    )
-    .unwrap();
     let build = |linkage| {
         Command::new(easypp())
             .current_dir(&p.dir)
             .env("CPLUS_INCLUDE_PATH", p.dir.join("sdk/include"))
-            .env("LDFLAGS", "-L sdk -Wl,-rpath-link,sdk")
+            .env("LDFLAGS", "-L link -Wl,-rpath-link,link")
             .env("PKG_CONFIG_LIBDIR", p.dir.join("pc"))
             .env_remove("PKG_CONFIG_PATH")
             .args(["build", "--release", "--linkage", linkage])
@@ -242,18 +242,18 @@ fn checks_the_boost_release_recorded_by_the_linker_even_on_cached_builds() {
             .unwrap()
     };
     for (mode, artifact) in [("static", "bin/app"), ("shared", "lib/libwire.so")] {
-        p.write(version, "#define BOOST_VERSION 108100\n");
+        library(&companion, 7);
         let matched = build(mode);
         assert!(matched.status.success(), "{}", text(&matched));
-        p.write(version, "#define BOOST_VERSION 109200\n");
+        library(&companion, 8);
         let mixed = build(mode);
         let log = text(&mixed);
         assert!(!mixed.status.success() && !log.contains("Linking"), "{log}");
         for expected in [
-            "Boost version mismatch",
+            "Shared library mismatch",
             artifact,
-            "1.92.0",
-            "libboost_json.so.1.81.0",
+            "libmosaic_json.so.8",
+            "libmosaic_json.so.7",
         ] {
             assert!(log.contains(expected), "{log}");
         }
@@ -263,13 +263,19 @@ fn checks_the_boost_release_recorded_by_the_linker_even_on_cached_builds() {
             !retried.status.success() && log.contains("Linking"),
             "{log}"
         );
-        assert!(log.contains("Boost version mismatch"), "{log}");
+        assert!(log.contains("Shared library mismatch"), "{log}");
     }
 
-    // An unused -lboost_json dropped by --as-needed cannot cause a conflict.
+    // With no reference library in the include prefix we cannot infer a mismatch.
+    p.remove("sdk/lib/libmosaic_json.so");
+    let split = build("shared");
+    assert!(split.status.success(), "{}", text(&split));
+    library(&companion, 8);
+
+    // An unused -lmosaic_json dropped by --as-needed cannot cause a conflict.
     p.write(
         "src/libs/wire/wire.cpp",
-        "#include \"wire.hpp\"\n#include <boost/json.hpp>\nint wire() { return 42; }\n",
+        "#include \"wire.hpp\"\n#include <mosaic/json.hpp>\nint wire() { return 42; }\n",
     );
     let unused = build("shared");
     assert!(unused.status.success(), "{}", text(&unused));

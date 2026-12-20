@@ -80,12 +80,13 @@ UCRT64 GCC. Add a missing-compiler diagnostic, a header edit that rebuilds
 only its users, and an external dependency. Publish the exact combinations
 that pass. Track MSVC, desktop frameworks and cross builds separately.
 
-## 4. Pilot authoritative Boost dependency metadata
+## 4. Use installed dependency metadata
 
 The Asio KV example exposed a collision in the [system resolver](../crates/deps/src/system.rs).
 An unrelated `json.pc` could supply compiler flags for `<boost/json.hpp>`.
-The [Boost lookup](build.md#system-dependencies) now keeps the component
-name and uses Boost targets in CMake when available.
+The [system lookup](build.md#system-dependencies) now preserves the include
+namespace and uses installed CMake component targets when available.
+Boost is one test case for these rules.
 
 On Linux with Boost 1.92.0 under `/usr`, the native build found headers in
 `/usr/include` and no matching pkg-config packages. The CMake comparison
@@ -102,21 +103,21 @@ compiled libraries. Shared variants also supplied `BOOST_<COMPONENT>_DYN_LINK`.
 All three Asio KV tests passed with static Boost, shared Boost and Boost
 package discovery disabled. Installed clients called the protocol library
 without inheriting its private JSON or Container definitions.
-The [prefix regression](../tests/cli/editor_tools.rs) uses synthetic 1.81
-and 1.92 packages to check that one export picks up each selected target's
-headers and transitive definitions.
+The [prefix regression](../tests/cli/editor_tools.rs) uses a separate
+synthetic package, Mosaic, to verify that one export picks up headers and
+transitive definitions from each selected installation.
 
-The [native regression](../tests/cli/incremental.rs) reproduces a silent
-version mismatch with synthetic 1.92 headers and a 1.81 shared library.
-Easypp now reads the Linux ELF `DT_NEEDED` entries to check the major and
-minor release recorded by the linker. The check runs on the executable for
-static project libraries and on the shared library that uses Boost for
-private shared dependencies. A library dropped by `--as-needed` is ignored.
+The [native regression](../tests/cli/incremental.rs) tests two SDKs with
+identical linker filenames and different ABI names. Easypp compares the
+ELF `DT_SONAME` of the SDK library next to the headers with the
+`DT_NEEDED` entry in the linked output. This catches the original mixed
+Boost installation when the headers have a companion library. It also
+handles names such as `libmosaic_json.so.7` without interpreting the number
+as a package release. A library dropped by `--as-needed` is ignored.
 
-Matching versions cannot prove ABI compatibility. Static Boost archives,
-unversioned names and runtime substitutions remain outside this check.
-Ask Boost maintainers
-which missing facts they could publish before designing a new format.
+Matching names cannot prove ABI compatibility. Static archives, unversioned
+names, standalone header trees and runtime substitutions remain outside
+this check. Header version macros have no common encoding across libraries.
 Use an explicit selection for ambiguous providers or runtime plugins.
 For projects needing arbitrary target-specific toolchains or language modes,
 keep CMake export as the documented handoff and identify any settings it loses.

@@ -355,30 +355,28 @@ package looks up pkg-config dependencies when configuring the client.
   `-Wl,--as-needed`, so an unnecessary guess is dropped by the linker.
   `easypp info` shows what was picked.
 
-  For compiler-visible Boost.Asio, JSON, Program_options and System headers,
-  Easypp looks for the qualified component name. For example,
-  `<boost/json.hpp>` can use `boost_json.pc` or `libboost_json`. An unrelated
-  `json.pc` cannot supply flags for it. If neither provider exists, Easypp
-  uses the headers alone. Code that calls a compiled API still needs its
-  library at link time. Use `easypp info --explain` to see the lookup and
-  `easypp build --report` to check the header directory and header version
-  when using the compiler's default paths.
+  For a compiler-visible header such as `<vendor/json.hpp>` or
+  `<vendor/json/value.hpp>`, Easypp tries the qualified component
+  `vendor_json` and the package name `vendor`. A filename alone cannot
+  select an unrelated `json.pc` or `libjson`. A package can still supply a
+  header through its own include directory. Use `easypp info --explain`
+  to inspect the selected provider.
 
-  On native Linux builds, Easypp checks the Boost shared library names
-  recorded in each executable and project shared library, including cached
-  outputs. For example, if the selected headers report Boost 1.92.0 and
-  the linker recorded `libboost_json.so.1.81.0`, the build stops. Check the
-  include and library search paths for conflicting SDKs. This check covers
-  inferred components with a readable `boost/version.hpp` and a conventional
-  three-part library version. It allows patch differences. Static Boost
-  archives and unversioned names provide no such version information.
+  For SDKs with headers in `<prefix>/include`, Easypp looks for matching
+  package configs under `lib/cmake`, `lib64/cmake`, the toolchain's multiarch
+  library directories and `share/cmake`. For example, `VendorConfig.cmake`
+  in `lib/cmake/Vendor-2.0` suggests the CMake target `Vendor::json`.
+  Generated CMake projects and installed packages use the target if it
+  exists and fall back to the inferred library or headers otherwise.
+  Explicit pkg-config providers and libraries outside the linker search
+  path keep their original selection. Native builds do not run CMake.
 
-  Generated CMake projects and installed CMake packages try Boost's own
-  component targets for these default-path dependencies. Those targets can
-  supply definitions and additional libraries. If a target is missing, CMake
-  falls back to the inferred library or headers. Explicit pkg-config providers
-  and libraries found outside the default linker paths keep their original
-  selection. Native builds do not run CMake to discover Boost.
+  On Linux, Easypp checks for conflicting shared libraries on both fresh
+  and cached native builds. For example, if the SDK's `libvendor_json.so`
+  declares its runtime name as `libvendor_json.so.8` and the executable
+  needs `libvendor_json.so.7`, the build stops. Check the include and
+  library search paths. Easypp skips the comparison when the SDK has no
+  unique matching shared library or either versioned name is unavailable.
 
   If an inferred provider links a library with the same linker name as a
   library in the checkout, Easypp asks for a checkout header. For example,

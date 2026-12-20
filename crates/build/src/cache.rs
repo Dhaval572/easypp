@@ -602,6 +602,7 @@ mod tests {
             "foo.h".to_string(),
             Some(SysDep::Lib {
                 name: "foo".into(),
+                include_dir: None,
                 dir: Some("/opt/lib".into()),
             }),
         );

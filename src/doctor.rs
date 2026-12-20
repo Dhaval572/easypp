@@ -315,10 +315,11 @@ fn explain_header(
     eprintln!("  {}", resolution.rule);
     if let Some(provider) = resolution.provider {
         eprintln!("  Provider {}", provider.label());
-        if let system::SysDep::Boost { include_dir, .. } = &provider
-            && let Some(version) = system::boost_header_version(include_dir)
+        if let system::SysDep::Component {
+            package, component, ..
+        } = &provider
         {
-            eprintln!("  Boost header version {version}");
+            eprintln!("  CMake target candidate {package}::{component}");
         }
         if let system::SysDep::Pkg(name) = provider {
             let (version, path) = system::package_metadata(&name, opts.cross.as_ref());

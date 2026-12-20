@@ -502,18 +502,19 @@ fn dependency(dependency: &SysDep, opts: &Options) -> Value {
         SysDep::Pkg(name) => {
             json!({"name": name, "label": label, "provider": "kde-cmake", "version": null})
         }
-        SysDep::Lib { name, dir } => json!({
+        SysDep::Lib { name, dir, .. } => json!({
             "name": name, "label": label, "provider": "linker",
             "search_directory": dir.as_ref().map(|dir| dir.to_string_lossy()), "version": null,
         }),
-        SysDep::Boost {
+        SysDep::Component {
+            package,
             component,
             library,
             include_dir,
         } => json!({
-            "name": format!("boost_{component}"), "label": label,
+            "name": format!("{package}::{component}"), "label": label,
             "provider": if library.is_some() { "linker" } else { "compiler" },
-            "include_directory": include_dir, "header_version": system::boost_header_version(include_dir),
+            "include_directory": include_dir,
             "version": null, "library": library,
         }),
         SysDep::OpenMp | SysDep::CudaRuntime => json!({

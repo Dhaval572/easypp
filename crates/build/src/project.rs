@@ -251,6 +251,8 @@ pub struct Project {
     pub system_includes: Vec<PathBuf>,
     /// The compiler's implicit header search paths, needed by standalone preprocessors.
     pub(crate) compiler_include_dirs: Vec<PathBuf>,
+    #[cfg(target_os = "linux")]
+    pub(crate) compiler_lib_dirs: Vec<PathBuf>,
     /// Nested include directories per input, with whether to search locally too.
     pub(crate) nested_include_dirs: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
     pub cmake_packages: BTreeMap<String, String>,
@@ -854,6 +856,8 @@ fn discover(
         tests,
         system_includes,
         compiler_include_dirs: snapshot.include_dirs,
+        #[cfg(target_os = "linux")]
+        compiler_lib_dirs: snapshot.lib_dirs,
         nested_include_dirs,
         cmake_packages: snapshot.cmake_packages,
         package_abi,
