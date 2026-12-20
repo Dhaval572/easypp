@@ -145,25 +145,25 @@ fn rejects_a_different_shared_library_from_the_linker_search_path() {
             String::from_utf8_lossy(&out.stderr)
         );
     };
-    let build = || {
+    let invoke = |action| {
         Command::new(env!("CARGO_BIN_EXE_easypp"))
             .current_dir(root)
             .env("CPPFLAGS", "-Isdk/include")
             .env("LDFLAGS", "-Llink")
-            .args(["build", "--release"])
+            .args([action, "--release"])
             .output()
             .unwrap()
     };
     library("link", 7);
     library("sdk/lib", 7);
-    let matched = build();
+    let matched = invoke("build");
     assert!(
         matched.status.success(),
         "{}",
         String::from_utf8_lossy(&matched.stderr)
     );
     library("sdk/lib", 8);
-    let mismatch = build();
+    let mismatch = invoke("build");
     let log = String::from_utf8_lossy(&mismatch.stderr);
     assert!(
         !mismatch.status.success() && log.contains("Shared library mismatch"),
@@ -178,12 +178,42 @@ fn rejects_a_different_shared_library_from_the_linker_search_path() {
         );
     }
     library("link", 8);
-    let repaired = build();
+    let repaired = invoke("build");
     assert!(
         repaired.status.success(),
         "{}",
         String::from_utf8_lossy(&repaired.stderr)
     );
+    #[cfg(target_os = "macos")]
+    {
+        let installed = invoke("install");
+        assert!(
+            installed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&installed.stderr)
+        );
+        let moved = root.join("moved install");
+        fs::rename(root.join("install"), &moved).unwrap();
+        for dir in ["link", "sdk", "build"] {
+            fs::rename(root.join(dir), root.join(format!("old-{dir}"))).unwrap();
+        }
+        let exe = moved.join("bin/check");
+        let dylib = moved.join("lib/libeasyppidentity.8.dylib");
+        for binary in [&exe, &dylib] {
+            let verify = Command::new("/usr/bin/codesign")
+                .arg("--verify")
+                .arg(binary)
+                .output()
+                .unwrap();
+            assert!(verify.status.success(), "{verify:?}");
+        }
+        let out = Command::new(exe)
+            .env_remove("DYLD_LIBRARY_PATH")
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
 }
 
 #[test]

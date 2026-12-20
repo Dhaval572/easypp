@@ -2,6 +2,7 @@
 //! Never execute the binaries or interpret their ABI names as package releases.
 
 mod darwin;
+pub use darwin::MachOPaths;
 mod windows;
 
 use super::shared::Format;

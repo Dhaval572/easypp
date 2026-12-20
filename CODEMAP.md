@@ -97,7 +97,7 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
 | Slurm batch execution | [Scheduler commands](crates/hpc/src/slurm/batch.rs) · [Restarts and failed starts](crates/experiments/src/attempts.rs) · [Accounting](crates/experiments/src/accounting.rs) |
 | HPC modules and Slurm | [Module discovery and replay](crates/hpc/src/hpc.rs) · [Slurm invocation](crates/hpc/src/slurm.rs) · [Launcher template](crates/hpc/src/run.slurm) |
 | Package metadata | [Headers, CMake packages and pkg-config files](crates/packaging/src/package.rs) |
-| Installation and rollback | [Prefix and XDG layout](crates/packaging/src/install.rs) · [Installation transaction](crates/packaging/src/install/transaction.rs) |
+| Installation and rollback | [Prefix and XDG layout](crates/packaging/src/install.rs) · [Linux transaction](crates/packaging/src/install/transaction.rs) · [macOS and Windows folders](crates/packaging/src/install/folder.rs) · [macOS dylib relocation](crates/packaging/src/install/macos.rs) |
 | Editor integration, linting, and CMake export | [Watch loop](src/watch.rs) · [Format and lint](src/tools.rs) · [CMake export](crates/packaging/src/export.rs) |
 
 ## Tests and examples

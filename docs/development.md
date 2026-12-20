@@ -22,7 +22,9 @@ Use `--linkage shared` on `build`, `run`, `test` and `install` for macOS dylibs 
 Windows DLLs. See [Shared libraries](build.md#shared-libraries) for output paths.
 
 Run `easypp install --release` to create a [runnable folder](build.md#installing-a-project)
-in `install/`. Move the whole folder and start a program from `bin/`.
+in `install/`. Move the whole folder and start a program from `bin/`. On
+macOS, keep `install_name_tool` and `codesign` available for relocating
+external dylibs.
 
 Linux remains the supported host for system-wide installation, HPC, CUDA,
 and embedded or cross-compiled targets. External

@@ -16,7 +16,7 @@ mod shared;
 pub(crate) use self::compile::source_flags;
 pub use self::compile::{CPP_STD, WARNINGS, generated_c_flags};
 use self::compile::{CompileMode, compile_units, header_unit};
-pub use self::library_identity::runtime_dlls;
+pub use self::library_identity::{MachOPaths, runtime_dlls};
 pub use self::plan::{BuildPlan, COMPILE_DB, FirmwareCommands, qml_typeinfo_path};
 use self::plan::{Component, moc_predefines_path, run_codegen};
 pub(crate) use self::plan::{gen_dir, lib_key, target_key};
@@ -426,6 +426,10 @@ fn link(
     }
     if opts.sanitizers() {
         cmd.extend(native_sanitizer_flags(project.cuda.is_some()).map(String::from));
+    }
+    if cfg!(target_os = "macos") {
+        // The installed copy can need a longer loader-relative dylib path.
+        cmd.push("-Wl,-headerpad_max_install_names".into());
     }
     cmd.extend(["-o".into(), path_str(output)]);
     let additional = match &kind {

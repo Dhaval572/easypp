@@ -13,6 +13,8 @@ use std::path::{Component, Path, PathBuf};
 
 #[cfg(any(not(target_os = "linux"), test))]
 mod folder;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux", not(miri))))]
+mod macos;
 #[cfg(not(target_os = "linux"))]
 pub use folder::{Destination, uninstall};
 
@@ -116,6 +118,15 @@ pub fn run(
     let metadata = install_libraries(&built.plan, &mut files)?;
     #[cfg(windows)]
     folder::runtime_dlls(project, &mut files)?;
+    #[cfg(target_os = "macos")]
+    let _relocated = {
+        let search = std::iter::once(easypp_core::toolchain::link_flags())
+            .chain(project.build_inputs().map(|b| b.link_flags.as_slice()))
+            .flat_map(easypp_deps::system::library_search_dirs)
+            .map(Path::to_owned)
+            .collect::<Vec<_>>();
+        macos::prepare(&mut files, &search, &opts.dir().join("bin"))?
+    };
     let data = Path::new("data");
     match data.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

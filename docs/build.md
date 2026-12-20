@@ -1242,12 +1242,24 @@ to keep programs in `bin/` together with their libraries, headers in
 the build tree. You can run `easypp clean` after installing outside `build/`.
 
 Linux and macOS programs find project libraries in `../lib` relative to the
-executable. External system and SDK libraries must still be available on
-the destination machine. Windows puts project DLLs beside the executables
-and their import libraries in `lib/`. Easypp follows DLL imports through
-the linker's explicit library paths, sibling SDK `bin/` folders and compiler
-directories. Windows supplies its own system DLLs. Check warnings for
-missing DLLs. Plugins loaded by name at runtime may need separate setup.
+executable. On Linux, external SDK libraries must still be available on the
+destination machine.
+
+On macOS, Easypp follows the dylib references in each program and library.
+It copies non-system dylibs it can locate into `lib/`, including dependencies
+of those dylibs. It checks recorded runtime paths and explicit linker search
+directories. When paths need to change, Easypp rewrites the installed copies
+with `install_name_tool` and applies an ad hoc signature with `codesign`.
+The original SDK and build files stay unchanged. Two different libraries
+that need the same installed filename stop the install.
+
+Windows puts project DLLs beside the executables and their import libraries
+in `lib/`. Easypp follows DLL imports through the linker's explicit library
+paths, sibling SDK `bin/` folders and compiler directories.
+
+Check warnings for missing libraries before moving the folder. The host
+supplies system libraries. macOS frameworks and plugins loaded by name at
+runtime may need separate setup.
 
 Use `easypp install --override` to update the folder, or `easypp uninstall`
 from the original checkout to remove the installed files. If you moved
