@@ -61,11 +61,15 @@ programs.
 
 ### Documentation checks
 
-Run `bash .github/scripts/installed-smoke.sh documentation` with the candidate
-`easypp` on `PATH`. This check requires Doxygen, Qt 6 QDoc, Qt Core headers
-discoverable by pkg-config, and Sphinx with Breathe in the active Python 3
-environment. The Linux CI job requires these tools even when individual
-local tests would skip them.
+The Documentation job runs independently of the full Linux build. It requires
+Doxygen, Qt 6 QDoc, Qt Core headers discoverable by pkg-config, and Sphinx
+with Breathe in the active Python 3 environment. To run the same checks
+locally from the repository root, use the following commands.
+
+```sh
+cargo test --locked --test cli "documentation::" -- --include-ignored
+PATH="$PWD/target/debug:$PATH" bash .github/scripts/installed-smoke.sh documentation
+```
 
 The check builds Life, Asio KV and Qt Tasks documentation from fresh copies
 of the pinned catalog. It also builds the Life and Qt Tasks test references.
