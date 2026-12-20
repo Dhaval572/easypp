@@ -320,20 +320,41 @@ ln -s "$PWD/build/doc/html/index.html" "$2/link.html"
 }
 
 #[test]
-fn qdoc_extracts_page_from_cpp_comment() {
+fn qdoc_extracts_cpp_and_keeps_the_previous_site_on_a_missing_example() {
     if !have("qdoc6") && !have("qdoc") {
         return;
     }
     let p = Project::temporary("doc-qdoc");
     p.write(
         "src/bin/main.cpp",
-        "/*!\n    \\page checkout.html\n    \\title Checkout\n    Total for all purchases.\n*/\n",
+        r#"/*!
+    \page checkout.html
+    \title Checkout
+    Total for all purchases.
+    \quotefromfile cart.cpp
+    \skipto void emptyCart()
+    \printuntil }
+*/
+"#,
     )
+    .write("src/tests/cart.cpp", "void emptyCart() {}\n")
     .write(
-        "docs/checkout.qdocconf",
-        "project = Checkout\noutputformats = HTML\nsourcedirs = ../src/bin\n",
+        "docs/checkout (api).qdocconf",
+        "project = Checkout\noutputformats = HTML\nsourcedirs = ../src/bin\nexampledirs = ../src/tests\n",
     );
-    p.ok(&["doc", "--config", "docs/checkout.qdocconf"]);
-    let page = fs::read_to_string(p.dir.join("build/doc/html/checkout.html")).unwrap();
-    assert!(page.contains("Total for all purchases"));
+    let args = ["doc", "--config", "docs/checkout (api).qdocconf"];
+    p.ok(&args);
+    let path = p.dir.join("build/doc/html/checkout.html");
+    let page = fs::read_to_string(&path).unwrap();
+    assert!(page.contains("Total for all purchases") && page.contains("emptyCart"));
+    p.write("src/tests/cart.cpp", "void renamedCart() {}\n");
+    let out = p.fails(&args);
+    assert!(out.contains("skipto") && out.contains("exited"), "{out}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), page);
+
+    // Projects can explicitly accept a known warning.
+    let config = fs::read_to_string(p.dir.join(args[2])).unwrap();
+    p.write(args[2], &format!("{config}warninglimit = 1\n"));
+    p.ok(&args);
+    assert!(!fs::read_to_string(path).unwrap().contains("emptyCart"));
 }

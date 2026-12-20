@@ -381,6 +381,10 @@ Sphinx runs Python code and Doxygen configurations can specify external commands
 | `easypp doc --config docs/project.qdocconf` | Run [QDoc](https://doc.qt.io/qt-6/qdoc-index.html) with the project's source paths and HTML settings. Put `qdoc6` or `qdoc` on `PATH`. |
 | `easypp doc --config docs/conf.py` | Generate Doxygen XML and run `sphinx-build` with the configuration directory as the source directory. |
 
+Easypp enables QDoc's warning limit and defaults it to zero. A missing code
+example or broken reference can otherwise produce incomplete pages. To allow
+a known number of warnings, set `warninglimit` in the project's `.qdocconf`.
+
 For a Sphinx manual, install [Breathe](https://breathe.readthedocs.io/en/latest/quickstart.html)
 in the same Python environment as Sphinx. Save this in `docs/conf.py`.
 

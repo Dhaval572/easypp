@@ -223,13 +223,21 @@ pub fn generate(opts: &Options, root: &Path, config: Option<&Path>, tests: bool)
     let html = stage.join("html");
     fs::create_dir_all(&html)?;
     match generator {
-        Generator::Qdoc(tool, config) => run(
-            root,
-            opts.build_command(tool)
-                .arg("--outputdir")
-                .arg(&html)
-                .arg(config),
-        )?,
+        Generator::Qdoc(tool, config) => {
+            // QDoc needs both the switch and a limit. Include the project's
+            // config last to preserve relative paths and explicit overrides.
+            let wrapper = scratch.path().join("easypp.qdocconf");
+            fs::write(&wrapper, "warninglimit = 0\ninclude($EASYPP_QDOCCONF)\n")?;
+            run(
+                root,
+                opts.build_command(tool)
+                    .env("QDOC_ENABLE_WARNINGLIMIT", "1")
+                    .env("EASYPP_QDOCCONF", config)
+                    .arg("--outputdir")
+                    .arg(&html)
+                    .arg(wrapper),
+            )?;
+        }
         Generator::Sphinx {
             builder,
             extractor,
