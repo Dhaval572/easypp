@@ -233,21 +233,6 @@ pub(super) fn have(tool: &str) -> bool {
 }
 
 /// Find the real tool, skipping compiler cache masquerade symlinks.
-pub(super) fn real_tool(name: &str) -> String {
-    let path = std::env::var_os("PATH").unwrap();
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(name);
-        if !candidate.is_file() {
-            continue;
-        }
-        let canonical = fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
-        if matches!(
-            canonical.file_name().and_then(|name| name.to_str()),
-            Some("ccache" | "sccache")
-        ) {
-            continue;
-        }
-        return candidate.to_string_lossy().into_owned();
-    }
-    panic!("{name} is required");
+pub(super) fn real_tool(name: &str) -> PathBuf {
+    easypp_core::process::compiler_in_path(name).unwrap_or_else(|| panic!("{name} is required"))
 }

@@ -235,15 +235,9 @@ fn module_scanner_follows_headers_and_compiler_changes_rebuild_modules() {
     assert!(p.fails(&["build"]).contains("debug_only"));
 
     let old = fs::read_to_string(p.dir.join("build/release/module-compiler")).unwrap();
-    let compiler = Command::new("sh")
-        .args(["-c", "command -v clang++"])
-        .output()
-        .unwrap();
-    assert!(compiler.status.success());
-    let compiler = std::str::from_utf8(&compiler.stdout).unwrap().trim();
     p.write(
         "tools/clang++",
-        &format!("#!/bin/sh\nexec '{compiler}' \"$@\"\n"),
+        "#!/bin/sh\nexec \"$REAL_CLANGXX\" \"$@\"\n",
     );
     fs::set_permissions(
         p.dir.join("tools/clang++"),
@@ -258,6 +252,7 @@ fn module_scanner_follows_headers_and_compiler_changes_rebuild_modules() {
     let out = Command::new(easypp())
         .args(["build", "--release"])
         .current_dir(&p.dir)
+        .env("REAL_CLANGXX", real_tool("clang++"))
         .env("PATH", path)
         .output()
         .unwrap();

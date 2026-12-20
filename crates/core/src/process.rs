@@ -118,8 +118,11 @@ pub fn compiler_in_path(program: &str) -> Option<PathBuf> {
     if path.components().count() > 1 {
         return executable_file(path);
     }
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths).find_map(|dir| {
+    find_compiler(program, &std::env::var_os("PATH")?)
+}
+
+fn find_compiler(program: &str, paths: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(paths).find_map(|dir| {
         let path = executable_file(&dir.join(program))?;
         let path = std::path::absolute(path).ok()?;
         let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
@@ -209,4 +212,36 @@ pub fn file_stamp(path: Option<&Path>) -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!("{mtime} {}", meta.len())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn compiler_lookup_skips_non_executables_and_caches_but_keeps_driver_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs =
+            ["blocked", "ccache", "sccache", "sdk with spaces"].map(|name| temp.path().join(name));
+        for dir in &dirs {
+            fs::create_dir(dir).unwrap();
+        }
+        let blocked = dirs[0].join("clang++");
+        fs::write(&blocked, "").unwrap();
+        assert_eq!(compiler_in_path(blocked.to_str().unwrap()), None);
+        for (dir, name) in dirs[1..].iter().zip(["ccache", "sccache", "clang"]) {
+            let binary = dir.join(name);
+            fs::write(&binary, "").unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+            symlink(name, dir.join("clang++")).unwrap();
+        }
+        let paths = std::env::join_paths(&dirs).unwrap();
+        assert_eq!(
+            find_compiler("clang++", &paths),
+            Some(dirs[3].join("clang++"))
+        );
+        let paths = std::env::join_paths(&dirs[..3]).unwrap();
+        assert_eq!(find_compiler("clang++", &paths), None);
+    }
 }
