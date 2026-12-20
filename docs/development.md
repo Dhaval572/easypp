@@ -58,3 +58,17 @@ Run `cargo +nightly miri test` to check the unit tests that work with
 Miri's default isolation. Keep using native `cargo test` for the
 filesystem and database tests and for the CLI suite, which starts external
 programs.
+
+### Documentation checks
+
+Run `bash .github/scripts/installed-smoke.sh documentation` with the candidate
+`easypp` on `PATH`. This check requires Doxygen, Qt 6 QDoc, Qt Core headers
+discoverable by pkg-config, and Sphinx with Breathe in the active Python 3
+environment. The Linux CI job requires these tools even when individual
+local tests would skip them.
+
+The check builds Life, Asio KV and Qt Tasks documentation from fresh copies
+of the pinned catalog. It also builds the Life and Qt Tasks test references.
+It checks rendered code from tests, C++ symbols, linked files and local anchors.
+The only anchor exception is Doxygen's generated alphabet shortcuts on short
+member lists, where the corresponding letter headings can be absent.

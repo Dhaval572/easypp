@@ -128,6 +128,15 @@ case "${1-}" in
             grep -Fxq 'native checksum: 42' <<<"$output"
         done
         ;;
+    documentation)
+        doxygen --version
+        qdoc6 --version || qdoc --version
+        sphinx-build --version
+        python3 -c 'import breathe'
+        QT_HEADERS=$(pkg-config --variable=includedir Qt6Core)
+        export QT_HEADERS
+        python3 "$repo/.github/scripts/documentation.py" "$catalog" "$workspace"
+        ;;
     conan)
         cp -R "$catalog/default/conan/conan-json" "$workspace/conan-json"
         cd "$workspace/conan-json"
@@ -144,7 +153,7 @@ case "${1-}" in
         done
         ;;
     *)
-        printf 'Usage: %s student|grading|staging|conan\n' "$0" >&2
+        printf 'Usage: %s student|grading|staging|conan|documentation\n' "$0" >&2
         exit 2
         ;;
 esac

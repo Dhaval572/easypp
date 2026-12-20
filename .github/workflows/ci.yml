@@ -99,6 +99,11 @@ jobs:
       - name: Unit, integration, and clean example builds
         run: cargo test --release --workspace -- --include-ignored
 
+      - name: Check documentation examples and local links
+        run: |
+          test -x target/release/easypp
+          PATH="$PWD/target/release:$PATH" bash .github/scripts/installed-smoke.sh documentation
+
   native-host:
     name: Native smoke test (${{ matrix.os }})
     strategy:
