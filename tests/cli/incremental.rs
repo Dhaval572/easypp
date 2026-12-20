@@ -667,7 +667,7 @@ case " $* " in
     *' -c '*) ;;
     *) exit 3 ;;
 esac
-printf '%s %s\n' "$tool" "$1" >>cache-calls
+printf '%s %s %s %s\n' "$tool" "$1" "${CCACHE_NODIRECT:-unset}" "${SCCACHE_DIRECT:-unset}" >>cache-calls
 if [ "$TEST_CACHE_BROKEN" = 1 ]; then
     printf '%s: error: cache is offline\n' "$tool" >&2
     exit 2
@@ -681,7 +681,12 @@ exec "$@"
         fs::set_permissions(p.dir.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
         run(&["clean"], false);
         assert!(!run(&build, false).contains(message));
-        expected.push_str(&format!("{name} clang\n{name} clang++\n"));
+        let flags = if name == "ccache" {
+            "1 unset"
+        } else {
+            "unset 0"
+        };
+        expected.push_str(&format!("{name} clang {flags}\n{name} clang++ {flags}\n"));
         assert_eq!(
             fs::read_to_string(p.dir.join("cache-calls")).unwrap(),
             expected
@@ -697,11 +702,60 @@ exec "$@"
             .count(),
         1
     );
-    expected.push_str("sccache clang\n");
+    expected.push_str("sccache clang unset 0\n");
     assert_eq!(
         fs::read_to_string(p.dir.join("cache-calls")).unwrap(),
         expected
     );
+}
+
+/// A compiler-named cache symlink is not wrapped as a launcher, so the cache
+/// runs as the compiler itself. It must still be told not to use the fast mode
+/// that cannot see headers that became visible after an entry was stored.
+#[test]
+fn a_masqueraded_compiler_name_disables_the_cache_fast_modes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let p = Project::temporary("cache-masquerade");
+    p.write(
+        "src/bin/probe/answer.c",
+        "int answer(void) { return 42; }\n",
+    );
+    p.write(
+        "src/bin/probe/main.cpp",
+        "extern \"C\" int answer();\nint main() { return answer() != 42; }\n",
+    );
+    let tools = p.dir.join("tools");
+    fs::create_dir(&tools).unwrap();
+    let recorder = r#"#!/bin/sh
+set -eu
+printf '%s %s %s\n' "${0##*/}" "${CCACHE_NODIRECT:-unset}" "${SCCACHE_DIRECT:-unset}" >>cache-env
+case "${0##*/}" in
+    clang++) exec "$TEST_REAL_CXX" "$@" ;;
+    *) exec "$TEST_REAL_CC" "$@" ;;
+esac
+"#;
+    for name in ["ccache", "sccache"] {
+        let tool = format!("tools/{name}");
+        p.write(&tool, recorder);
+        fs::set_permissions(p.dir.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    symlink("ccache", tools.join("clang")).unwrap();
+    symlink("sccache", tools.join("clang++")).unwrap();
+    symlink(real_tool("ld"), tools.join("ld")).unwrap();
+
+    let out = Command::new(easypp())
+        .args(["build", "-j1"])
+        .current_dir(&p.dir)
+        .env("PATH", &tools)
+        .env("TEST_REAL_CC", real_tool("clang"))
+        .env("TEST_REAL_CXX", real_tool("clang++"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let environment = fs::read_to_string(p.dir.join("cache-env")).unwrap();
+    assert!(environment.contains("clang 1 unset\n"), "{environment}");
+    assert!(environment.contains("clang++ unset 0\n"), "{environment}");
 }
 
 #[test]

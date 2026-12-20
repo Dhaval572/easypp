@@ -25,7 +25,7 @@ use self::shared::NATIVE;
 use crate::hints;
 use crate::project::{BuildInputs, Library, Project, Target};
 use easypp_core::{
-    generated,
+    compiler_cache, generated,
     layout::{ExecutableSelection, NameFilter},
     options::Options,
     process,
@@ -896,16 +896,17 @@ fn run_command(
     compiling: bool,
 ) -> Result<Output, String> {
     let compiler = cmd[0].as_ref();
-    let ccache_masquerade = process::program_path(compiler)
-        .and_then(|path| path.file_name().and_then(OsStr::to_str).map(str::to_owned))
-        .is_some_and(|name| name == "ccache");
+    // A compiler name that resolves through a masquerade symlink runs as the
+    // cache driver itself and never goes through a launcher.
+    let compiler_path = compiling.then(|| process::program_path(compiler)).flatten();
+    let cache_driver = compiler_path.as_deref().and_then(|path| path.file_name());
     let run = |mut command: Command| {
         command.args(&cmd[1..]);
         if compiling && ui::color() && matches!(compiler.to_str(), Some("clang" | "clang++")) {
             command.arg("-fcolor-diagnostics");
         }
-        if compiling && ccache_masquerade {
-            command.env("CCACHE_NODIRECT", "1");
+        if let Some(driver) = cache_driver {
+            compiler_cache::disable_fast_modes(driver, &mut command);
         }
         if opts.verbose {
             let program = command.get_program().to_string_lossy();

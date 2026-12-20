@@ -51,6 +51,25 @@ impl CompilerCaches {
     }
 }
 
+/// Turn off cache modes that validate only the files opened when an entry was
+/// stored. Preprocessing runs again instead, so a header that becomes visible
+/// later cannot hit a stale object. ccache calls this the direct mode, and
+/// sccache enables its own preprocessor cache mode by default.
+///
+/// `name` is the cache driver, whether easypp launches it or a masquerade
+/// symlink makes it the compiler itself.
+pub fn disable_fast_modes(name: &OsStr, command: &mut Command) {
+    match name.to_str() {
+        Some("ccache") => {
+            command.env("CCACHE_NODIRECT", "1");
+        }
+        Some("sccache") => {
+            command.env("SCCACHE_DIRECT", "0");
+        }
+        _ => {}
+    }
+}
+
 pub struct Launcher {
     pub path: PathBuf,
     executable: PathBuf,
@@ -71,11 +90,7 @@ impl Launcher {
     }
 
     pub fn configure(&self, command: &mut Command, args: &[impl AsRef<OsStr>]) -> io::Result<()> {
-        // Direct hits only validate previously included files. Preprocess
-        // again so newly visible headers cannot resurrect a stale object.
-        if self.name == "ccache" {
-            command.env("CCACHE_NODIRECT", "1");
-        }
+        disable_fast_modes(OsStr::new(self.name), command);
         let modules = self.name == "sccache" && uses_modules(args);
         let environment = std::env::var_os(ENV_FILE_ID);
         let cluster = crate::toolchain::cluster::identity();

@@ -759,8 +759,10 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   Keep the build directory private and discard it if you cannot trust its contents.
 - easypp uses a **compiler cache** automatically when `ccache` or `sccache`
   is on `PATH`. With both installed, easypp uses `ccache` for ordinary compilation
-  and `sccache` for C++ modules and header units. Easypp disables `ccache`
-  direct mode so preprocessing can detect newly visible headers on cache hits.
+  and `sccache` for C++ modules and header units. Easypp turns off the cache fast
+  modes that only re-check the files opened when an entry was stored (`ccache`
+  direct mode, `sccache` preprocessor cache mode), so preprocessing runs again
+  and a header that becomes visible later cannot hit a stale object.
   Module cache entries are
   scoped to a checkout because compiled interfaces can embed absolute paths.
   When neither is available,
