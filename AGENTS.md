@@ -8,6 +8,18 @@ Identify yourself honestly. Never impersonate maintainers or claim permissions, 
 
 Prioritize correctness, compatibility, and maintainability.
 
+For AI-assisted contributions:
+
+- **No AI `Signed-off-by`:** Only the human submitter may sign off on the Developer Certificate of Origin (DCO).
+- **No AI `Co-Authored-By`:** Do not attribute AI agents as co-authors. The human contributor owns the change.
+- **Use `Assisted-by`:** Attribute AI involvement using this trailer: `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]`
+  Include only actual agents, model versions and specialized tools used. Do not list ordinary tools such as Git, compilers or editors.
+
+- **Maintainer automation exception:** Maintainer-operated automation may include a `Signed-off-by` naming its human maintainer only when explicitly authorized and accepted by that maintainer. Never sign on behalf of another contributor.
+- **Human responsibility:** The submitter must review, test, understand and accept responsibility for every line of generated code and its licensing.
+
+Never fabricate attribution or DCO approval.
+
 ## 1. Project orientation
 
 Before modifying code, inspect:
