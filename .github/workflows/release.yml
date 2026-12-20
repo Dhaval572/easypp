@@ -6,6 +6,7 @@ on:
     paths:
       - 'catalog.rev'
       - '.github/workflows/release.yml'
+      - '.github/scripts/documentation.py'
       - '.github/scripts/installed-smoke.sh'
       - '.github/scripts/package-release.sh'
       - '.github/scripts/release-smoke.sh'
@@ -63,11 +64,12 @@ jobs:
           apt-get install -y --no-install-recommends git ca-certificates clang \
             libclang-rt-dev g++ tar gzip
 
-      - name: Install C and C++ tools and Conan prerequisites on Arch
+      - name: Install C and C++ tools, documentation generators and Conan prerequisites on Arch
         if: matrix.image == 'archlinux:latest'
         run: |
           pacman -Syu --noconfirm --needed git ca-certificates clang compiler-rt gcc \
-            pkgconf cmake make ninja python-pipx tar gzip
+            pkgconf cmake make ninja python-pipx tar gzip \
+            doxygen python-sphinx python-breathe qt6-base qt6-tools qt6-declarative
 
       - uses: actions/checkout@v7
         with:
@@ -100,6 +102,11 @@ jobs:
       - name: Verify frozen grading and feedback with the packaged binary
         shell: bash
         run: bash .github/scripts/release-smoke.sh "$RUNNER_TEMP"/easypp-dist/*.tar.gz grading
+
+      - name: Build and verify the five documentation sites with the packaged binary
+        if: matrix.image == 'archlinux:latest'
+        shell: bash
+        run: bash .github/scripts/release-smoke.sh "$RUNNER_TEMP"/easypp-dist/*.tar.gz documentation
 
       - name: Exercise a fresh Conan installation with the packaged binary
         if: matrix.image == 'archlinux:latest'

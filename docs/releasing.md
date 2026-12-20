@@ -15,8 +15,9 @@ check the feedback for a passing submission, a failing test, a compilation
 error and changed instructor tests. They also verify that a missing Conan dependency
 produces an installation hint when provisioning is disabled.
 The Arch job also starts with an empty Conan cache and exercises the zlib,
-nlohmann/json, and GoogleTest example. The separate Linux CI suite covers the
-wider examples and tools.
+nlohmann/json, and GoogleTest example. It runs the same [documentation
+checks](development.md#documentation-checks) as Linux CI using the binary
+extracted from the archive. The Ubuntu job keeps its smaller set of tools.
 
 macOS on Apple silicon with Apple Clang and Windows x64 with MSYS2 UCRT64 GCC
 have experimental support for the basic project workflow. Build easypp from
@@ -73,6 +74,7 @@ bash .github/scripts/package-release.sh \
 bash .github/scripts/release-smoke.sh dist/easypp-0.1.0-linux-x86_64.tar.gz student
 bash .github/scripts/release-smoke.sh dist/easypp-0.1.0-linux-x86_64.tar.gz staging
 bash .github/scripts/release-smoke.sh dist/easypp-0.1.0-linux-x86_64.tar.gz grading
+bash .github/scripts/release-smoke.sh dist/easypp-0.1.0-linux-x86_64.tar.gz documentation
 ```
 
 Once a previous release is available, check that the candidate can reuse its
