@@ -381,6 +381,27 @@ impl BuildPlan<'_> {
     }
 }
 
+/// A path such as sdk/current/lib can switch to an older SDK without
+/// changing the library or its directory. Check the link itself, ignoring
+/// unrelated changes in ancestor directories (including targets like /tmp).
+fn changed_link_parent(inputs: &[PathBuf], started: SystemTime) -> Option<&Path> {
+    let mut checked = HashSet::new();
+    for input in inputs {
+        for parent in input.ancestors().skip(1) {
+            if parent.as_os_str().is_empty() || !checked.insert(parent) {
+                break;
+            }
+            let Ok(meta) = fs::symlink_metadata(parent) else {
+                return Some(parent);
+            };
+            if meta.is_symlink() && !process::input_time(&meta).is_ok_and(|time| time <= started) {
+                return Some(parent);
+            }
+        }
+    }
+    None
+}
+
 /// Append inputs in linker order and track the same files for incremental builds.
 fn link(
     plan: &BuildPlan<'_>,
@@ -406,6 +427,7 @@ fn link(
         cmd.extend_from_slice(toolchain::link_flags());
     }
     cmd.extend_from_slice(&build.link_flags);
+    let external_start = inputs.len();
     inputs.extend(easypp_deps::system::link_inputs(
         &cmd[flags_start..],
         opts.cross.is_none(),
@@ -439,7 +461,17 @@ fn link(
         LinkKind::Shared(import) => import.as_slice(),
         LinkKind::Program(_) => &[],
     };
-    let needed = !up_to_date(opts, output, additional, &cmd, &inputs);
+    let needed =
+        check_freshness(opts, output, additional, &cmd, &inputs, None).is_none_or(|started| {
+            if let Some(dir) = changed_link_parent(&inputs[external_start..], started) {
+                opts.explain_rebuild(
+                    output,
+                    format_args!("library path changed: {}", dir.display()),
+                );
+                return true;
+            }
+            false
+        });
     if needed {
         ui::status("Linking", &output.display().to_string());
         run_step(

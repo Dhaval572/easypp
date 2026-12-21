@@ -309,6 +309,26 @@ fn discovers_libraries_added_to_an_explicit_linker_search_path() {
     assert!(!explain("-L sdk/lib").contains(provider));
 }
 
+fn external_archive(p: &Project, dir: &str, value: i32) {
+    p.write(
+        &format!("{dir}/value.c"),
+        &format!("int value(void) {{ return {value}; }}"),
+    );
+    for (program, args) in [
+        ("clang", &["-c", "value.c"][..]),
+        ("ar", &["rcs", "libexternal.a", "value.o"][..]),
+    ] {
+        assert!(
+            Command::new(program)
+                .args(args)
+                .current_dir(p.dir.join(dir))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
 #[test]
 fn relinks_when_external_archives_change_or_disappear() {
     let p = Project::temporary("external-link");
@@ -316,25 +336,6 @@ fn relinks_when_external_archives_change_or_disappear() {
         "src/bin/app.c",
         "#include <stdio.h>\nint value(void);\nint main(void) { printf(\"%d\\n\", value()); }\n",
     );
-    let archive = |value| {
-        p.write(
-            "sdk/value.c",
-            &format!("int value(void) {{ return {value}; }}"),
-        );
-        for (program, args) in [
-            ("clang", &["-c", "value.c"][..]),
-            ("ar", &["rcs", "libexternal.a", "value.o"][..]),
-        ] {
-            assert!(
-                Command::new(program)
-                    .args(args)
-                    .current_dir(p.dir.join("sdk"))
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
-    };
     p.write("driver.rsp", "-Wl,@link.rsp\n")
         .write("link.rsp", "-Lsdk @names.rsp\n")
         .write("names.rsp", "-lexternal\n");
@@ -364,17 +365,60 @@ fn relinks_when_external_archives_change_or_disappear() {
                 .output()
                 .unwrap()
         };
-        archive(11);
+        external_archive(&p, "sdk", 11);
         let first = run();
         assert_eq!(first.stdout, b"11\n", "{flags}: {}", text(&first));
         assert!(!text(&run()).contains("Linking"), "{flags}");
-        archive(42);
+        external_archive(&p, "sdk", 42);
         let changed = run();
         assert_eq!(changed.stdout, b"42\n", "{flags}: {}", text(&changed));
         assert!(!text(&changed).contains("Compiling"), "{flags}");
         assert!(!text(&run()).contains("Linking"), "{flags}");
         p.remove("sdk/libexternal.a");
         assert!(!run().status.success(), "{flags}");
+    }
+}
+
+#[test]
+fn relinks_when_a_parent_symlink_selects_an_older_sdk() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::temporary("sdk-symlink");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nint value(void);\nint main(void) { printf(\"%d\\n\", value()); }\n",
+    );
+    // Both versions and their library directories predate the first link.
+    external_archive(&p, "sdk/a/lib", 11);
+    external_archive(&p, "sdk/b/lib", 42);
+    let current = p.dir.join("sdk/current");
+    for flags in [
+        "sdk/current/lib/libexternal.a",
+        "-Lsdk/current/lib -lexternal",
+    ] {
+        for (sdk, expected) in [("a", "11\n"), ("b", "42\n")] {
+            symlink(sdk, &current).unwrap();
+            let run = || {
+                Command::new(easypp())
+                    .current_dir(&p.dir)
+                    .env("LDFLAGS", flags)
+                    .args(["run", "--release"])
+                    .output()
+                    .unwrap()
+            };
+            let output = run();
+            assert_eq!(
+                output.stdout,
+                expected.as_bytes(),
+                "{flags}: {}",
+                text(&output)
+            );
+            if sdk == "b" {
+                assert!(!text(&output).contains("Compiling"), "{flags}");
+            }
+            assert!(!text(&run()).contains("Linking"), "{flags}");
+            std::fs::remove_file(&current).unwrap();
+        }
     }
 }
 

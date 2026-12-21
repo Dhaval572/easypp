@@ -758,6 +758,8 @@ writes the runner into the CMake build tree, so re-export after adding tests.
 - The linker tracks explicit object and library paths and library candidates
   in directories supplied through `-L` or, for native builds, `LIBRARY_PATH`.
   This includes arguments passed through `-Wl,`, `-Xlinker` and response files.
+  Replacing a symlink such as `sdk/current` in a library path also triggers
+  a relink when the symlink is newer than the previous link step.
 - If you suspect a stale result after changing implicit toolchain search paths,
   replacing a sysroot, or adding nested headers referenced only through macros
   or external headers, run `easypp clean`. The checks use filesystem metadata.
