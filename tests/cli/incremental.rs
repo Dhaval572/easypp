@@ -393,20 +393,29 @@ fn relinks_when_a_linker_script_changes_or_disappears() {
         "src/bin/app.c",
         "#include <stdio.h>\nextern const unsigned char result[];\nint main(void) { printf(\"%u\\n\", (unsigned)result[0]); }\n",
     )
-    .write("flags.rsp", "-T 'layout file'\n");
+    .write("flags.rsp", "-T 'layout file'\n")
+    .write("root.ld", "/* INCLUDE missing */ INCLUDE part.ld\n")
+    .write("sdk/part.ld", "INCLUDE \"nested layout\"\n");
     for (flags, script) in [
         ("-T layout", "layout"),
         ("-Tlayout", "layout"),
         ("-Wl,--script=layout", "layout"),
         ("-Xlinker --script -Xlinker layout", "layout"),
         ("-Wl,@flags.rsp", "layout file"),
-        ("-Lsdk -Wl,-T,layout", "sdk/layout"),
+        ("-Lsdk -Lbackup -Wl,-T,layout", "sdk/layout"),
+        ("-Lsdk -Wl,-T,root.ld", "sdk/nested layout"),
     ] {
         let run = || run_with_link_flags(&p, flags);
-        for value in [11, 42] {
-            p.write(script, &format!(
+        let layout = |value| {
+            format!(
                 "SECTIONS {{ .custom : {{ result = .; BYTE({value}) }} }} INSERT AFTER .rodata;\n"
-            ));
+            )
+        };
+        if script == "sdk/layout" {
+            p.write("backup/layout", &layout(7));
+        }
+        for value in [11, 42] {
+            p.write(script, &layout(value));
             let out = run();
             assert!(out.status.success(), "{flags}: {}", text(&out));
             assert_eq!(
@@ -426,6 +435,12 @@ fn relinks_when_a_linker_script_changes_or_disappears() {
             );
         }
         p.remove(script);
+        if script == "sdk/layout" {
+            // The new first match is older than the executable.
+            let fallback = run();
+            assert_eq!(fallback.stdout, b"7\n", "{flags}: {}", text(&fallback));
+            p.remove("backup/layout");
+        }
         assert!(!run().status.success(), "{flags}");
     }
 }
@@ -435,7 +450,7 @@ fn relinks_when_the_export_map_changes() {
     let p = Project::temporary("version-script");
     p.write(
         "src/bin/app.c",
-        "#include <dlfcn.h>\n#include <stdio.h>\nint answer(void) { return 11; }\nint main(void) { puts(dlsym(NULL, \"answer\") ? \"public\" : \"hidden\"); }\n",
+        "#include <dlfcn.h>\n#include <stdio.h>\nvoid INCLUDE(void) {}\nint answer(void) { return 11; }\nint main(void) { puts(dlsym(NULL, \"answer\") ? \"public\" : \"hidden\"); }\n",
     );
     for flags in [
         "-rdynamic -Wl,--version-script=exports.map -ldl",
@@ -445,7 +460,8 @@ fn relinks_when_the_export_map_changes() {
         p.write("exports.map", "{ global: answer; local: *; };\n");
         let out = run();
         assert_eq!(out.stdout, b"public\n", "{flags}: {}", text(&out));
-        p.write("exports.map", "{ global: main; local: *; };\n");
+        // INCLUDE here is an exported symbol, not a linker script directive.
+        p.write("exports.map", "{ global: INCLUDE; main; local: *; };\n");
         let changed = run();
         assert_eq!(changed.stdout, b"hidden\n", "{flags}: {}", text(&changed));
         assert!(!text(&changed).contains("Compiling"));

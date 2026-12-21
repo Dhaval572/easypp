@@ -15,6 +15,7 @@
 //! the linker drops unnecessary shared libraries with `--as-needed`.
 
 mod discovery;
+mod scripts;
 
 use self::discovery::query_pkg_flags;
 pub use self::discovery::{Package, Snapshot, package_metadata, watched_packages};
@@ -1139,6 +1140,7 @@ enum LinkInput<'a> {
     Search(&'a Path),
     Library(&'a str),
     Script(&'a str),
+    VersionScript(&'a str),
     File(&'a str),
 }
 
@@ -1151,7 +1153,8 @@ fn linker_arguments(flags: &[String]) -> impl Iterator<Item = LinkInput<'_>> {
                 .split_once('=')
                 .map_or((arg, None), |(key, value)| (key, Some(value)));
             let item = match option {
-                "--script" | "--version-script" | "--default-script" => {
+                "--version-script" => LinkInput::VersionScript(value.or_else(|| flags.next())?),
+                "--script" | "--default-script" => {
                     LinkInput::Script(value.or_else(|| flags.next())?)
                 }
                 "--library-path" => LinkInput::Search(Path::new(value.or_else(|| flags.next())?)),
@@ -1207,7 +1210,7 @@ pub fn dll_search_dirs(flags: &[String]) -> Vec<PathBuf> {
                 };
                 parent
             }
-            LinkInput::Library(_) | LinkInput::Script(_) => continue,
+            LinkInput::Library(_) | LinkInput::Script(_) | LinkInput::VersionScript(_) => continue,
         };
         if let Some(prefix) = dir.parent()
             && dir.file_name().is_some_and(|name| {
@@ -1229,6 +1232,7 @@ pub fn link_inputs(flags: &[String], native: bool) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut names = Vec::new();
     let mut scripts = Vec::new();
+    let mut version_scripts = Vec::new();
     for arg in linker_arguments(&flags) {
         match arg {
             LinkInput::File(file)
@@ -1239,9 +1243,10 @@ pub fn link_inputs(flags: &[String], native: bool) -> Vec<PathBuf> {
                 inputs.push(PathBuf::from(file))
             }
             LinkInput::File(path) if path.ends_with(".ld") || path.ends_with(".lds") => {
-                scripts.push(path);
+                scripts.push(PathBuf::from(path));
             }
-            LinkInput::Script(path) => scripts.push(path),
+            LinkInput::Script(path) => scripts.push(PathBuf::from(path)),
+            LinkInput::VersionScript(path) => version_scripts.push(PathBuf::from(path)),
             LinkInput::File(_) => (),
             LinkInput::Search(dir) => dirs.push(dir.to_owned()),
             LinkInput::Library(name) => {
@@ -1262,22 +1267,15 @@ pub fn link_inputs(flags: &[String], native: bool) -> Vec<PathBuf> {
         }
     }
     if native
-        && (!names.is_empty() || !scripts.is_empty())
+        && (!names.is_empty() || !scripts.is_empty() || !version_scripts.is_empty())
         && let Some(paths) = std::env::var_os("LIBRARY_PATH")
     {
         dirs.extend(std::env::split_paths(&paths));
     }
-    for script in scripts {
-        let path = Path::new(script);
-        // GNU ld can resolve a relative script through the library search path.
-        // Keep a missing path as an input so removing it retries the linker.
-        if path.is_relative() && !path.is_file() && dirs.iter().any(|dir| dir.join(path).is_file())
-        {
-            inputs.push(PathBuf::from("."));
-            names.push(script.to_owned());
-        } else {
-            inputs.push(path.to_owned());
-        }
+    scripts::add_inputs(scripts, &dirs, &mut inputs);
+    for map in version_scripts {
+        let path = scripts::resolve(map, &dirs, &mut inputs);
+        inputs.push(path);
     }
     if !names.is_empty() {
         for dir in dirs {
@@ -1306,7 +1304,7 @@ fn declared_library_names(flags: &[String]) -> Vec<String> {
                 None => (!name.is_empty()).then_some(name),
             },
             LinkInput::File(path) => library_artifact_name(path),
-            LinkInput::Search(_) | LinkInput::Script(_) => None,
+            LinkInput::Search(_) | LinkInput::Script(_) | LinkInput::VersionScript(_) => None,
         };
         if let Some(name) = name {
             push_unique(&mut names, name.to_owned());
