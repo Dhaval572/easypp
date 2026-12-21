@@ -1,6 +1,53 @@
 use super::support::*;
 
 #[test]
+fn nested_response_files_cannot_override_a_package_abi() {
+    let p = Project::temporary("response-abi");
+    p.write("src/bin/main.cpp", "#include <choicesdk/codec.h>\nint main() {}\n")
+        .write("sdk/include/choicesdk/codec.h", "")
+        .write(
+            "sdk/pc/choicesdk.pc",
+            "Name: choicesdk\nDescription: enum ABI\nVersion: 1\nCflags: -I${pcfiledir}/../include -fshort-enums\n",
+        )
+        .write("outer.rsp", "@\"inner flags.rsp\"\n");
+    for (variable, value, origin) in [
+        ("CXXFLAGS", "@outer.rsp", "environment"),
+        ("CPPFLAGS", "@outer.rsp", "environment"),
+        ("CXX", "clang++ @outer.rsp", "compiler arguments"),
+    ] {
+        let build = || {
+            Command::new(easypp())
+                .current_dir(&p.dir)
+                .env("PKG_CONFIG_PATH", p.dir.join("sdk/pc"))
+                .env("CXX", "clang++")
+                .env_remove("CPPFLAGS")
+                .env_remove("CXXFLAGS")
+                .env(variable, value)
+                .args(["build", "--release"])
+                .output()
+                .unwrap()
+        };
+        p.write("inner flags.rsp", "-fshort-enums\n");
+        let matching = build();
+        assert!(matching.status.success(), "{variable}: {}", text(&matching));
+        p.write("inner flags.rsp", "-fno-short-enums\n");
+        let conflict = build();
+        let message = text(&conflict);
+        assert!(!conflict.status.success(), "{variable}: {message}");
+        for expected in [
+            "incompatible ABI settings",
+            "choicesdk",
+            "-fshort-enums",
+            "-fno-short-enums",
+            origin,
+        ] {
+            assert!(message.contains(expected), "{variable}: {message}");
+        }
+        assert!(!message.contains("Compiling"), "{variable}: {message}");
+    }
+}
+
+#[test]
 fn configured_include_root_resolves_the_owning_library() {
     let p = Project::temporary("configured-include-root");
     p.write(".env", "CPPFLAGS=-I src/libs/port/include\n")

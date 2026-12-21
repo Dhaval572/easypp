@@ -293,7 +293,8 @@ implementation uses the SDK. Easypp forwards package settings for enum size
 (`-fshort-enums`), `wchar_t` size (`-fshort-wchar`), structure packing
 (`-fpack-struct`, including values 1, 2, 4, 8 and 16), their negative forms
 and `-D_GLIBCXX_USE_CXX11_ABI=0` or `=1`. It reports conflicts between these
-requirements and explicit compiler, environment or per-source options.
+requirements and explicit compiler, environment or per-source options,
+including options in nested compiler response files.
 If a package selects a libstdc++ ABI, undefining its macro with `-U` also
 counts as a conflict. Both `-DNAME` and `-D NAME` spellings are checked.
 Keep other ABI settings consistent across the project and its consumers.

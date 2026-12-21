@@ -77,7 +77,9 @@ impl Requirements {
         flags: impl IntoIterator<Item = &'a String>,
         origin: &str,
     ) -> Result<(), String> {
-        let mut flags = flags.into_iter();
+        let flags: Vec<_> = flags.into_iter().cloned().collect();
+        let expanded = toolchain::expanded_compile_flags(&flags);
+        let mut flags = expanded.iter();
         while let Some(flag) = flags.next() {
             let joined;
             let flag = match flag.as_str() {

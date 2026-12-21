@@ -133,6 +133,19 @@ flags = ["-U_GLIBCXX_USE_CXX11_ABI"]
     )
 
 
+def response_override(root):
+    short_enum(root)
+    write(root / "options.rsp", "@layout.rsp\n")
+    write(root / "layout.rsp", "-fno-short-enums\n")
+    write(
+        root / "easypp.conf",
+        """[[compile]]
+path = "src/libs/api/api.cpp"
+flags = ["@options.rsp"]
+""",
+    )
+
+
 def conflicting_abi(root):
     short_enum(root)
     write(root / "sdk/include/othersdk/other.h", "")
@@ -281,6 +294,12 @@ REJECTIONS = {
         "-D_GLIBCXX_USE_CXX11_ABI=0",
         "-U_GLIBCXX_USE_CXX11_ABI",
     ),
+    response_override: (
+        "incompatible ABI settings",
+        "api.cpp",
+        "-fshort-enums",
+        "-fno-short-enums",
+    ),
     conflicting_abi: (
         "incompatible ABI settings",
         "probesdk",
@@ -384,6 +403,7 @@ CASES = {
         short_enum,
         string_abi,
         undefine_abi,
+        response_override,
         conflicting_abi,
         client_override,
         macro_header,
