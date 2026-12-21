@@ -78,10 +78,14 @@ impl Destination {
         }
         generated::ensure_directory(&prefix)?;
         let record = prefix.join(RECORD);
-        let mut manifest: Manifest = if !self.staged && regular_file(&record)? {
-            serde_json::from_reader(File::open(&record)?)?
+        let (mut manifest, original_record) = if !self.staged && regular_file(&record)? {
+            // Parse and fingerprint the same bytes even if another checkout
+            // updates the shared manifest during staging.
+            let contents = generated::read_text(&record)?;
+            let digest = generated::digest_file(contents.as_bytes())?;
+            (serde_json::from_str(&contents)?, Some(digest))
         } else {
-            Manifest::new()
+            (Manifest::new(), None)
         };
         let work = tempfile::tempdir_in(&prefix)?;
         let mut changes = Vec::new();
@@ -96,19 +100,22 @@ impl Destination {
                         target.display()
                     )));
                 }
+                let original = exists.then(|| generated::digest(&target)).transpose()?;
                 let copy = work.path().join("new").join(relative);
                 fs::create_dir_all(copy.parent().unwrap())?;
                 // Two different project paths can alias on a case-insensitive volume.
                 let mut file = File::create_new(&copy)?;
                 write(&mut file)?;
                 drop(file);
+                let digest = generated::digest(&copy)?;
                 if !self.staged {
-                    manifest.insert(
-                        relative.to_owned(),
-                        (root.to_owned(), generated::digest(&copy)?),
-                    );
+                    manifest.insert(relative.to_owned(), (root.to_owned(), digest.clone()));
                 }
-                changes.push((target, Some(copy)));
+                changes.push(Change {
+                    target,
+                    original,
+                    replacement: Some((copy, digest)),
+                });
                 Ok(())
             };
         for (path, src) in files {
@@ -140,7 +147,11 @@ impl Destination {
                         ui::warn(&format!("keeping modified file {}", path.display()));
                         continue;
                     }
-                    changes.push((path, None));
+                    changes.push(Change {
+                        target: path,
+                        original: Some(digest.clone()),
+                        replacement: None,
+                    });
                 }
                 retired.push(relative.clone());
             }
@@ -150,14 +161,20 @@ impl Destination {
         }
         let count = changes.len();
         if !self.staged {
-            if manifest.is_empty() {
-                if regular_file(&record)? {
-                    changes.push((record, None));
-                }
+            let replacement = if manifest.is_empty() {
+                None
             } else {
                 let copy = work.path().join("manifest");
                 serde_json::to_writer(File::create_new(&copy)?, &manifest)?;
-                changes.push((record, Some(copy)));
+                let digest = generated::digest(&copy)?;
+                Some((copy, digest))
+            };
+            if original_record.is_some() || replacement.is_some() {
+                changes.push(Change {
+                    target: record,
+                    original: original_record,
+                    replacement,
+                });
             }
         }
         publish(work, changes, cancelled)?;
@@ -232,42 +249,122 @@ fn check_cancelled(cancelled: &impl Fn() -> bool) -> io::Result<()> {
     Ok(())
 }
 
+struct Change {
+    target: PathBuf,
+    original: Option<String>,
+    replacement: Option<(PathBuf, String)>,
+}
+
+// The work directory owns staged files and backups, including when a
+// competing writer prevents a restore. Never replace a newly created file.
+fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    let mut file = tempfile::TempPath::try_from_path(from)?;
+    file.disable_cleanup(true);
+    file.persist_noclobber(to).map_err(|e| {
+        io::Error::new(
+            e.error.kind(),
+            format!("cannot publish {}: {}", to.display(), e.error),
+        )
+    })
+}
+
+struct Undo {
+    target: PathBuf,
+    backup: Option<PathBuf>,
+    installed: Option<String>,
+}
+
+fn move_existing(path: &Path, backup: &Path) -> io::Result<()> {
+    if !regular_file(path)? {
+        return Err(io::Error::other(format!(
+            "{} disappeared during installation",
+            path.display()
+        )));
+    }
+    fs::rename(path, backup)
+}
+
+fn check_moved(path: &Path, expected: &str, target: &Path) -> io::Result<()> {
+    if generated::digest(path)? != expected {
+        return Err(io::Error::other(format!(
+            "{} changed during installation",
+            target.display()
+        )));
+    }
+    Ok(())
+}
+
+impl Undo {
+    fn restore(self, discarded: &Path) -> io::Result<()> {
+        generated::ensure_directory(self.target.parent().unwrap())?;
+        if let Some(expected) = self.installed {
+            // Move first so an edit between a digest check and an unlink
+            // cannot be discarded. Keep both versions on a conflict.
+            move_existing(&self.target, discarded)?;
+            if let Err(error) = check_moved(discarded, &expected, &self.target) {
+                move_new(discarded, &self.target)?;
+                return Err(error);
+            }
+        }
+        if let Some(old) = self.backup {
+            move_new(&old, &self.target)?;
+        }
+        Ok(())
+    }
+}
+
 fn publish(
     work: tempfile::TempDir,
-    changes: Vec<(PathBuf, Option<PathBuf>)>,
+    changes: Vec<Change>,
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<()> {
     let mut undo = Vec::new();
     let result = (|| {
-        for (path, copy) in changes {
+        for Change {
+            target,
+            original,
+            replacement,
+        } in changes
+        {
             check_cancelled(cancelled)?;
-            generated::ensure_directory(path.parent().unwrap())?;
-            let backup = if regular_file(&path)? {
+            generated::ensure_directory(target.parent().unwrap())?;
+            let backup = if original.is_some() {
                 let old = work.path().join(undo.len().to_string());
-                fs::rename(&path, &old)?;
+                move_existing(&target, &old)?;
                 Some(old)
             } else {
                 None
             };
-            undo.push((path.clone(), backup));
-            if let Some(copy) = copy {
-                fs::rename(copy, &path)?;
+            undo.push(Undo {
+                target,
+                backup,
+                installed: None,
+            });
+            let step = undo.last_mut().unwrap();
+            // Check the file actually moved, including obsolete files and the
+            // manifest. A failed check must also put the moved file back.
+            if let (Some(old), Some(expected)) = (&step.backup, original) {
+                check_moved(old, &expected, &step.target)?;
+            }
+            if let Some((copy, digest)) = replacement {
+                move_new(&copy, &step.target)?;
+                step.installed = Some(digest);
             }
         }
         check_cancelled(cancelled)
     })();
     if let Err(error) = result {
-        let mut restored = true;
-        for (path, backup) in undo.into_iter().rev() {
-            if let Some(old) = backup {
-                restored &= fs::rename(old, path).is_ok();
-            } else if let Err(e) = generated::remove_file(&path) {
-                restored &= e.kind() == ErrorKind::NotFound;
+        let mut failures = Vec::new();
+        for (index, step) in undo.into_iter().enumerate().rev() {
+            let discarded = work.path().join(format!("discard-{index}"));
+            if let Err(cause) = step.restore(&discarded) {
+                failures.push(cause.to_string());
             }
         }
-        if !restored {
+        if !failures.is_empty() {
             return Err(io::Error::other(format!(
-                "{error}. Backups kept in {}",
+                "{error}. Rollback failed: {}. Backups kept in {}",
+                failures.join(", "),
                 work.keep().display()
             )));
         }
@@ -396,6 +493,117 @@ mod tests {
     }
 
     #[test]
+    fn new_file_appearing_after_staging_is_never_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dest = Destination {
+            prefix: None,
+            staged: false,
+        };
+        let target = root.join("install/share/message");
+        let metadata = BTreeMap::from([(PathBuf::from("share/message"), "new".into())]);
+        let staged = Cell::new(false);
+        let result = dest.update(&root, &BTreeMap::new(), &metadata, false, &|| {
+            if staged.replace(true) && !target.exists() {
+                fs::create_dir_all(target.parent().unwrap()).unwrap();
+                fs::write(&target, "other program").unwrap();
+            }
+            false
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"other program");
+        assert!(!root.join("install").join(RECORD).exists());
+    }
+
+    #[test]
+    fn uninstall_keeps_a_file_edited_after_the_manifest_check() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dest = Destination {
+            prefix: None,
+            staged: false,
+        };
+        let target = root.join("install/share/message");
+        let metadata = BTreeMap::from([(PathBuf::from("share/message"), "old".into())]);
+        dest.update(&root, &BTreeMap::new(), &metadata, false, &|| false)
+            .unwrap();
+        let edited = Cell::new(false);
+        let result = dest.update(&root, &BTreeMap::new(), &BTreeMap::new(), true, &|| {
+            if !edited.replace(true) {
+                fs::write(&target, "local edit").unwrap();
+            }
+            false
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(target).unwrap(), b"local edit");
+        assert!(root.join("install").join(RECORD).exists());
+    }
+
+    #[test]
+    fn concurrent_install_cannot_overwrite_a_newer_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let prefix = root.join("install");
+        let dest = Destination {
+            prefix: Some(prefix.clone()),
+            staged: false,
+        };
+        let files = BTreeMap::new();
+        let entry = |name| BTreeMap::from([(PathBuf::from(name), "data".to_owned())]);
+        let second = root.join("second");
+        dest.update(&second, &files, &entry("share/existing"), false, &|| false)
+            .unwrap();
+        let result = dest.update(&root, &files, &entry("share/first"), false, &|| {
+            if prefix.join("share/first").is_file() {
+                dest.update(&second, &files, &entry("share/second"), false, &|| false)
+                    .unwrap();
+            }
+            false
+        });
+        assert!(result.unwrap_err().to_string().contains(RECORD));
+        assert!(!prefix.join("share/first").exists());
+        assert_eq!(fs::read(prefix.join("share/second")).unwrap(), b"data");
+        // Both files from the other checkout must still be tracked.
+        assert_eq!(
+            dest.update(&second, &files, &BTreeMap::new(), true, &|| false)
+                .unwrap(),
+            2
+        );
+        assert!(!prefix.join("share/existing").exists());
+        assert!(!prefix.join("share/second").exists());
+    }
+
+    #[test]
+    fn interrupted_upgrade_keeps_post_publication_edits_and_backups() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dest = Destination {
+            prefix: None,
+            staged: false,
+        };
+        let target = root.join("install/share/message");
+        let install = |text: &str, cancel: &dyn Fn() -> bool| {
+            let metadata = BTreeMap::from([(PathBuf::from("share/message"), text.to_owned())]);
+            dest.update(&root, &BTreeMap::new(), &metadata, true, &cancel)
+        };
+        install("before", &|| false).unwrap();
+        let error = install("after", &|| {
+            if fs::read(&target).unwrap() == b"after" {
+                fs::write(&target, "local edit").unwrap();
+                return true;
+            }
+            false
+        })
+        .unwrap_err();
+        assert_eq!(fs::read(&target).unwrap(), b"local edit");
+        let error = error.to_string();
+        let (_, backups) = error.split_once("Backups kept in ").unwrap();
+        assert!(fs::read_dir(backups).unwrap().any(|entry| {
+            fs::read(entry.unwrap().path()).is_ok_and(|bytes| bytes == b"before")
+        }));
+    }
+
+    #[test]
     fn interrupted_publication_restores_previous_files() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -406,7 +614,12 @@ mod tests {
         fs::write(&new, "replacement").unwrap();
         let started = Cell::new(false);
         let cancelled = || started.replace(true);
-        assert!(publish(work, vec![(old.clone(), Some(new))], &cancelled).is_err());
+        let change = Change {
+            target: old.clone(),
+            original: Some(generated::digest(&old).unwrap()),
+            replacement: Some((new.clone(), generated::digest(&new).unwrap())),
+        };
+        assert!(publish(work, vec![change], &cancelled).is_err());
         assert_eq!(fs::read(old).unwrap(), b"previous");
         assert!(destination(&root, Path::new("share/../../outside")).is_err());
         #[cfg(unix)]

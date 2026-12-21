@@ -102,7 +102,7 @@ pub fn digest(path: &Path) -> io::Result<String> {
     digest_file(open_regular(path)?)
 }
 
-pub fn digest_file(mut file: std::fs::File) -> io::Result<String> {
+pub fn digest_file(mut file: impl io::Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
     io::copy(&mut file, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))

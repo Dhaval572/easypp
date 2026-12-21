@@ -1275,6 +1275,12 @@ If two selected DLLs have the same filename, Easypp installs one copy when
 their contents match. Otherwise, it stops before writing the folder and
 reports both paths.
 
+On macOS and Windows, Easypp stages files before updating the destination.
+If a file appears unexpectedly or its contents change during the update,
+Easypp stops and tries to roll back. If it finds a local edit during rollback,
+it keeps the edit and reports where to find the backups. Inspect that folder
+before retrying. These hosts do not use the Linux crash recovery journal.
+
 Check warnings for missing libraries before moving the folder. The host
 supplies system libraries. macOS frameworks and plugins loaded by name at
 runtime may need separate setup.
