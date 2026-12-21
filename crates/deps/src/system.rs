@@ -1138,6 +1138,7 @@ pub(crate) fn library_artifact_name(path: &str) -> Option<&str> {
 enum LinkInput<'a> {
     Search(&'a Path),
     Library(&'a str),
+    Script(&'a str),
     File(&'a str),
 }
 
@@ -1145,22 +1146,31 @@ fn linker_arguments(flags: &[String]) -> impl Iterator<Item = LinkInput<'_>> {
     let mut flags = flags.iter().map(String::as_str);
     std::iter::from_fn(move || {
         loop {
-            let item = match flags.next()? {
-                "-L" | "--library-path" => LinkInput::Search(Path::new(flags.next()?)),
-                "-l" | "--library" => LinkInput::Library(flags.next()?),
-                "-F" | "-R" | "-T" | "-u" | "-framework" | "-Xlinker" | "-o" | "-rpath"
-                | "--rpath" | "-rpath-link" | "--rpath-link" | "-soname" | "--soname"
-                | "-install_name" | "--out-implib" | "-Map" => {
-                    flags.next()?;
+            let arg = flags.next()?;
+            let (option, value) = arg
+                .split_once('=')
+                .map_or((arg, None), |(key, value)| (key, Some(value)));
+            let item = match option {
+                "--script" | "--version-script" | "--default-script" => {
+                    LinkInput::Script(value.or_else(|| flags.next())?)
+                }
+                "--library-path" => LinkInput::Search(Path::new(value.or_else(|| flags.next())?)),
+                "--library" => LinkInput::Library(value.or_else(|| flags.next())?),
+                // Section address options also start with -T.
+                "-Ttext" | "-Tdata" | "-Tbss" | "-Ttext-segment" | "-Trodata-segment"
+                | "-Tldata-segment" | "-F" | "-R" | "-u" | "-framework" | "-Xlinker" | "-o"
+                | "-rpath" | "--rpath" | "-rpath-link" | "--rpath-link" | "-soname"
+                | "--soname" | "-install_name" | "--out-implib" | "-Map" => {
+                    value.or_else(|| flags.next())?;
                     continue;
                 }
-                arg if let Some(dir) = arg.strip_prefix("--library-path=") => {
-                    LinkInput::Search(Path::new(dir))
-                }
-                arg if let Some(name) = arg.strip_prefix("--library=") => LinkInput::Library(name),
-                arg if arg.starts_with("-L") => LinkInput::Search(Path::new(&arg[2..])),
-                arg if arg.starts_with("-l") => LinkInput::Library(&arg[2..]),
-                arg if !arg.starts_with('-') => LinkInput::File(arg),
+                "-T" | "-dT" if value.is_none() => LinkInput::Script(flags.next()?),
+                "-L" if value.is_none() => LinkInput::Search(Path::new(flags.next()?)),
+                "-l" if value.is_none() => LinkInput::Library(flags.next()?),
+                _ if arg.starts_with("-T") => LinkInput::Script(&arg[2..]),
+                _ if arg.starts_with("-L") => LinkInput::Search(Path::new(&arg[2..])),
+                _ if arg.starts_with("-l") => LinkInput::Library(&arg[2..]),
+                _ if !arg.starts_with('-') => LinkInput::File(arg),
                 _ => continue,
             };
             return Some(item);
@@ -1197,7 +1207,7 @@ pub fn dll_search_dirs(flags: &[String]) -> Vec<PathBuf> {
                 };
                 parent
             }
-            LinkInput::Library(_) => continue,
+            LinkInput::Library(_) | LinkInput::Script(_) => continue,
         };
         if let Some(prefix) = dir.parent()
             && dir.file_name().is_some_and(|name| {
@@ -1218,6 +1228,7 @@ pub fn link_inputs(flags: &[String], native: bool) -> Vec<PathBuf> {
     let mut inputs = Vec::new();
     let mut dirs = Vec::new();
     let mut names = Vec::new();
+    let mut scripts = Vec::new();
     for arg in linker_arguments(&flags) {
         match arg {
             LinkInput::File(file)
@@ -1227,6 +1238,10 @@ pub fn link_inputs(flags: &[String], native: bool) -> Vec<PathBuf> {
             {
                 inputs.push(PathBuf::from(file))
             }
+            LinkInput::File(path) if path.ends_with(".ld") || path.ends_with(".lds") => {
+                scripts.push(path);
+            }
+            LinkInput::Script(path) => scripts.push(path),
             LinkInput::File(_) => (),
             LinkInput::Search(dir) => dirs.push(dir.to_owned()),
             LinkInput::Library(name) => {
@@ -1246,10 +1261,25 @@ pub fn link_inputs(flags: &[String], native: bool) -> Vec<PathBuf> {
             }
         }
     }
-    if !names.is_empty() {
-        if native && let Some(paths) = std::env::var_os("LIBRARY_PATH") {
-            dirs.extend(std::env::split_paths(&paths));
+    if native
+        && (!names.is_empty() || !scripts.is_empty())
+        && let Some(paths) = std::env::var_os("LIBRARY_PATH")
+    {
+        dirs.extend(std::env::split_paths(&paths));
+    }
+    for script in scripts {
+        let path = Path::new(script);
+        // GNU ld can resolve a relative script through the library search path.
+        // Keep a missing path as an input so removing it retries the linker.
+        if path.is_relative() && !path.is_file() && dirs.iter().any(|dir| dir.join(path).is_file())
+        {
+            inputs.push(PathBuf::from("."));
+            names.push(script.to_owned());
+        } else {
+            inputs.push(path.to_owned());
         }
+    }
+    if !names.is_empty() {
         for dir in dirs {
             let parent = dir
                 .ancestors()
@@ -1276,7 +1306,7 @@ fn declared_library_names(flags: &[String]) -> Vec<String> {
                 None => (!name.is_empty()).then_some(name),
             },
             LinkInput::File(path) => library_artifact_name(path),
-            LinkInput::Search(_) => None,
+            LinkInput::Search(_) | LinkInput::Script(_) => None,
         };
         if let Some(name) = name {
             push_unique(&mut names, name.to_owned());
@@ -1391,6 +1421,34 @@ mod tests {
             declared_library_names(&flags.map(str::to_owned)),
             ["codec", "decoder", "vendor", "plug"]
         );
+    }
+
+    #[test]
+    fn distinguishes_linker_scripts_from_addresses_and_output_files() {
+        let flags = [
+            "-Wl,-Ttext=0x10000,-Tdata,0x20000,-Tbss=0x30000",
+            "-Wl,-Ttext-segment=0x40000,-Map,output.ld",
+            "-Wl,--default-script=default",
+            "-Ttextual",
+            "values.ld",
+            "memory.lds",
+            "--version-script",
+            "symbols.lib",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            link_inputs(&flags, false),
+            [
+                "default",
+                "textual",
+                "values.ld",
+                "memory.lds",
+                "symbols.lib"
+            ]
+            .map(PathBuf::from)
+        );
+        assert!(dll_search_dirs(&flags).is_empty());
+        assert!(declared_library_names(&flags).is_empty());
     }
 
     #[test]

@@ -377,6 +377,87 @@ fn external_archive(p: &Project, dir: &str, value: i32) {
     }
 }
 
+fn run_with_link_flags(project: &Project, flags: &str) -> std::process::Output {
+    Command::new(easypp())
+        .current_dir(&project.dir)
+        .env("LDFLAGS", flags)
+        .args(["run", "--release"])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn relinks_when_a_linker_script_changes_or_disappears() {
+    let p = Project::temporary("linker-script");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nextern const unsigned char result[];\nint main(void) { printf(\"%u\\n\", (unsigned)result[0]); }\n",
+    )
+    .write("flags.rsp", "-T 'layout file'\n");
+    for (flags, script) in [
+        ("-T layout", "layout"),
+        ("-Tlayout", "layout"),
+        ("-Wl,--script=layout", "layout"),
+        ("-Xlinker --script -Xlinker layout", "layout"),
+        ("-Wl,@flags.rsp", "layout file"),
+        ("-Lsdk -Wl,-T,layout", "sdk/layout"),
+    ] {
+        let run = || run_with_link_flags(&p, flags);
+        for value in [11, 42] {
+            p.write(script, &format!(
+                "SECTIONS {{ .custom : {{ result = .; BYTE({value}) }} }} INSERT AFTER .rodata;\n"
+            ));
+            let out = run();
+            assert!(out.status.success(), "{flags}: {}", text(&out));
+            assert_eq!(
+                out.stdout,
+                format!("{value}\n").as_bytes(),
+                "{flags}: {}",
+                text(&out)
+            );
+            if value == 42 {
+                assert!(!text(&out).contains("Compiling"), "{flags}");
+            }
+            let warm = run();
+            assert!(
+                warm.status.success() && !text(&warm).contains("Linking"),
+                "{flags}: {}",
+                text(&warm)
+            );
+        }
+        p.remove(script);
+        assert!(!run().status.success(), "{flags}");
+    }
+}
+
+#[test]
+fn relinks_when_the_export_map_changes() {
+    let p = Project::temporary("version-script");
+    p.write(
+        "src/bin/app.c",
+        "#include <dlfcn.h>\n#include <stdio.h>\nint answer(void) { return 11; }\nint main(void) { puts(dlsym(NULL, \"answer\") ? \"public\" : \"hidden\"); }\n",
+    );
+    for flags in [
+        "-rdynamic -Wl,--version-script=exports.map -ldl",
+        "-rdynamic -Wl,--version-script,exports.map -ldl",
+    ] {
+        let run = || run_with_link_flags(&p, flags);
+        p.write("exports.map", "{ global: answer; local: *; };\n");
+        let out = run();
+        assert_eq!(out.stdout, b"public\n", "{flags}: {}", text(&out));
+        p.write("exports.map", "{ global: main; local: *; };\n");
+        let changed = run();
+        assert_eq!(changed.stdout, b"hidden\n", "{flags}: {}", text(&changed));
+        assert!(!text(&changed).contains("Compiling"));
+        let warm = run();
+        assert!(
+            warm.status.success() && !text(&warm).contains("Linking"),
+            "{}",
+            text(&warm)
+        );
+    }
+}
+
 #[test]
 fn relinks_when_external_archives_change_or_disappear() {
     let p = Project::temporary("external-link");
