@@ -108,17 +108,37 @@ pub fn executable_in_path(program: &str) -> Option<PathBuf> {
         .and_then(|path| std::path::absolute(path).ok())
 }
 
-/// Resolve a compiler driver without picking a ccache or sccache masquerade.
-/// Some distributions put compiler-named cache symlinks earlier on PATH.
-/// An explicit path is the caller's own choice: it is kept verbatim, so a
-/// wrapper keeps being invoked through the name that was asked for, and is
-/// accepted only when it is an executable file.
+/// Preserve explicit executable paths, including intentional wrappers.
+/// For bare compiler names, bypass cache symlinks for the module scanner
+/// while keeping the driver spelling (clang++ can be a symlink to clang).
 pub fn compiler_in_path(program: &str) -> Option<PathBuf> {
     let path = Path::new(program);
     if path.components().count() > 1 {
         return executable_file(path);
     }
-    find_compiler(program, &std::env::var_os("PATH")?)
+    let driver = executable_in_path(program)?;
+    if let Ok(resolved) = driver.canonicalize()
+        && let Some(cache) = compiler_cache(&resolved)
+    {
+        return cached_driver(path, cache);
+    }
+    Some(driver)
+}
+
+fn compiler_cache(path: &Path) -> Option<&str> {
+    path.file_name()?
+        .to_str()
+        .filter(|name| matches!(*name, "ccache" | "sccache"))
+}
+
+fn cached_driver(program: &Path, cache: &str) -> Option<PathBuf> {
+    let name = program.file_name()?.to_str()?;
+    let paths = (cache == "ccache")
+        .then(|| std::env::var_os("CCACHE_PATH"))
+        .flatten()
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("PATH"))?;
+    find_compiler(name, &paths)
 }
 
 fn find_compiler(program: &str, paths: &OsStr) -> Option<PathBuf> {
@@ -126,14 +146,7 @@ fn find_compiler(program: &str, paths: &OsStr) -> Option<PathBuf> {
         let path = executable_file(&dir.join(program))?;
         let path = std::path::absolute(path).ok()?;
         let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if matches!(
-            canonical.file_name().and_then(OsStr::to_str),
-            Some("ccache" | "sccache")
-        ) {
-            None
-        } else {
-            Some(path)
-        }
+        compiler_cache(&canonical).is_none().then_some(path)
     })
 }
 
@@ -164,11 +177,23 @@ pub fn program_path(program: &OsStr) -> Option<PathBuf> {
 pub fn program_identity(program: impl AsRef<OsStr>) -> String {
     let program = program.as_ref();
     let path = program_path(program);
-    format!(
+    let mut identity = format!(
         "{} {path:?} {}",
         program.to_string_lossy(),
         file_stamp(path.as_deref())
-    )
+    );
+    // A distribution can install clang or gcc as a link to a cache. The
+    // launcher stays unchanged when the compiler behind it is upgraded.
+    if let Some(cache) = path.as_deref().and_then(compiler_cache)
+        && Path::new(program).file_name() != Some(OsStr::new(cache))
+    {
+        let driver = cached_driver(Path::new(program), cache);
+        identity.push_str(&format!(
+            " driver={driver:?} {}",
+            file_stamp(driver.as_deref())
+        ));
+    }
+    identity
 }
 
 /// Copying or restoring a file can preserve its mtime. Unix ctime still
@@ -234,7 +259,9 @@ mod tests {
             let binary = dir.join(name);
             fs::write(&binary, "").unwrap();
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-            symlink(name, dir.join("clang++")).unwrap();
+            let explicit = dir.join("clang++");
+            symlink(name, &explicit).unwrap();
+            assert_eq!(compiler_in_path(explicit.to_str().unwrap()), Some(explicit));
         }
         let paths = std::env::join_paths(&dirs).unwrap();
         assert_eq!(

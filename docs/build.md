@@ -767,8 +767,11 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   modes that only re-check the files opened when an entry was stored (`ccache`
   direct mode, `sccache` preprocessor cache mode), so preprocessing runs again
   and a header that becomes visible later cannot hit a stale object.
-  Module cache entries are
-  scoped to a checkout because compiled interfaces can embed absolute paths.
+  When a compiler name on `PATH` points to a ccache or sccache executable,
+  Easypp tracks both the cache and the underlying compiler. For ccache,
+  a nonempty `CCACHE_PATH` selects the compiler search path.
+  Module cache entries are scoped to a checkout because compiled interfaces
+  can embed absolute paths.
   When neither is available,
   the first compilation prints `Missing cached build, building from scratch`.
   Compiler cache entries can be reused after `easypp clean`.

@@ -994,6 +994,67 @@ fn build_explains_real_rebuilds_without_exposing_flag_values() {
 }
 
 #[test]
+fn replacing_a_compiler_behind_a_cache_symlink_invalidates_objects() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let p = Project::temporary("cached-driver");
+    p.write(
+        "src/bin/main.c",
+        "#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+    );
+    // Model ccache's compiler lookup without depending on an installed daemon.
+    p.write(
+        "cache/ccache",
+        r#"#!/bin/sh
+export PATH="${CCACHE_PATH:-${PATH#*:}}"
+exec clang "$@"
+"#,
+    );
+    let executable = |path: &str| {
+        fs::set_permissions(p.dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    executable("cache/ccache");
+    symlink("ccache", p.dir.join("cache/clang")).unwrap();
+    let compiler = |name, value| {
+        p.write(
+            name,
+            &format!("#!/bin/sh\nexec \"$REAL_CLANG\" -DVALUE={value} \"$@\"\n"),
+        );
+        executable(name);
+    };
+    let path = std::env::join_paths(
+        [p.dir.join("cache"), p.dir.join("driver")]
+            .into_iter()
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |alternate| {
+        let mut cmd = Command::new(easypp());
+        cmd.env_remove("CCACHE_PATH");
+        if alternate {
+            cmd.env("CCACHE_PATH", p.dir.join("alternate"));
+        }
+        let out = cmd
+            .current_dir(&p.dir)
+            .env("CC", "clang")
+            .env("REAL_CLANG", real_tool("clang"))
+            .env("PATH", &path)
+            .args(["run", "--release"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        out
+    };
+    compiler("driver/clang", 11);
+    assert_eq!(run(false).stdout, b"11\n");
+    assert!(!text(&run(false)).contains("Compiling"));
+    compiler("driver/clang", 42);
+    assert_eq!(run(false).stdout, b"42\n");
+    compiler("alternate/clang", 73);
+    assert_eq!(run(true).stdout, b"73\n");
+    assert!(!text(&run(true)).contains("Compiling"));
+}
+
+#[test]
 fn replacing_the_compiler_during_a_build_invalidates_its_object() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("compiler-upgrade");
