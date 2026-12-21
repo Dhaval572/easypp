@@ -305,7 +305,7 @@ pub fn resolved_search_paths() -> &'static BTreeMap<&'static str, Vec<Option<Pat
     &PATHS
 }
 
-/// Drivers and linkers expand @files without mentioning them in depfiles.
+/// Drivers, preprocessors and linkers expand @files without mentioning them in depfiles.
 /// Hash their contents, including nested references, without recording flags.
 pub fn response_files(
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
@@ -319,7 +319,10 @@ pub fn response_files(
                 pending.push(PathBuf::from(path));
             }
         };
-        if let Some(flags) = arg.strip_prefix("-Wl,") {
+        if let Some(flags) = arg
+            .strip_prefix("-Wl,")
+            .or_else(|| arg.strip_prefix("-Wp,"))
+        {
             flags.split(',').for_each(add);
         } else {
             add(arg);
@@ -358,18 +361,23 @@ pub fn response_files(
 /// Expose forwarded arguments for input discovery only. Keep the driver's
 /// original arguments intact for execution and command stamps.
 pub fn expanded_link_flags(flags: &[String]) -> std::borrow::Cow<'_, [String]> {
-    expanded_flags(flags, true)
+    expanded_flags(flags, "-Wl,", "-Xlinker")
 }
 
-/// Expand driver response files without interpreting forwarded linker options.
+/// Expand driver response files and options forwarded to the preprocessor.
 pub fn expanded_compile_flags(flags: &[String]) -> std::borrow::Cow<'_, [String]> {
-    expanded_flags(flags, false)
+    expanded_flags(flags, "-Wp,", "-Xpreprocessor")
 }
 
-fn expanded_flags(flags: &[String], linker: bool) -> std::borrow::Cow<'_, [String]> {
-    if !flags.iter().any(|arg| {
-        arg.starts_with('@') || (linker && (arg.starts_with("-Wl,") || arg == "-Xlinker"))
-    }) {
+fn expanded_flags<'a>(
+    flags: &'a [String],
+    prefix: &str,
+    forward: &str,
+) -> std::borrow::Cow<'a, [String]> {
+    if !flags
+        .iter()
+        .any(|arg| arg.starts_with('@') || arg.starts_with(prefix) || arg == forward)
+    {
         return std::borrow::Cow::Borrowed(flags);
     }
 
@@ -377,7 +385,7 @@ fn expanded_flags(flags: &[String], linker: bool) -> std::borrow::Cow<'_, [Strin
     let mut seen = std::collections::BTreeSet::new();
     let mut expanded = Vec::new();
     while let Some(arg) = pending.pop() {
-        if linker && let Some(parts) = arg.strip_prefix("-Wl,") {
+        if let Some(parts) = arg.strip_prefix(prefix) {
             pending.extend(parts.rsplit(',').map(str::to_owned));
         } else if let Some(path) = arg.strip_prefix('@').filter(|path| !path.is_empty()) {
             // An input only needs watching once, even in cyclic response files.
@@ -389,7 +397,7 @@ fn expanded_flags(flags: &[String], linker: bool) -> std::borrow::Cow<'_, [Strin
             {
                 pending.extend(nested.into_iter().rev());
             }
-        } else if !linker || arg != "-Xlinker" {
+        } else if arg != forward {
             expanded.push(arg);
         }
     }

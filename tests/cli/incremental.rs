@@ -136,11 +136,17 @@ fn newly_visible_headers_change_optional_and_shadowed_includes() {
 
 #[test]
 fn newly_visible_headers_in_response_files_and_environment_paths() {
-    for (variable, extension) in [
-        ("CPPFLAGS", "c"),
-        ("CPATH", "c"),
-        ("C_INCLUDE_PATH", "c"),
-        ("CPLUS_INCLUDE_PATH", "cpp"),
+    for (variable, extension, value) in [
+        ("CPPFLAGS", "c", "@flags.rsp"),
+        ("CPPFLAGS", "c", "'-Wp,-I,first dir,-Ifallback'"),
+        (
+            "CPPFLAGS",
+            "cpp",
+            "-Xpreprocessor -I -Xpreprocessor 'first dir' -Xpreprocessor -Ifallback",
+        ),
+        ("CPATH", "c", "first dir:fallback"),
+        ("C_INCLUDE_PATH", "c", "first dir:fallback"),
+        ("CPLUS_INCLUDE_PATH", "cpp", "first dir:fallback"),
     ] {
         let p = Project::temporary("header-paths");
         p.write(
@@ -157,14 +163,7 @@ fn newly_visible_headers_in_response_files_and_environment_paths() {
                 .env_remove("CPATH")
                 .env_remove("C_INCLUDE_PATH")
                 .env_remove("CPLUS_INCLUDE_PATH")
-                .env(
-                    variable,
-                    if variable == "CPPFLAGS" {
-                        "@flags.rsp"
-                    } else {
-                        "first dir:fallback"
-                    },
-                )
+                .env(variable, value)
                 .args(["run", "--release"])
                 .output()
                 .unwrap();
@@ -175,7 +174,7 @@ fn newly_visible_headers_in_response_files_and_environment_paths() {
         assert!(!text(&run()).contains("Compiling"), "{variable}");
         p.write("first dir/pkg/value.h", "#define VALUE 42\n");
         let out = run();
-        assert_eq!(out.stdout, b"42\n", "{variable}: {}", text(&out));
+        assert_eq!(out.stdout, b"42\n", "{variable}={value}: {}", text(&out));
         assert!(!text(&run()).contains("Compiling"), "{variable}");
         p.remove("first dir/pkg/value.h");
         assert_eq!(run().stdout, b"11\n");
@@ -1410,15 +1409,16 @@ fn response_files_invalidate_compiles_links_and_frozen_reports() {
     let p = Project::temporary("response-files");
     p.write(
         "src/bin/app.c",
-        "#include <stdio.h>\nint main(void){printf(\"value=%d\\n\",VALUE);}\n",
+        "#include <stdio.h>\nint main(void){printf(\"value=%d\\n\",VALUE + BONUS);}\n",
     )
     .write("flags.rsp", "@'nested flags.rsp'\n")
     .write("nested flags.rsp", "-DVALUE=11\n")
+    .write("preprocessor.rsp", "-DBONUS=0\n")
     .write("link.rsp", "--build-id=sha1\n");
     let invoke = |args: &[&str]| {
         Command::new(easypp())
             .current_dir(&p.dir)
-            .env("CFLAGS", "@flags.rsp")
+            .env("CFLAGS", "@flags.rsp -Wp,@preprocessor.rsp")
             .env("LDFLAGS", "-Wl,@link.rsp")
             .env("CCACHE_DISABLE", "1")
             .args(args)
@@ -1452,6 +1452,18 @@ fn response_files_invalidate_compiles_links_and_frozen_reports() {
             .contains("-DVALUE=")
     );
     let frozen = || invoke(&["build", "--release", "--frozen", report]);
+    assert!(frozen().status.success());
+    p.write("preprocessor.rsp", "-DBONUS=5\n");
+    let forwarded = frozen();
+    assert!(
+        !forwarded.status.success() && text(&forwarded).contains("response_files"),
+        "{}",
+        text(&forwarded)
+    );
+    let changed = run();
+    assert!(changed.contains("value=47"), "{changed}");
+    assert!(!run().contains("Compiling"));
+    p.write("preprocessor.rsp", "-DBONUS=0\n");
     assert!(frozen().status.success());
     p.write("nested flags.rsp", "-DVALUE=73\n");
     let changed = frozen();

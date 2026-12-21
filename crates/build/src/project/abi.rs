@@ -185,10 +185,19 @@ mod tests {
         };
         check(&["-D", "_GLIBCXX_USE_CXX11_ABI", "-UUNRELATED"]).unwrap();
         check(&["-D_GLIBCXX_USE_CXX11_ABI=1"]).unwrap();
+        check(&["-Wp,-D,_GLIBCXX_USE_CXX11_ABI=1"]).unwrap();
         for args in [
             &["-D", "_GLIBCXX_USE_CXX11_ABI=0"][..],
             &["-U", "_GLIBCXX_USE_CXX11_ABI"],
             &["-U_GLIBCXX_USE_CXX11_ABI"],
+            &["-Wp,-U_GLIBCXX_USE_CXX11_ABI"],
+            &["-Wp,-D,_GLIBCXX_USE_CXX11_ABI=0"],
+            &[
+                "-Xpreprocessor",
+                "-U",
+                "-Xpreprocessor",
+                "_GLIBCXX_USE_CXX11_ABI",
+            ],
         ] {
             let error = check(args).unwrap_err();
             assert!(

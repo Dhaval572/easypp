@@ -296,7 +296,8 @@ and `-D_GLIBCXX_USE_CXX11_ABI=0` or `=1`. It reports conflicts between these
 requirements and explicit compiler, environment or per-source options,
 including options in nested compiler response files.
 If a package selects a libstdc++ ABI, undefining its macro with `-U` also
-counts as a conflict. Both `-DNAME` and `-D NAME` spellings are checked.
+counts as a conflict. Easypp checks both `-DNAME` and `-D NAME` spellings,
+including arguments forwarded through `-Wp,` and `-Xpreprocessor`.
 Keep other ABI settings consistent across the project and its consumers.
 Easypp cannot verify the settings used to build a precompiled binary.
 
@@ -746,14 +747,15 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   times with the start of that command. On Unix, Easypp also checks inode
   change times for ordinary source files, so restoring their modification
   times usually still triggers a rebuild.
-- Easypp tracks compiler and linker response files such as `@flags.rsp`
+- Easypp tracks response files such as `@flags.rsp`, `-Wp,@macros.rsp`
   and `-Wl,@link.rsp`, including nested references with shell-style quoting.
   `easypp watch` repeats discovery when a response file changes. Changing
   a linker response file alone triggers a relink. Build reports
   record the paths and SHA-256 digests so `--frozen` detects edits.
 - Adding a header can change which file the compiler selects even if the
   previous depfile omitted it. Easypp checks explicit include directories
-  supplied directly, in response files, or through `CPATH`, `C_INCLUDE_PATH`
+  supplied directly, through `-Wp,` or `-Xpreprocessor`, in response
+  files, or through `CPATH`, `C_INCLUDE_PATH`
   and `CPLUS_INCLUDE_PATH`. For quoted includes it checks the directory
   containing the including file, even for an external header. For literal
   includes such as `#include <pkg/value.h>` in scanned project files, it also
