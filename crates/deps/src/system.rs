@@ -1226,7 +1226,8 @@ pub fn dll_search_dirs(flags: &[String]) -> Vec<PathBuf> {
 
 /// Watch explicit search directories too: removing a candidate can
 /// change the selected library even when all remaining files are old.
-pub fn link_inputs(flags: &[String], native: bool) -> Vec<PathBuf> {
+/// Return the script that prevents reliable dependency tracking on failure.
+pub fn link_inputs(flags: &[String], native: bool) -> Result<Vec<PathBuf>, PathBuf> {
     let flags = toolchain::expanded_link_flags(flags);
     let mut inputs = Vec::new();
     let mut dirs = Vec::new();
@@ -1272,7 +1273,7 @@ pub fn link_inputs(flags: &[String], native: bool) -> Vec<PathBuf> {
     {
         dirs.extend(std::env::split_paths(&paths));
     }
-    scripts::add_inputs(scripts, &dirs, &mut inputs);
+    scripts::add_inputs(scripts, &dirs, &mut inputs)?;
     for map in version_scripts {
         let path = scripts::resolve(map, &dirs, &mut inputs);
         inputs.push(path);
@@ -1292,7 +1293,7 @@ pub fn link_inputs(flags: &[String], native: bool) -> Vec<PathBuf> {
             );
         }
     }
-    inputs
+    Ok(inputs)
 }
 
 fn declared_library_names(flags: &[String]) -> Vec<String> {
@@ -1435,7 +1436,7 @@ mod tests {
         ]
         .map(str::to_owned);
         assert_eq!(
-            link_inputs(&flags, false),
+            link_inputs(&flags, false).unwrap(),
             [
                 "default",
                 "textual",
@@ -1462,7 +1463,7 @@ mod tests {
             "file,with,commas.o",
         ];
         assert_eq!(
-            link_inputs(&flags.map(str::to_owned), false),
+            link_inputs(&flags.map(str::to_owned), false).unwrap(),
             [
                 PathBuf::from("libvendor.a"),
                 PathBuf::from("file,with,commas.o")

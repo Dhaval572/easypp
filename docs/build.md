@@ -764,9 +764,10 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   `--default-script`, explicit `.ld` and `.lds` files, and export maps passed
   with `--version-script`. Easypp follows literal `INCLUDE` directives in
   linker scripts using the working directory and explicit library search
-  paths. Editing these inputs triggers a relink. After changing files
-  referenced only by `INPUT`, `GROUP` or custom script search paths, run
-  `easypp clean`.
+  paths. Editing these inputs triggers a relink. If a script uses
+  `INPUT`, `GROUP`, `STARTUP` or `SEARCH_DIR`, or Easypp cannot read it
+  as UTF-8, Easypp reruns the linker on each build. Unchanged object
+  files can still be reused.
 - When you switch SDKs by replacing a symlink such as `sdk/current`,
   Easypp checks the symlink time in header and library paths. This can
   trigger recompilation or relinking even when the new SDK files are older.

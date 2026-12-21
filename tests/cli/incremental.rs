@@ -446,6 +446,39 @@ fn relinks_when_a_linker_script_changes_or_disappears() {
 }
 
 #[test]
+fn relinks_when_a_script_selects_additional_archives() {
+    let p = Project::temporary("linker-script-group");
+    p.write(
+        "src/bin/app.c",
+        "#include <stdio.h>\nint value(void);\nint main(void) { printf(\"%d\\n\", value()); }\n",
+    )
+    .write("root.ld", "INCLUDE archives.ld\n")
+    .write("archives.ld", "GROUP(sdk/libexternal.a)\n");
+    let run = || run_with_link_flags(&p, "-Wl,root.ld");
+    external_archive(&p, "sdk", 11);
+    let first = run();
+    assert_eq!(first.stdout, b"11\n", "{}", text(&first));
+    external_archive(&p, "sdk", 42);
+    let changed = run();
+    assert_eq!(changed.stdout, b"42\n", "{}", text(&changed));
+    assert!(!text(&changed).contains("Compiling"));
+    let explain = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("LDFLAGS", "-Wl,root.ld")
+        .args(["build", "--release", "--explain"])
+        .output()
+        .unwrap();
+    assert!(explain.status.success(), "{}", text(&explain));
+    assert!(
+        text(&explain).contains("untracked inputs in linker script archives.ld"),
+        "{}",
+        text(&explain)
+    );
+    p.remove("sdk/libexternal.a");
+    assert!(!run().status.success());
+}
+
+#[test]
 fn relinks_when_the_export_map_changes() {
     let p = Project::temporary("version-script");
     p.write(

@@ -4,7 +4,11 @@ use easypp_core::generated;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-pub(super) fn add_inputs(scripts: Vec<PathBuf>, dirs: &[PathBuf], inputs: &mut Vec<PathBuf>) {
+pub(super) fn add_inputs(
+    scripts: Vec<PathBuf>,
+    dirs: &[PathBuf],
+    inputs: &mut Vec<PathBuf>,
+) -> Result<(), PathBuf> {
     let mut pending = VecDeque::from(scripts);
     let mut seen = BTreeSet::new();
     while let Some(script) = pending.pop_front() {
@@ -14,13 +18,16 @@ pub(super) fn add_inputs(scripts: Vec<PathBuf>, dirs: &[PathBuf], inputs: &mut V
         }
         // Keep missing scripts in the list. The linker will diagnose them,
         // along with cycles and syntax errors, on the next link attempt.
-        if let Ok(file) = generated::open_regular(&path)
-            && let Ok(text) = std::io::read_to_string(file)
-        {
-            pending.extend(includes(&text).map(PathBuf::from));
+        if path.is_file() {
+            let text = generated::open_regular(&path)
+                .and_then(std::io::read_to_string)
+                .map_err(|_| path.clone())?;
+            let children = includes(&text).ok_or_else(|| path.clone())?;
+            pending.extend(children.into_iter().map(PathBuf::from));
         }
         inputs.push(path);
     }
+    Ok(())
 }
 
 pub(super) fn resolve(script: PathBuf, dirs: &[PathBuf], inputs: &mut Vec<PathBuf>) -> PathBuf {
@@ -47,38 +54,42 @@ pub(super) fn resolve(script: PathBuf, dirs: &[PathBuf], inputs: &mut Vec<PathBu
 }
 
 /// Read literal INCLUDE operands, skipping comments and quoted text such as
-/// ASSERT messages. Let the linker interpret the rest of the script.
-fn includes(mut text: &str) -> impl Iterator<Item = &str> {
+/// ASSERT messages. Return None if resolving inputs needs linker semantics.
+fn includes(mut text: &str) -> Option<Vec<&str>> {
     let separator = |c: char| c.is_whitespace() || "{}();,".contains(c);
+    let mut paths = Vec::new();
     let mut operand = false;
-    std::iter::from_fn(move || {
-        loop {
-            text = text.trim_start_matches(separator);
-            if text.is_empty() {
-                return None;
-            }
-            if let Some(comment) = text.strip_prefix("/*") {
-                text = comment.split_once("*/")?.1;
-                continue;
-            }
-            if text.starts_with('#') {
-                text = text.split_once('\n')?.1;
-                continue;
-            }
-            let quoted = text.starts_with('"');
-            let word;
-            (word, text) = if quoted {
-                text[1..].split_once('"')?
-            } else {
-                text.split_at(text.find(separator).unwrap_or(text.len()))
-            };
-            if operand {
-                operand = false;
-                return Some(word);
-            }
-            operand = !quoted && word == "INCLUDE";
+    loop {
+        text = text.trim_start_matches(separator);
+        if text.is_empty() {
+            return (!operand).then_some(paths);
         }
-    })
+        if let Some(comment) = text.strip_prefix("/*") {
+            text = comment.split_once("*/")?.1;
+            continue;
+        }
+        if text.starts_with('#') {
+            text = text.split_once('\n').map_or("", |(_, rest)| rest);
+            continue;
+        }
+        let quoted = text.starts_with('"');
+        let word;
+        (word, text) = if quoted {
+            text[1..].split_once('"')?
+        } else {
+            text.split_at(text.find(separator).unwrap_or(text.len()))
+        };
+        if operand {
+            paths.push(word);
+            operand = false;
+        } else if !quoted {
+            match word {
+                "INCLUDE" => operand = true,
+                "INPUT" | "GROUP" | "SEARCH_DIR" | "STARTUP" => return None,
+                _ => (),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -94,9 +105,33 @@ mod tests {
             # INCLUDE absent
             SECTIONS { INCLUDE sections.ld; }
         "#;
+        assert_eq!(includes(script).unwrap(), ["memory map", "sections.ld"]);
+    }
+
+    #[test]
+    fn leaves_library_selection_to_the_linker() {
+        for statement in [
+            "INPUT(x.o)",
+            "GROUP(-lx)",
+            "SEARCH_DIR(lib)",
+            "STARTUP(x.o)",
+        ] {
+            assert_eq!(includes(statement), None, "{statement}");
+        }
         assert_eq!(
-            includes(script).collect::<Vec<_>>(),
-            ["memory map", "sections.ld"]
+            includes("/* GROUP(x) */ INCLUDE \"INPUT\""),
+            Some(vec!["INPUT"])
+        );
+    }
+
+    #[test]
+    fn non_utf8_comments_cannot_hide_dependencies() {
+        let sdk = tempfile::tempdir().unwrap();
+        let script = sdk.path().join("layout.ld");
+        std::fs::write(&script, b"/* \xff */ INCLUDE section.ld\n").unwrap();
+        assert_eq!(
+            add_inputs(vec![script.clone()], &[], &mut Vec::new()),
+            Err(script)
         );
     }
 
@@ -106,7 +141,7 @@ mod tests {
         let script = sdk.path().join("loop.ld");
         std::fs::write(&script, format!("INCLUDE \"{}\"\n", script.display())).unwrap();
         let mut inputs = Vec::new();
-        add_inputs(vec![script.clone(), script.clone()], &[], &mut inputs);
+        add_inputs(vec![script.clone(), script.clone()], &[], &mut inputs).unwrap();
         assert_eq!(inputs, [script]);
     }
 }

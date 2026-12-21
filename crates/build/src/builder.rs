@@ -431,10 +431,8 @@ fn link(
     }
     cmd.extend_from_slice(&build.link_flags);
     let external_start = inputs.len();
-    inputs.extend(easypp_deps::system::link_inputs(
-        &cmd[flags_start..],
-        opts.cross.is_none(),
-    ));
+    let tracked = easypp_deps::system::link_inputs(&cmd[flags_start..], opts.cross.is_none())
+        .map(|files| inputs.extend(files));
     if let LinkKind::Program(runtime) = &kind {
         if let Some(runtime) = runtime {
             cmd.push(path_str(runtime));
@@ -466,6 +464,13 @@ fn link(
     };
     let needed =
         check_freshness(opts, output, additional, &cmd, &inputs, None).is_none_or(|started| {
+            if let Err(script) = tracked {
+                opts.explain_rebuild(
+                    output,
+                    format_args!("untracked inputs in linker script {}", script.display()),
+                );
+                return true;
+            }
             let external = inputs[external_start..].iter().map(PathBuf::as_path);
             if let Some(dir) = changed_symlink_parent(external, started) {
                 opts.explain_rebuild(
