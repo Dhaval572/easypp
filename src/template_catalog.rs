@@ -12,7 +12,22 @@ use tera::Tera;
 
 const DEFAULT_MIRROR: &str = "https://github.com/tcanabrava/easypp-examples.git";
 const CATALOG_REVISION: &str = include_str!("../catalog.rev");
-const SETTINGS: &str = "/usr/etc/easypp.conf";
+
+fn settings_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        // A missing or relative ProgramData must never select a mirror from
+        // the current project or the root of the current drive.
+        std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("easypp").join("easypp.conf"))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(PathBuf::from("/usr/etc/easypp.conf"))
+    }
+}
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,7 +43,10 @@ struct Templates {
     revision: Option<String>,
 }
 
-fn catalog(path: &Path) -> Result<(String, String), String> {
+fn catalog(path: Option<&Path>) -> Result<(String, String), String> {
+    let Some(path) = path else {
+        return Ok((DEFAULT_MIRROR.into(), CATALOG_REVISION.trim().into()));
+    };
     let settings: Settings = match fs::read_to_string(path) {
         Ok(source) => toml::from_str(&source)
             .map_err(|error| format!("invalid {}: {error}", path.display()))?,
@@ -59,7 +77,7 @@ fn catalog(path: &Path) -> Result<(String, String), String> {
     Ok((mirror, revision))
 }
 
-fn checkout(settings: &Path) -> Result<tempfile::TempDir, String> {
+fn checkout(settings: Option<&Path>) -> Result<tempfile::TempDir, String> {
     let (mirror, revision) = catalog(settings)?;
     // Git runs inside the temporary checkout. Resolve local mirrors from the caller.
     let local;
@@ -136,7 +154,7 @@ fn catalog_directories(root: &Path) -> impl Iterator<Item = PathBuf> + use<> {
 }
 
 pub fn search() -> Result<Vec<String>, String> {
-    let checkout = checkout(Path::new(SETTINGS))?;
+    let checkout = checkout(settings_path().as_deref())?;
     Ok(projects(checkout.path()))
 }
 
@@ -162,7 +180,7 @@ pub fn create(id: &str, name: Option<&str>) -> Result<String, String> {
     if destination.symlink_metadata().is_ok() {
         return Err(format!("'{name}' already exists"));
     }
-    let checkout = checkout(Path::new(SETTINGS))?;
+    let checkout = checkout(settings_path().as_deref())?;
     create_from(checkout.path(), &parts, destination)?;
     Ok(name.into())
 }
@@ -396,7 +414,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            checkout(&settings)
+            checkout(Some(&settings))
         };
         let pinned = select(pin.trim()).unwrap();
         assert_eq!(
@@ -449,17 +467,19 @@ mod tests {
         fs::write(project.join("literal.md"), "{{ leave as written }}\n").unwrap();
         fs::write(project.join("asset.bin"), [0xff, 0x00, 0x80]).unwrap();
         let config = workspace.path().join("easypp.conf");
-        assert_eq!(
-            super::catalog(&config).unwrap(),
-            (DEFAULT_MIRROR.into(), CATALOG_REVISION.trim().into())
-        );
+        for path in [None, Some(config.as_path())] {
+            assert_eq!(
+                super::catalog(path).unwrap(),
+                (DEFAULT_MIRROR.into(), CATALOG_REVISION.trim().into())
+            );
+        }
         fs::write(
             &config,
             "[templates]\nmirror = \"https://example.test/catalog.git\"\n",
         )
         .unwrap();
         assert_eq!(
-            super::catalog(&config).unwrap(),
+            super::catalog(Some(&config)).unwrap(),
             ("https://example.test/catalog.git".into(), "HEAD".into())
         );
         assert_eq!(projects(&catalog), [DEFAULT_PROJECT]);

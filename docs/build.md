@@ -579,7 +579,9 @@ The binary includes the Git commit ID from [catalog.rev](../catalog.rev).
 Both catalog commands fetch that revision of the official catalog. If the
 revision is unavailable, the command fails without switching to a newer one.
 
-Administrators can select a Git mirror in `/usr/etc/easypp.conf`. Custom
+Administrators can select a Git mirror in `%ProgramData%\easypp\easypp.conf`
+on Windows or `/usr/etc/easypp.conf` on Unix. Both `new --list` and
+`new --example` use these machine-wide settings. Custom
 mirrors use their default branch unless `revision` specifies a full 40-digit
 commit ID.
 

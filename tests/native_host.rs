@@ -218,6 +218,35 @@ fn rejects_a_different_shared_library_from_the_linker_search_path() {
 
 #[cfg(windows)]
 #[test]
+fn both_catalog_commands_read_the_machine_settings_from_program_data() {
+    let workspace = tempfile::tempdir().unwrap();
+    let data = workspace.path().join("Program Data");
+    let settings = data.join("easypp/easypp.conf");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    // Fail during configuration, before Git or the network is needed.
+    fs::write(&settings, "[templates]\nrevision = 'invalid'\n").unwrap();
+    for args in [
+        &["new", "--list"][..],
+        &["new", "--example", "default/cli/hello"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_easypp"))
+            .current_dir(workspace.path())
+            .env("ProgramData", &data)
+            .env("PATH", "")
+            .args(args)
+            .output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{message}");
+        assert!(
+            message.contains("templates.revision must be a full Git commit ID"),
+            "{message}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn moved_install_uses_the_dll_from_the_importing_sdk() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path().join("project");
