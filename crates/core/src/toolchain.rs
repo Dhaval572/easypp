@@ -202,7 +202,8 @@ pub fn preprocessor_include_dirs() -> Vec<std::path::PathBuf> {
     let Ok(flags) = FLAGS.as_ref() else {
         return Vec::new();
     };
-    let mut args = flags[0].iter().peekable();
+    let flags = expanded_compile_flags(&flags[0]);
+    let mut args = flags.iter().peekable();
     let mut directories = Vec::new();
     while let Some(flag) = args.next() {
         if let Some(path) = flag.strip_prefix("-I") {
@@ -357,10 +358,18 @@ pub fn response_files(
 /// Expose forwarded arguments for input discovery only. Keep the driver's
 /// original arguments intact for execution and command stamps.
 pub fn expanded_link_flags(flags: &[String]) -> std::borrow::Cow<'_, [String]> {
-    if !flags
-        .iter()
-        .any(|arg| arg.starts_with("-Wl,") || arg == "-Xlinker" || arg.starts_with('@'))
-    {
+    expanded_flags(flags, true)
+}
+
+/// Expand driver response files without interpreting forwarded linker options.
+pub fn expanded_compile_flags(flags: &[String]) -> std::borrow::Cow<'_, [String]> {
+    expanded_flags(flags, false)
+}
+
+fn expanded_flags(flags: &[String], linker: bool) -> std::borrow::Cow<'_, [String]> {
+    if !flags.iter().any(|arg| {
+        arg.starts_with('@') || (linker && (arg.starts_with("-Wl,") || arg == "-Xlinker"))
+    }) {
         return std::borrow::Cow::Borrowed(flags);
     }
 
@@ -368,7 +377,7 @@ pub fn expanded_link_flags(flags: &[String]) -> std::borrow::Cow<'_, [String]> {
     let mut seen = std::collections::BTreeSet::new();
     let mut expanded = Vec::new();
     while let Some(arg) = pending.pop() {
-        if let Some(parts) = arg.strip_prefix("-Wl,") {
+        if linker && let Some(parts) = arg.strip_prefix("-Wl,") {
             pending.extend(parts.rsplit(',').map(str::to_owned));
         } else if let Some(path) = arg.strip_prefix('@').filter(|path| !path.is_empty()) {
             // An input only needs watching once, even in cyclic response files.
@@ -380,7 +389,7 @@ pub fn expanded_link_flags(flags: &[String]) -> std::borrow::Cow<'_, [String]> {
             {
                 pending.extend(nested.into_iter().rev());
             }
-        } else if arg != "-Xlinker" {
+        } else if !linker || arg != "-Xlinker" {
             expanded.push(arg);
         }
     }

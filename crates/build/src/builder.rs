@@ -1354,12 +1354,13 @@ impl<'a> Freshness<'a> {
         // A depfile cannot name a header that did not exist last time.
         // Quoted includes also search the including file's own directory.
         let project = self.project;
-        let roots: Vec<_> = crate::cache::include_dirs(cmd).collect();
+        let lang = inputs.first().and_then(|path| Lang::of(path));
+        let roots = crate::cache::include_dirs(cmd, lang);
         // An earlier search root can start shadowing a depfile input.
         // Ignore missing roots, which the compiler also skips.
         let existing = roots
             .iter()
-            .copied()
+            .map(PathBuf::as_path)
             .filter(|dir| self.modified(dir).is_some());
         let paths = inputs.iter().map(PathBuf::as_path).chain(existing);
         if let Some(dir) = changed_symlink_parent(paths, cutoff) {
@@ -1393,7 +1394,7 @@ impl<'a> Freshness<'a> {
                     quoted
                         .then_some(dir)
                         .into_iter()
-                        .chain(roots.iter().copied())
+                        .chain(roots.iter().map(PathBuf::as_path))
                         .find_map(|root| {
                             let dir = root.join(subdir);
                             (changed(&dir)

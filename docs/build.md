@@ -752,7 +752,9 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   record the paths and SHA-256 digests so `--frozen` detects edits.
 - Adding a header can change which file the compiler selects even if the
   previous depfile omitted it. Easypp checks explicit include directories
-  and the source directory for quoted includes. For literal includes such
+  supplied directly, in response files, or through `CPATH`, `C_INCLUDE_PATH`
+  and `CPLUS_INCLUDE_PATH`. It also checks the source directory for quoted
+  includes. For literal includes such
   as `#include <pkg/value.h>` in scanned project files, it also checks the
   corresponding subdirectories under each search root.
 - The linker tracks explicit object and library paths and library candidates

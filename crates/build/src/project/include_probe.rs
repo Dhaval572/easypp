@@ -417,10 +417,10 @@ impl ProbeCache {
             .entry(args[0].clone())
             .or_insert_with(|| process::program_identity(&args[0]))
             .hash(&mut key);
-        for path in crate::cache::include_dirs(args) {
+        for path in crate::cache::include_dirs(args, None) {
             self.directories
-                .entry(path.to_owned())
-                .or_insert_with(|| process::file_stamp(Some(path)))
+                .entry(path)
+                .or_insert_with_key(|path| process::file_stamp(Some(path)))
                 .hash(&mut key);
         }
         key.finish()

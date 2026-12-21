@@ -135,6 +135,54 @@ fn newly_visible_headers_change_optional_and_shadowed_includes() {
 }
 
 #[test]
+fn newly_visible_headers_in_response_files_and_environment_paths() {
+    for (variable, extension) in [
+        ("CPPFLAGS", "c"),
+        ("CPATH", "c"),
+        ("C_INCLUDE_PATH", "c"),
+        ("CPLUS_INCLUDE_PATH", "cpp"),
+    ] {
+        let p = Project::temporary("header-paths");
+        p.write(
+            &format!("src/bin/app.{extension}"),
+            "#include <pkg/value.h>\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+        )
+        .write("first dir/pkg/placeholder", "")
+        .write("fallback/pkg/value.h", "#define VALUE 11\n")
+        .write("flags.rsp", "@nested.rsp\n")
+        .write("nested.rsp", "-I 'first dir' -Ifallback\n");
+        let run = || {
+            let out = Command::new(easypp())
+                .current_dir(&p.dir)
+                .env_remove("CPATH")
+                .env_remove("C_INCLUDE_PATH")
+                .env_remove("CPLUS_INCLUDE_PATH")
+                .env(
+                    variable,
+                    if variable == "CPPFLAGS" {
+                        "@flags.rsp"
+                    } else {
+                        "first dir:fallback"
+                    },
+                )
+                .args(["run", "--release"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{variable}: {}", text(&out));
+            out
+        };
+        assert_eq!(run().stdout, b"11\n");
+        assert!(!text(&run()).contains("Compiling"), "{variable}");
+        p.write("first dir/pkg/value.h", "#define VALUE 42\n");
+        let out = run();
+        assert_eq!(out.stdout, b"42\n", "{variable}: {}", text(&out));
+        assert!(!text(&run()).contains("Compiling"), "{variable}");
+        p.remove("first dir/pkg/value.h");
+        assert_eq!(run().stdout, b"11\n");
+    }
+}
+
+#[test]
 fn rebuilds_after_dependency_file_is_truncated() {
     let p = Project::temporary("short-depfile");
     p.write("src/bin/value.h", "#define VALUE 11\n");

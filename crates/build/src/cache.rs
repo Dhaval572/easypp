@@ -16,7 +16,7 @@
 //! optimisation for discovery. The database also holds the CUDA architecture
 //! chosen on the first build. `easypp clean` removes the database.
 
-use easypp_core::{cross, generated};
+use easypp_core::{cross, generated, source::Lang, toolchain};
 use easypp_deps::system::{Answers, Snapshot, System};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -38,25 +38,42 @@ pub(crate) fn hash_scan_context(snapshot: &Snapshot, key: &mut impl std::hash::H
     environment.hash(key);
 }
 
-/// The driver accepts both `-Idir` and `-I dir` for header search paths.
-pub(crate) fn include_dirs(args: &[String]) -> impl Iterator<Item = &Path> {
-    let mut args = args.iter().map(String::as_str);
-    std::iter::from_fn(move || {
-        while let Some(arg) = args.next() {
-            if let Some(dir) = ["-I", "-isystem", "-iquote", "-idirafter", "-F"]
-                .iter()
-                .find_map(|prefix| arg.strip_prefix(prefix))
-            {
-                let dir = if dir.is_empty() {
-                    args.next().unwrap_or(".")
-                } else {
-                    dir
-                };
-                return Some(Path::new(dir));
-            }
+/// Track directories that can start providing a header absent from the depfile.
+/// For header probes without a known source language, check both sets of paths.
+pub(crate) fn include_dirs(args: &[String], lang: Option<Lang>) -> Vec<PathBuf> {
+    let expanded = toolchain::expanded_compile_flags(args);
+    let mut args = expanded.iter().map(String::as_str);
+    let mut dirs = Vec::new();
+    while let Some(arg) = args.next() {
+        if let Some(dir) = ["-I", "-isystem", "-iquote", "-idirafter", "-F"]
+            .iter()
+            .find_map(|prefix| arg.strip_prefix(prefix))
+        {
+            let dir = if dir.is_empty() {
+                args.next().unwrap_or(".")
+            } else {
+                dir
+            };
+            dirs.push(PathBuf::from(dir));
         }
-        None
-    })
+    }
+    let variables: &[&str] = match lang {
+        Some(Lang::C) => &["CPATH", "C_INCLUDE_PATH"],
+        Some(Lang::Cpp) => &["CPATH", "CPLUS_INCLUDE_PATH"],
+        _ => &["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"],
+    };
+    for key in variables {
+        if let Some(paths) = std::env::var_os(key).filter(|paths| !paths.is_empty()) {
+            dirs.extend(std::env::split_paths(&paths).map(|path| {
+                if path.as_os_str().is_empty() {
+                    PathBuf::from(".")
+                } else {
+                    path
+                }
+            }));
+        }
+    }
+    dirs
 }
 
 const SAVE_META: &str = "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)";

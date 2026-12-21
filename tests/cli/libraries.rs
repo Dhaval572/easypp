@@ -17,6 +17,10 @@ fn configured_include_root_resolves_the_owning_library() {
             "#include <board/answer.h>\nint main(void) { return answer() != 42; }\n",
         );
     p.ok(&["run", "--release"]);
+    p.ok(&["clean"]);
+    p.write(".env", "CPPFLAGS=@flags.rsp\n")
+        .write("flags.rsp", "-I src/libs/port/include\n");
+    p.ok(&["run", "--release"]);
 }
 
 #[test]
