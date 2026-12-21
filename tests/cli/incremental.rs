@@ -444,6 +444,46 @@ fn escaped_depfile_paths_stay_incremental() {
 }
 
 #[test]
+fn recompiles_when_an_sdk_symlink_selects_older_headers() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::temporary("header-symlink");
+    p.write(
+        "src/bin/app.c",
+        "#include <value.h>\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+    )
+    .write("sdk/a/include/value.h", "#define VALUE 11\n")
+    .write("sdk/b/include/value.h", "#define VALUE 42\n")
+    .write("sdk/empty/include/placeholder", "")
+    .write("fallback/value.h", "#define VALUE 73\n");
+    let current = p.dir.join("sdk/current");
+    let run = || {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CPPFLAGS", "-Isdk/current/include -Ifallback")
+            .args(["run", "--release"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        out
+    };
+    // All headers predate the first build. The last switch shadows a
+    // fallback header, so the old depfile has no path through current.
+    for (sdk, expected) in [
+        ("a", "11\n"),
+        ("b", "42\n"),
+        ("empty", "73\n"),
+        ("a", "11\n"),
+    ] {
+        symlink(sdk, &current).unwrap();
+        let out = run();
+        assert_eq!(out.stdout, expected.as_bytes(), "{sdk}: {}", text(&out));
+        assert!(!text(&run()).contains("Compiling"));
+        fs::remove_file(&current).unwrap();
+    }
+}
+
+#[test]
 fn tracks_external_headers_in_depfiles() {
     let sdk = tempfile::tempdir().unwrap();
     let header = sdk.path().join("settings.h");

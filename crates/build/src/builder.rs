@@ -381,10 +381,13 @@ impl BuildPlan<'_> {
     }
 }
 
-/// A path such as sdk/current/lib can switch to an older SDK without
-/// changing the library or its directory. Check the link itself, ignoring
+/// Switching sdk/current can select older headers or libraries without
+/// changing the files or their directories. Check the link itself, ignoring
 /// unrelated changes in ancestor directories (including targets like /tmp).
-fn changed_link_parent(inputs: &[PathBuf], started: SystemTime) -> Option<&Path> {
+fn changed_symlink_parent<'a>(
+    inputs: impl Iterator<Item = &'a Path>,
+    started: SystemTime,
+) -> Option<&'a Path> {
     let mut checked = HashSet::new();
     for input in inputs {
         for parent in input.ancestors().skip(1) {
@@ -463,7 +466,8 @@ fn link(
     };
     let needed =
         check_freshness(opts, output, additional, &cmd, &inputs, None).is_none_or(|started| {
-            if let Some(dir) = changed_link_parent(&inputs[external_start..], started) {
+            let external = inputs[external_start..].iter().map(PathBuf::as_path);
+            if let Some(dir) = changed_symlink_parent(external, started) {
                 opts.explain_rebuild(
                     output,
                     format_args!("library path changed: {}", dir.display()),
@@ -1350,8 +1354,22 @@ impl<'a> Freshness<'a> {
         // A depfile cannot name a header that did not exist last time.
         // Quoted includes also search the including file's own directory.
         let project = self.project;
-        let mut changed = |dir: &Path| self.modified(dir).is_some_and(|time| time > cutoff);
         let roots: Vec<_> = crate::cache::include_dirs(cmd).collect();
+        // An earlier search root can start shadowing a depfile input.
+        // Ignore missing roots, which the compiler also skips.
+        let existing = roots
+            .iter()
+            .copied()
+            .filter(|dir| self.modified(dir).is_some());
+        let paths = inputs.iter().map(PathBuf::as_path).chain(existing);
+        if let Some(dir) = changed_symlink_parent(paths, cutoff) {
+            opts.explain_rebuild(
+                output,
+                format_args!("include path changed: {}", dir.display()),
+            );
+            return false;
+        }
+        let mut changed = |dir: &Path| self.modified(dir).is_some_and(|time| time > cutoff);
         let explicit = roots
             .iter()
             .find(|dir| changed(dir))
