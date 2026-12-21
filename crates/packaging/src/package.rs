@@ -330,6 +330,7 @@ impl<'a> CMakePackages<'a> {
             let recognized = easypp_build::project::recognized_abi_flags()
                 .collect::<Vec<_>>()
                 .join("|");
+            w.push_str(&include_str!("abi.cmake").replace("@OPTIONS@", &recognized));
             for (&name, &flags) in &self.pc {
                 let var = pkg_var(name);
                 let _ = writeln!(
@@ -345,17 +346,7 @@ impl<'a> CMakePackages<'a> {
                     .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join(";");
-                let _ = writeln!(
-                    w,
-                    r#"set({var}_ABI "${{{var}_CFLAGS_OTHER}}")
-list(FILTER {var}_ABI INCLUDE REGEX "^({recognized})$")
-list(REMOVE_DUPLICATES {var}_ABI)
-list(SORT {var}_ABI)
-if(NOT "${{{var}_ABI}}" STREQUAL "{expected}")
-  message(FATAL_ERROR "Incompatible ABI for {name}. Expected [{expected}] but version ${{{var}_VERSION}} declares [${{{var}_ABI}}]. Check PKG_CONFIG_PATH.")
-endif()
-unset({var}_ABI)"#
-                );
+                let _ = writeln!(w, r#"_easypp_check_abi({name} {var} "{expected}")"#);
             }
         }
         for (package, names) in &self.components {

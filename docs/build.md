@@ -298,6 +298,13 @@ including options in nested compiler response files.
 If a package selects a libstdc++ ABI, undefining its macro with `-U` also
 counts as a conflict. Easypp checks both `-DNAME` and `-D NAME` spellings,
 including arguments forwarded through `-Wp,` and `-Xpreprocessor`.
+In pkg-config declarations, `-D_GLIBCXX_USE_CXX11_ABI` means the same
+as `-D_GLIBCXX_USE_CXX11_ABI=1`. When a private SDK groups several
+definitions in one `-Wp,` argument, only the ABI requirement reaches clients.
+For SDK response files, prefer an absolute path such as
+`@${pcfiledir}/abi.rsp` in the `.pc` file. Relative paths depend on the
+client's build directory. Generated CMake checks follow nested response
+files and rerun configuration when those files change.
 Keep other ABI settings consistent across the project and its consumers.
 Easypp cannot verify the settings used to build a precompiled binary.
 

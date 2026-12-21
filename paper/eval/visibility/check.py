@@ -122,6 +122,32 @@ int main() { return label() != "test"; }
     )
 
 
+def forwarded_abi(root):
+    string_abi(root)
+    sdk(root, "-D_GLIBCXX_USE_CXX11_ABI=0 -Wp,-U_GLIBCXX_USE_CXX11_ABI")
+    (root / "sdk").rename(root / "alternate")
+    sdk(root, "-Wp,-DPRIVATE_SETTING=1,-D,_GLIBCXX_USE_CXX11_ABI=0")
+    for path in (root / "src/bin/client.cpp", root / "consumer/main.cpp"):
+        guard = "#ifdef PRIVATE_SETTING\n#error leaked SDK flag\n#endif\n"
+        write(path, guard + path.read_text())
+
+
+def bare_abi(root):
+    string_abi(root)
+    sdk(root, "-D_GLIBCXX_USE_CXX11_ABI")
+    for path in (root / "src/bin/client.cpp", root / "consumer/main.cpp"):
+        # Check before <string> can supply the platform default.
+        guard = "#if _GLIBCXX_USE_CXX11_ABI != 1\n#error missing ABI flag\n#endif\n"
+        write(path, guard + path.read_text())
+
+
+def response_sdk(root):
+    string_abi(root)
+    sdk(root, "@${pcfiledir}/abi.rsp")
+    write(root / "sdk/pc/abi.rsp", f'@"{root}/sdk/pc/inner flags.rsp"\n')
+    write(root / "sdk/pc/inner flags.rsp", "-D_GLIBCXX_USE_CXX11_ABI=0\n")
+
+
 def undefine_abi(root):
     string_abi(root)
     write(
@@ -343,6 +369,9 @@ def check(root, easypp, linkage, case, backend):
         return ["FAIL", "-", "-", "-"]
     if case == moved_sdk:
         (root / "sdk").rename(root / "relocated")
+    if case == bare_abi:
+        # A dependency may spell the same setting differently on the client.
+        sdk(root, "-D_GLIBCXX_USE_CXX11_ABI=1")
 
     def pkg_client():
         flags = run(root, "pkg-config", "--cflags", "--libs", "api")
@@ -363,17 +392,33 @@ def check(root, easypp, linkage, case, backend):
         run(root, *configure, "-B", "out")
         run(root, "cmake", "--build", "out")
         run(root, "./out/client")
-        if case not in (switched_sdk, added_abi, overridden_abi):
+        changes = {
+            switched_sdk: "-fshort-enums",
+            added_abi: "-fshort-enums",
+            overridden_abi: "-fshort-enums",
+            forwarded_abi: "-U_GLIBCXX_USE_CXX11_ABI",
+            response_sdk: "-D_GLIBCXX_USE_CXX11_ABI=1",
+        }
+        if case not in changes:
             return
 
-        # Use a fresh cache, so CMake actually looks up the other provider.
         try:
-            run(root, *configure, "-B", "other", sdk_dir=root / "alternate")
+            if case == response_sdk:
+                # The .pc file did not change. An ordinary build must recheck the ABI.
+                write(root / "sdk/pc/inner flags.rsp", changes[case] + "\n")
+                run(root, "cmake", "--build", "out")
+            else:
+                # Use a fresh cache so CMake looks up the other provider.
+                run(root, *configure, "-B", "other", sdk_dir=root / "alternate")
         except subprocess.CalledProcessError as error:
+            diagnostic = error.stderr
+            if case == response_sdk:
+                # Ninja can relay CMake's reconfiguration error on stdout.
+                diagnostic += error.stdout
             if (
                 linkage == "static"
-                and "Incompatible ABI for probesdk" in error.stderr
-                and "-fshort-enums" in error.stderr
+                and "Incompatible ABI for probesdk" in diagnostic
+                and changes[case] in diagnostic
             ):
                 return
             raise
@@ -382,6 +427,8 @@ def check(root, easypp, linkage, case, backend):
                 "CMake accepted an incompatible SDK for a static archive"
             )
         # A shared API has already linked its private codec.
+        if case == response_sdk:
+            return run(root, "./out/client")
         run(root, "cmake", "--build", "other")
         run(root, "./other/client")
 
@@ -402,6 +449,9 @@ CASES = {
         private_control,
         short_enum,
         string_abi,
+        forwarded_abi,
+        bare_abi,
+        response_sdk,
         undefine_abi,
         response_override,
         conflicting_abi,
