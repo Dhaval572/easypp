@@ -4,7 +4,8 @@ mod board;
 pub use board::{Board, Origin, Output, Run, Startup, Toolchain};
 use easypp_build::{builder, project::Project};
 use easypp_core::{
-    depfile, generated, layout::LIBS_DIR, options::Options, process, source::Lang, ui,
+    depfile, generated, layout::LIBS_DIR, options::Options, process, project_config, source::Lang,
+    ui,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -94,13 +95,17 @@ pub fn run(project: &Project, opts: &mut Options) -> Result<ExitCode, String> {
 }
 
 pub fn boards(root: &Path, opts: &Options) -> Result<Vec<String>, String> {
+    let rules = project_config::read_exclusions(root)?;
+    let excluded = |path: &Path| project_config::excluded(&rules, path);
     if let Some(board) = &opts.board {
+        if excluded(&Path::new(SOURCE_DIR).join(board)) {
+            return Err(format!("board '{board}' is excluded by easypp.conf"));
+        }
         return Ok(vec![board.clone()]);
     }
-    let boards: Vec<_> = crate::entries(&root.join(SOURCE_DIR))?
+    let mut boards: Vec<_> = crate::entries(&root.join(SOURCE_DIR))?
         .into_iter()
         .filter(|path| path.is_dir())
-        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     if boards.is_empty() {
         return Err(format!(
@@ -108,7 +113,16 @@ pub fn boards(root: &Path, opts: &Options) -> Result<Vec<String>, String> {
             board::built_in().next().unwrap_or("my-board")
         ));
     }
-    Ok(boards)
+    boards.retain(|path| !excluded(path.strip_prefix(root).unwrap()));
+    boards
+        .into_iter()
+        .map(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("invalid board directory {}", path.display()))
+        })
+        .collect()
 }
 
 fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathBuf, String> {

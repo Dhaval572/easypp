@@ -11,7 +11,7 @@ use easypp_core::{
     layout::{BIN_DIR, BUILD_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR, sorted_entries},
     options::Options,
     parallel::TaskGraph,
-    process,
+    process, project_config,
     source::executable_name,
     ui,
 };
@@ -335,6 +335,13 @@ pub(crate) fn generate(
     };
     plans.retain(|_, plan| selection.includes(root, opts, &plan.task.component));
 
+    // CMake compares the hook's full user-space declaration with this
+    // snapshot. Only selected components contribute outputs or run jobs.
+    let export_jobs = matches!(mode, Generation::Export)
+        .then(|| plans.values().map(|plan| plan.task.clone()).collect());
+    let exclusions = project_config::read_exclusions(root)?;
+    plans.retain(|_, plan| !project_config::excluded(&exclusions, &plan.task.component));
+
     let mut generated = Generated::from_plans(&plans);
     if let Generation::Watch(paths) = mode {
         // Keep watching declared inputs even if one of the jobs fails.
@@ -343,11 +350,11 @@ pub(crate) fn generate(
         for plan in plans.values() {
             paths.extend(plan.task.inputs.iter().cloned());
         }
-    } else if matches!(mode, Generation::Export) {
+    } else if let Some(jobs) = export_jobs {
         generated.export = Some(GeneratorExport {
             root: opts.dir().join(OUTPUT_DIR),
             plan: GeneratorPlan {
-                jobs: plans.values().map(|plan| plan.task.clone()).collect(),
+                jobs,
                 plan_inputs: inputs,
             },
         });

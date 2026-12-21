@@ -48,6 +48,39 @@ fn info_discovers_platform_targets_before_building() {
 }
 
 #[test]
+fn excluded_platform_components_do_not_enter_discovery_or_the_build() {
+    let p = Project::temporary("platform-exclusions");
+    let entry = r#"module_init(start); module_exit(stop); MODULE_LICENSE("GPL");"#;
+    p.write("src/bin/client.c", "int main(void) { return 0; }\n")
+        .write("src/firmware/skipped/board.toml", "invalid board\n")
+        .write("src/kernel-module/old.c", entry)
+        .write("src/kernel-module/disabled/main.c", entry)
+        .write("easypp.conf", r#"exclude = ["src/firmware/skipped", "src/kernel-module/old.c", "src/kernel-module/disabled", "src/kernel-module/demo/alt.c"]"#);
+    let info = p.ok(&["info"]);
+    assert!(
+        info.contains("client") && !info.contains(".ko") && !info.contains("skipped"),
+        "{info}"
+    );
+    p.ok(&["info", "--check"]);
+    p.ok(&["build"]);
+    assert!(
+        p.fails(&["build", "--board", "skipped"])
+            .contains("excluded")
+    );
+    p.write(
+        "src/firmware/active/board.toml",
+        "triple = 'arm-none-eabi'\n",
+    )
+    .write("src/kernel-module/demo/entry.c", entry)
+    .write("src/kernel-module/demo/alt.c", entry);
+    let info = p.ok(&["info"]);
+    assert!(
+        info.contains("active") && info.contains("demo.ko") && !info.contains("skipped"),
+        "{info}"
+    );
+}
+
+#[test]
 fn info_checks_board_tools_without_requiring_a_host_linker_or_runner() {
     let p = Project::temporary("check-board-tools");
     p.write("src/firmware/demo/main.c", "int main(void) {}");
@@ -815,9 +848,10 @@ else:
         (out/(f+".c")).write_text("int "+f+"(void) { return "+(Path("input").read_text() if job == "library" else "0")+"; }\n")
 "##);
     p.write("src/firmware/demo/ignored.c", "#error excluded source\n")
+        .write("src/firmware/other/board.toml", "invalid board\n")
         .write(
             "easypp.conf",
-            r#"exclude = ["src/firmware/demo/ignored.c"]
+            r#"exclude = ["src/firmware/demo/ignored.c", "src/firmware/other"]
 [[compile]]
 path = "src/firmware/demo/main.c"
 flags = ["-DAPP=main"]
@@ -877,6 +911,18 @@ module_exit(demo_exit);
 MODULE_LICENSE("GPL");
 "#;
     p.write("src/kernel-module/sample/entry.c", module)
+        .write(
+            "src/kernel-module/sample/unused.c",
+            "#error excluded source\n",
+        )
+        .write(
+            "src/kernel-module/sample/unused header.h",
+            "#error excluded header\n",
+        )
+        .write(
+            "easypp.conf",
+            r#"exclude = ["src/kernel-module/sample/unused*"]"#,
+        )
         .write("src/kernel-module/standalone.c", module)
         .write(
             "easypp/generate.py",

@@ -1,7 +1,9 @@
 //! Generates Kbuild inputs for out-of-tree Linux kernel modules.
 use crate::kernel::SOURCE_DIR;
 use easypp_build::{builder, project::Project};
-use easypp_core::{cross, generated, options::Options, source::mask_comments_and_literals, ui};
+use easypp_core::{
+    cross, generated, options::Options, project_config, source::mask_comments_and_literals, ui,
+};
 use std::fmt::Write;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -61,25 +63,46 @@ struct Plan {
     kbuild: String,
     modules: Vec<String>,
     files: Vec<(PathBuf, PathBuf)>,
+    has_components: bool,
 }
 
 pub fn module_names(root: &Path) -> Result<Vec<String>, String> {
-    Ok(plan(root, None)?.modules)
+    Ok(plan(root, None, &project_config::read_exclusions(root)?)?.modules)
+}
+
+/// Inspection never runs the generator. An eligible component may get
+/// its entry point from the hook even if no handwritten file declares it.
+pub fn needs_build_tree(root: &Path) -> Result<bool, String> {
+    let plan = plan(root, None, &project_config::read_exclusions(root)?)?;
+    Ok(!plan.modules.is_empty()
+        || (plan.has_components && easypp_build::project::has_generator(root)?))
 }
 
 // Only a build has a materialized generator graph.
-fn plan(root: &Path, project: Option<&Project>) -> Result<Plan, String> {
+fn plan(
+    root: &Path,
+    project: Option<&Project>,
+    rules: &[project_config::SourcePattern],
+) -> Result<Plan, String> {
     let source = root.join(SOURCE_DIR);
+    let included = |path: &Path| !project_config::excluded(rules, path.strip_prefix(root).unwrap());
     let mut kbuild = String::new();
     let mut modules = Vec::new();
     let mut files = Vec::new();
-    for path in crate::entries(&source)? {
+    let mut has_components = false;
+    for path in crate::entries(&source)?
+        .into_iter()
+        .filter(|path| included(path))
+    {
         let file = name(&path)?;
         let component = Path::new(SOURCE_DIR).join(file);
         let mut inputs = Vec::new();
         let (module, directory) = if path.is_dir() {
             let directory = Path::new("sources").join(file);
-            for input in crate::entries(&path)?.into_iter().filter(|p| p.is_file()) {
+            for input in crate::entries(&path)?
+                .into_iter()
+                .filter(|p| included(p) && p.is_file())
+            {
                 inputs.push((directory.join(name(&input)?), input));
             }
             (file.to_owned(), directory)
@@ -94,6 +117,7 @@ fn plan(root: &Path, project: Option<&Project>) -> Result<Plan, String> {
         } else {
             continue;
         };
+        has_components = true;
         let output_dir = Path::new("generated").join(file);
         let mut has_generated = false;
         if let Some(project) = project {
@@ -144,6 +168,7 @@ fn plan(root: &Path, project: Option<&Project>) -> Result<Plan, String> {
         kbuild,
         modules,
         files,
+        has_components,
     })
 }
 
@@ -153,7 +178,8 @@ pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> 
         kbuild,
         modules,
         files,
-    } = plan(root, Some(project))?;
+        ..
+    } = plan(root, Some(project), project.exclusions())?;
     if modules.is_empty() {
         if opts.kernel_build.is_some() {
             return Err(format!(

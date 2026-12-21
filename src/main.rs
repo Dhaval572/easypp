@@ -454,7 +454,7 @@ fn run_action(
             ..project::BuildSelection::USERSPACE
         },
         Actions::Info { .. } | Actions::Build { .. } if !selected_build => {
-            default_targets(&root, &opts, write_report)
+            default_targets(&root, &opts, write_report)?
         }
         Actions::KernelTest { program, .. } => project::BuildSelection {
             userspace: program.as_ref().map(|name| ExecutableSelection {
@@ -720,10 +720,15 @@ fn run_action(
 }
 
 /// An unfiltered build, project summary and toolchain check select the same targets.
-fn default_targets(root: &Path, opts: &Options, write_report: bool) -> project::BuildSelection {
+fn default_targets(
+    root: &Path,
+    opts: &Options,
+    write_report: bool,
+) -> Result<project::BuildSelection, String> {
     let firmware = cfg!(target_os = "linux")
         && opts.cross.is_none()
-        && (opts.board.is_some() || root.join(firmware::SOURCE_DIR).is_dir());
+        && (opts.board.is_some() || root.join(firmware::SOURCE_DIR).is_dir())
+        && !firmware::boards(root, opts)?.is_empty();
     let kernel =
         cfg!(target_os = "linux") && opts.board.is_none() && root.join(kernel::SOURCE_DIR).is_dir();
     // Firmware can share src/libs without a host toolchain.
@@ -734,11 +739,11 @@ fn default_targets(root: &Path, opts: &Options, write_report: bool) -> project::
     } else {
         !firmware || write_report || root.join(BIN_DIR).is_dir() || root.join(TESTS_DIR).is_dir()
     };
-    project::BuildSelection {
+    Ok(project::BuildSelection {
         userspace: userspace.then_some(ExecutableSelection::ALL),
         firmware,
         kernel,
-    }
+    })
 }
 
 fn has_userspace(root: &Path) -> bool {

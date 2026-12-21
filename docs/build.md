@@ -184,6 +184,9 @@ use `src/firmware/<board>`, `src/kernel-module/<name>.c`, or
 compiling any target. Selecting a board runs jobs for that board and
 project libraries. A user-space build such as `easypp build --binaries`
 skips board and kernel jobs.
+When [source exclusions](#source-selection-and-compiler-flags) match an
+entire component, Easypp still reads the generator plan but skips that
+component's jobs. Re-export CMake after changing the selected components.
 
 Paths in `inputs` are relative to the project root. `outputs` and optional
 `generated_inputs` are relative to the component's generated directory.

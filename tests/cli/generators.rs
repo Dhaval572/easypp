@@ -10,6 +10,45 @@ fn builds_when_easypp_is_a_file_in_the_project_root() {
 }
 
 #[test]
+fn only_selected_components_run_generators_in_native_and_exported_builds() {
+    if !have("python3") {
+        return;
+    }
+    let p = Project::temporary("generator-exclusions");
+    p.write("easypp.conf", r#"exclude = ["src/*/skip", "src/kernel-module/skip.c"]"#)
+        .write("src/bin/main.c", "#include \"value.h\"\nint main(void) { return VALUE; }\n")
+        .write("src/libs/skip/old.hpp", "#error excluded\n")
+        .write("src/firmware/skip/board.toml", "invalid board\n")
+        .write("src/kernel-module/skip.c", "#error excluded\n")
+        .write("easypp/generate.py", r##"import json, sys
+from pathlib import Path
+if sys.argv[1] == "plan":
+    components = {"app": "src/bin/main.c", "library": "src/libs/skip",
+                  "board": "src/firmware/skip", "module": "src/kernel-module/skip.c"}
+    print(json.dumps([dict(name=k, component=v, outputs=["value.h"]) for k,v in components.items()]))
+elif sys.argv[2] == "app":
+    (Path(sys.argv[3]) / "value.h").write_text("#define VALUE 0\n")
+else:
+    sys.exit("unexpected generator " + sys.argv[2])
+"##);
+    let check = p.ok(&["info", "--check"]);
+    assert!(!check.contains("Kernel"), "{check}");
+    p.ok(&["build"]);
+    p.ok(&["export-cmake"]);
+    for args in [
+        &["-S", ".", "-B", "out", "-G", "Ninja"][..],
+        &["--build", "out"],
+    ] {
+        let output = Command::new("cmake")
+            .current_dir(&p.dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+    }
+}
+
+#[test]
 fn decorated_generators_track_each_match_and_export_to_cmake() {
     if !have("python3") {
         return;

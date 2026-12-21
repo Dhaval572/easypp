@@ -27,6 +27,7 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
     let selection = root
         .as_deref()
         .map(|root| crate::default_targets(root, opts, false))
+        .transpose()?
         .unwrap_or(project::BuildSelection::USERSPACE);
     let mut ok = true;
     if opts.kernel_build.is_some() && !selection.kernel {
@@ -44,7 +45,7 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
         #[cfg(target_os = "linux")]
         if selection.kernel {
             use easypp_platforms::kernel;
-            if !kernel::module_names(root)?.is_empty() || project::has_generator(root)? {
+            if kernel::needs_build_tree(root)? {
                 let tree = kernel::build_tree(opts)?;
                 ui::status("Kernel", &tree.display().to_string());
                 ok &= tool("make", "Install GNU Make to build kernel modules.");

@@ -17,7 +17,9 @@ easypp build --board mps2-an385
 easypp run --board mps2-an385
 ```
 
-Without `--board`, `build` builds the discovered board folders. `run` infers
+Without `--board`, `build` builds the discovered board folders. Use
+`exclude = ["src/firmware/other"]` in `easypp.conf` to skip a board.
+An explicit build or run of an excluded board reports an error. `run` infers
 the board for a firmware project with one board folder. In a mixed project,
 use `--board` to select firmware for `run`. Libraries included from
 `src/libs` are compiled for the board and can also have host-side tests.
@@ -214,7 +216,10 @@ helper source files, put its C files and headers together in
 `module_init`, `module_exit`, and `MODULE_LICENSE` calls. At the top level,
 C files without all three calls are ignored. The folder or file stem
 determines the module name. `easypp info` lists the discovered `.ko` files
-without requiring kernel headers or running Make. Use `easypp info --check`
+without requiring kernel headers or running Make. Discovery and Kbuild
+staging both respect [source exclusions](build.md#source-selection-and-compiler-flags)
+for standalone modules, module directories and files inside them.
+Use `easypp info --check`
 to check for GNU Make and the running kernel's build tree. For a cross build,
 use `easypp info --target TRIPLE --kernel-build DIR` to check the selected
 tree and its target architecture. Specifying `--kernel-build` implies `--check`.
