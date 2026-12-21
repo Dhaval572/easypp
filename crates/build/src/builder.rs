@@ -1213,12 +1213,12 @@ pub struct Freshness<'a> {
     inputs: HashMap<PathBuf, Option<SystemTime>>,
 }
 
-fn check_freshness(
+fn check_freshness<'a>(
     opts: &Options,
     output: &Path,
     additional: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
-    inputs: &[PathBuf],
+    inputs: impl IntoIterator<Item = &'a PathBuf>,
     mut cache: Option<&mut Freshness>,
 ) -> Option<SystemTime> {
     let Ok(state) = output_state(output, additional) else {
@@ -1346,8 +1346,12 @@ impl<'a> Freshness<'a> {
         additional: &[PathBuf],
         cmd: &[String],
         inputs: &[PathBuf],
+        module_inputs: &[PathBuf],
     ) -> bool {
-        let Some(cutoff) = check_freshness(opts, output, additional, cmd, inputs, Some(self))
+        // Check timestamps for every dependency, but only scan depfile inputs
+        // for quoted includes. A compiled module is not a source file.
+        let all_inputs = inputs.iter().chain(module_inputs);
+        let Some(cutoff) = check_freshness(opts, output, additional, cmd, all_inputs, Some(self))
         else {
             return false;
         };
@@ -1378,10 +1382,7 @@ impl<'a> Freshness<'a> {
         let from_inputs = || {
             inputs.iter().find_map(|input| {
                 let dir = input.parent()?;
-                if dir.starts_with("src")
-                    && changed(dir)
-                    && header_may_have_changed(input, dir, None, inputs)
-                {
+                if changed(dir) && header_may_have_changed(input, dir, None, inputs) {
                     return Some(dir.to_owned());
                 }
                 let project = project?;

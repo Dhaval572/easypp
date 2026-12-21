@@ -82,16 +82,22 @@ fn compiler_job(
     opts: &Options,
     output: PathBuf,
     cmd: Vec<String>,
-    module_inputs: impl IntoIterator<Item = PathBuf>,
+    module_inputs: &[PathBuf],
     bmi: Option<PathBuf>,
     freshness: &mut super::Freshness,
     describe: impl FnOnce() -> (&'static str, String),
 ) -> Option<Job> {
     let mut additional_outputs = vec![depfile_path(&output)];
     additional_outputs.extend(bmi);
-    if let Ok(mut inputs) = depfile::read(&additional_outputs[0]) {
-        inputs.extend(module_inputs);
-        if freshness.compiler_up_to_date(opts, &output, &additional_outputs, &cmd, &inputs) {
+    if let Ok(inputs) = depfile::read(&additional_outputs[0]) {
+        if freshness.compiler_up_to_date(
+            opts,
+            &output,
+            &additional_outputs,
+            &cmd,
+            &inputs,
+            module_inputs,
+        ) {
             return None;
         }
     } else {
@@ -123,7 +129,7 @@ fn source_job(
         imports.extend(compiler.map(Path::to_path_buf));
     }
     let bmi = project.modules.provides(src).then(|| bmi_path(opts, src));
-    compiler_job(opts, obj, cmd, imports, bmi, freshness, || {
+    compiler_job(opts, obj, cmd, &imports, bmi, freshness, || {
         ("Compiling", src.display().to_string())
     })
 }
@@ -186,7 +192,7 @@ pub(super) fn compile_units<'a>(
                     opts,
                     output,
                     cmd,
-                    [compiler.clone()],
+                    std::slice::from_ref(&compiler),
                     None,
                     &mut super::Freshness::for_project(project),
                     || {

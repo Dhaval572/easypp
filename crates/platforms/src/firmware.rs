@@ -351,8 +351,14 @@ fn compile(
     let additional = std::slice::from_ref(&depfile);
     match depfile::read(&depfile) {
         Ok(inputs)
-            if builder::Freshness::default()
-                .compiler_up_to_date(opts, object, additional, &cmd, &inputs) =>
+            if builder::Freshness::default().compiler_up_to_date(
+                opts,
+                object,
+                additional,
+                &cmd,
+                &inputs,
+                &[],
+            ) =>
         {
             return Ok(inputs);
         }

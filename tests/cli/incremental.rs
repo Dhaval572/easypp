@@ -492,6 +492,35 @@ fn escaped_depfile_paths_stay_incremental() {
 }
 
 #[test]
+fn a_new_sibling_of_an_external_header_shadows_the_fallback() {
+    let p = Project::temporary("external-quoted");
+    p.write(
+        "src/bin/app.c",
+        "#include <pkg/api.h>\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+    )
+    .write("sdk/pkg/api.h", "#include \"value.h\"\n")
+    .write("fallback/value.h", "#define VALUE 11\n");
+    let run = || {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CPPFLAGS", "-Isdk -Ifallback")
+            .args(["run", "--release"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        out
+    };
+    assert_eq!(run().stdout, b"11\n");
+    p.write("sdk/pkg/unrelated.h", "");
+    assert!(!text(&run()).contains("Compiling"));
+    p.write("sdk/pkg/value.h", "#define VALUE 42\n");
+    assert_eq!(run().stdout, b"42\n");
+    assert!(!text(&run()).contains("Compiling"));
+    p.remove("sdk/pkg/value.h");
+    assert_eq!(run().stdout, b"11\n");
+}
+
+#[test]
 fn recompiles_when_an_sdk_symlink_selects_older_headers() {
     use std::os::unix::fs::symlink;
 
