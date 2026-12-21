@@ -435,12 +435,17 @@ package looks up pkg-config dependencies when configuring the client.
   Use `--force` to replace existing files at the generated paths.
   Build the export and run `cmake --install build-cmake --prefix /path/to/prefix`
   to install its programs, libraries, headers, and development metadata.
-- **Formatting and linting**: `easypp fmt` formats the project's own code
-  (WebKit-like: four spaces, braces on every body, 120 columns) and
-  `easypp lint` runs clang-tidy with checks that find real bugs (use after move,
-  unchecked conversions, exceptions escaping, ...) without style nagging.
-  `easypp new` writes these settings as `.clang-format` and `.clang-tidy`, so
-  the editor agrees with the commands; a project's own files always win.
+- **Formatting and linting** cover `src/bin`, `src/libs`, `src/tests`,
+  `src/firmware/<board>` and `src/kernel-module`. Source discovery skips
+  hidden entries, symlinks and `src/thirdparty`. `easypp fmt` formats sources
+  and headers with four spaces, braces on every body and a 120-column limit.
+  `easypp lint` runs clang-tidy on C and C++ sources and checks included
+  headers. Firmware uses the board's target and compiler flags. For kernel
+  modules, lint checks C sources and uses native Linux kernel headers when
+  available. It does not run Kbuild or reproduce all its compiler options.
+  `easypp new` writes `.clang-format` and `.clang-tidy`. Existing project
+  settings take precedence. If an older `HeaderFilterRegex` lists only
+  `libs|bin|tests`, add `firmware|kernel-module` to include those headers.
 
 ### C and C++ API documentation
 

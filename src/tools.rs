@@ -5,13 +5,14 @@
 
 use easypp_build::{builder, project::Project};
 use easypp_core::{
-    layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, walk_all},
+    layout::{FIRMWARE_DIR, KERNEL_DIR, PROJECT_DIRS, project_files},
     options::Options,
     parallel, process,
     source::Lang,
     ui,
 };
 use easypp_deps::qt;
+use easypp_platforms::firmware;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -40,23 +41,31 @@ misc-redundant-expression,misc-unused-using-decls,\
 cppcoreguidelines-slicing,cppcoreguidelines-pro-type-member-init";
 
 /// Only the project's own headers are checked, not third-party or system ones.
-const TIDY_HEADERS: &str = "src/(libs|bin|tests)/";
+fn tidy_headers() -> String {
+    let dirs = PROJECT_DIRS.map(|dir| dir.replace('/', r"[/\\]"));
+    format!(r"(^|[/\\])({})[/\\]", dirs.join("|"))
+}
 
 /// The `.clang-tidy` file `easypp new` writes.
 pub fn tidy_file() -> String {
-    format!("Checks: '{TIDY_CHECKS}'\nHeaderFilterRegex: '{TIDY_HEADERS}'\n")
+    format!(
+        "Checks: '{TIDY_CHECKS}'\nHeaderFilterRegex: '{}'\n",
+        tidy_headers()
+    )
 }
 
 /// Keeps the warnings located in the project's own files (with their notes and
 /// code excerpts). The static analyzer can follow a path from the project's
 /// code into a system or third-party header and report it there; that is not
 /// something the student can fix.
-fn own_warnings(output: &str) -> (String, usize) {
+fn own_warnings(root: &Path, output: &str) -> (String, usize) {
     let is_header = |line: &str| line.contains(": warning: ") || line.contains(": error: ");
     let is_own = |line: &str| {
-        ["src/libs/", "src/bin/", "src/tests/"]
-            .iter()
-            .any(|p| line.starts_with(p))
+        // clang-tidy can report absolute paths when using explicit flags.
+        let path = Path::new(line);
+        let path = path.strip_prefix(root).unwrap_or(path);
+        let path = path.strip_prefix(".").unwrap_or(path);
+        PROJECT_DIRS.iter().any(|dir| path.starts_with(dir))
     };
     let mut kept = String::new();
     let mut count = 0;
@@ -75,23 +84,20 @@ fn own_warnings(output: &str) -> (String, usize) {
 }
 
 /// The project's own C/C++ files (not third-party, not generated).
-fn own_files(root: &Path, sources_only: bool) -> Vec<PathBuf> {
+fn own_files(root: &Path, sources_only: bool) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
-    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR] {
-        walk_all(&root.join(dir), |path, _| {
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let source = Lang::of(&path).is_some();
-            let header = matches!(
-                ext,
-                "h" | "hh" | "hpp" | "hxx" | "inl" | "ipp" | "tpp" | "cuh"
-            );
-            if source || (!sources_only && header) {
-                out.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
-            }
-        });
+    for path in project_files(root) {
+        let path = path.map_err(|e| format!("cannot list project files: {e}"))?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let header = matches!(
+            ext,
+            "h" | "hh" | "hpp" | "hxx" | "inl" | "ipp" | "tpp" | "cuh"
+        );
+        if Lang::of(&path).is_some() || (!sources_only && header) {
+            out.push(path);
+        }
     }
-    out.sort();
-    out
+    Ok(out)
 }
 
 fn tool(name: &str) -> Result<(), String> {
@@ -108,7 +114,7 @@ fn tool(name: &str) -> Result<(), String> {
 /// reports which ones are not formatted (for CI). Returns true if all is well.
 pub fn format(root: &Path, opts: &Options, check: bool) -> Result<bool, String> {
     tool("clang-format")?;
-    let files = own_files(root, false);
+    let files = own_files(root, false)?;
     if files.is_empty() {
         return Ok(true);
     }
@@ -179,13 +185,23 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
     plan.generate()?;
     plan.write_compile_commands()?;
 
-    let mut files = own_files(&project.root, true);
-    files.retain(|file| Lang::of(file) != Some(Lang::Cuda));
+    let mut files = own_files(&project.root, true)?;
+    files.retain(|file| match Lang::of(file) {
+        Some(Lang::C) => true,
+        Some(Lang::Cpp) => !file.starts_with(KERNEL_DIR),
+        _ => false,
+    });
+    #[cfg(target_os = "linux")]
+    let kernel_headers = files
+        .iter()
+        .any(|file| file.starts_with(KERNEL_DIR))
+        .then(|| easypp_platforms::kernel::lint_headers(opts));
     let config = if project.root.join(".clang-tidy").exists() {
         None
     } else {
         Some(format!(
-            "{{Checks: '{TIDY_CHECKS}', HeaderFilterRegex: '{TIDY_HEADERS}'}}"
+            "{{Checks: '{TIDY_CHECKS}', HeaderFilterRegex: '{}'}}",
+            tidy_headers()
         ))
     };
 
@@ -194,13 +210,48 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
     parallel::for_each(files.iter(), opts.jobs, |file| {
         ui::status("Linting", &file.display().to_string());
         let mut command = opts.build_command("clang-tidy");
-        command
-            .current_dir(&project.root)
-            .args(["-p", ".", "--quiet"]);
+        command.current_dir(&project.root).arg("--quiet");
         if let Some(config) = &config {
             command.arg(format!("--config={config}"));
         }
-        match command.arg(file).output() {
+        // Platform sources have no host compile command. Supplying explicit
+        // arguments also prevents clang-tidy borrowing a nearby host target.
+        if file.starts_with(FIRMWARE_DIR) {
+            match firmware::lint_flags(project, opts, file) {
+                Ok(flags) => command.arg(file).arg("--").args(flags),
+                Err(message) => {
+                    *error.lock().unwrap() = Some(message);
+                    return;
+                }
+            };
+        } else if let Ok(relative) = file.strip_prefix(KERNEL_DIR) {
+            command.arg(file).args([
+                "--",
+                "-std=gnu11",
+                "-fms-extensions",
+                "-D__KERNEL__",
+                "-DMODULE",
+            ]);
+            #[cfg(target_os = "linux")]
+            command.args(kernel_headers.iter().flatten());
+            let Some(entry) = relative.iter().next().and_then(|part| part.to_str()) else {
+                *error.lock().unwrap() = Some(format!("invalid module path {}", file.display()));
+                return;
+            };
+            let component = Path::new(KERNEL_DIR).join(entry);
+            let name = if component == *file {
+                entry.strip_suffix(".c").unwrap_or(entry)
+            } else {
+                entry
+            }
+            .replace('-', "_");
+            command.arg(format!(r#"-DKBUILD_MODNAME="{name}""#));
+            command.arg(format!("-D__KBUILD_MODNAME=kmod_{name}"));
+            command.args(project.generated.include_flags(&component));
+        } else {
+            command.args(["-p", "."]).arg(file);
+        }
+        match command.output() {
             Ok(out) if !out.status.success() => {
                 eprint!(
                     "{}{}",
@@ -214,7 +265,8 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
                 ));
             }
             Ok(out) => {
-                let (text, count) = own_warnings(&String::from_utf8_lossy(&out.stdout));
+                let (text, count) =
+                    own_warnings(&project.root, &String::from_utf8_lossy(&out.stdout));
                 if count > 0 {
                     eprint!("{text}");
                     *warnings.lock().unwrap() += count;
@@ -331,12 +383,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keeps_platform_diagnostics_only_within_the_project() {
+        let output = "/project/src/firmware/demo/reset.c:2:1: warning: board [check]\n\
+                      /project/src/firmware/demo/board.h:1:1: note: defined here\n\
+                      /other/src/firmware/demo/reset.c:2:1: warning: unrelated [check]\n\
+                      ./src/kernel-module/demo.c:1:3: warning: module [check]\n\
+                      src/kernel-module-extra/demo.c:1:3: warning: unrelated [check]\n";
+        let (text, count) = own_warnings(Path::new("/project"), output);
+        assert_eq!(count, 2);
+        assert!(text.contains("board [check]") && text.contains("defined here"));
+        assert!(text.contains("module [check]") && !text.contains("unrelated"));
+    }
+
+    #[test]
     fn keeps_only_warnings_in_project_files() {
         let output = "src/libs/a/a.cpp:3:5: warning: bad thing [check]\n    int x;\n    ^\n\
                       /usr/include/boost/x.hpp:9:1: warning: analyzer path [clang-analyzer-x]\n    y;\n\
                       src/libs/a/a.cpp:8:1: note: called from here\n\
                       src/thirdparty/z/z.c:1:1: warning: theirs [check]\n";
-        let (text, count) = own_warnings(output);
+        let (text, count) = own_warnings(Path::new("/project"), output);
         assert_eq!(count, 1);
         assert!(
             text.contains("bad thing")

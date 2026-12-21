@@ -16,6 +16,9 @@ pub const BIN_DIR: &str = "src/bin";
 pub const TESTS_DIR: &str = "src/tests";
 pub const THIRDPARTY_DIR: &str = "src/thirdparty";
 
+/// Handwritten project code, excluding vendored dependencies.
+pub const PROJECT_DIRS: [&str; 5] = [BIN_DIR, LIBS_DIR, TESTS_DIR, KERNEL_DIR, FIRMWARE_DIR];
+
 pub(crate) const LOCKED_PROJECTS: &str = "EASYPP_LOCKED_PROJECTS";
 
 pub(crate) struct ProjectLock {
@@ -141,11 +144,7 @@ pub(crate) fn lock_project(root: &Path) -> Result<ProjectLock, String> {
 /// Walks up from `start` to the first folder that looks like a project.
 pub fn find_root(start: &Path) -> Result<PathBuf, String> {
     for dir in start.ancestors() {
-        let src = dir.join("src");
-        if ["libs", "bin", "tests", "kernel-module", "firmware"]
-            .iter()
-            .any(|d| src.join(d).is_dir())
-        {
+        if PROJECT_DIRS.iter().any(|d| dir.join(d).is_dir()) {
             return Ok(dir.to_path_buf());
         }
     }
@@ -202,6 +201,30 @@ fn files(dir: &Path, hidden: bool) -> impl Iterator<Item = DirEntry> + use<> {
 /// Visible files under `dir`, recursively, sorted.
 pub fn walk(dir: &Path) -> Vec<PathBuf> {
     files(dir, false).map(DirEntry::into_path).collect()
+}
+
+/// Project-relative files for source tools that may edit them in place.
+/// Unlike build discovery, never follow aliases into a dependency or SDK.
+pub fn project_files(root: &Path) -> impl Iterator<Item = std::io::Result<PathBuf>> + '_ {
+    WalkDir::new(root.join("src"))
+        .follow_root_links(false)
+        .min_depth(1)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(move |entry| {
+            !is_hidden(entry.file_name())
+                && (entry.depth() != 1
+                    || PROJECT_DIRS
+                        .iter()
+                        .any(|dir| entry.path() == root.join(dir)))
+        })
+        .filter_map(move |entry| match entry {
+            Ok(entry) => entry
+                .file_type()
+                .is_file()
+                .then(|| Ok(entry.path().strip_prefix(root).unwrap().to_path_buf())),
+            Err(error) => Some(Err(error.into())),
+        })
 }
 
 /// Visit files under `dir`, including hidden entries, in sorted order.

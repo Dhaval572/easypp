@@ -448,6 +448,11 @@ fn run_action(
         None
     };
     let selection = match &action {
+        Actions::Lint => project::BuildSelection {
+            firmware: root.join(firmware::SOURCE_DIR).is_dir(),
+            kernel: root.join(kernel::SOURCE_DIR).is_dir(),
+            ..project::BuildSelection::USERSPACE
+        },
         Actions::Info { .. } | Actions::Build { .. } if !selected_build => {
             default_targets(&root, &opts, write_report)
         }

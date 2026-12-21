@@ -336,6 +336,49 @@ pub fn build_tree(opts: &Options) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Give clang-tidy the native kernel's generated configuration and header
+/// search order without invoking Kbuild or staging a copy of the module.
+pub fn lint_headers(opts: &Options) -> Vec<std::ffi::OsString> {
+    let mut flags = Vec::new();
+    let tree = match build_tree(opts) {
+        Ok(tree) => tree,
+        Err(error) => {
+            ui::warn(&format!("linting without kernel headers: {error}"));
+            return flags;
+        }
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x86",
+        "aarch64" => "arm64",
+        "riscv64" => "riscv",
+        arch => arch,
+    };
+    let arch = tree.join("arch").join(arch);
+    flags.push("-nostdinc".into());
+    for path in [
+        arch.join("include"),
+        arch.join("include/generated"),
+        tree.join("include"),
+        arch.join("include/uapi"),
+        arch.join("include/generated/uapi"),
+        tree.join("include/uapi"),
+        tree.join("include/generated/uapi"),
+    ] {
+        flags.extend(["-isystem".into(), path.into_os_string()]);
+    }
+    for header in [
+        "linux/compiler-version.h",
+        "linux/kconfig.h",
+        "linux/compiler_types.h",
+    ] {
+        let path = tree.join("include").join(header);
+        if path.is_file() {
+            flags.extend(["-include".into(), path.into_os_string()]);
+        }
+    }
+    flags
+}
+
 fn toolchain(opts: &Options) -> Result<(PathBuf, String, Vec<String>), String> {
     if opts.cross.is_some() {
         let (kernel, target, arch) = target_kernel(opts)?;

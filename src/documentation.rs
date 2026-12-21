@@ -1,7 +1,7 @@
 //! Documentation generators run under the project lock, without provisioning or compilation.
 use easypp_core::{
     generated,
-    layout::{BIN_DIR, BUILD_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR, is_hidden},
+    layout::{BUILD_DIR, PROJECT_DIRS, TESTS_DIR, is_hidden},
     options::Options,
     process, project_config, ui,
 };
@@ -36,7 +36,7 @@ fn default_inputs(root: &Path, tests: bool) -> io::Result<String> {
     if root.join("src").is_symlink() {
         return Err(Error::other("cannot document a linked src directory"));
     }
-    let inputs = [BIN_DIR, LIBS_DIR, TESTS_DIR, KERNEL_DIR, FIRMWARE_DIR]
+    let inputs = PROJECT_DIRS
         .into_iter()
         .filter(|dir| !tests || *dir == TESTS_DIR)
         .filter(|dir| root.join(dir).is_dir() && !root.join(dir).is_symlink())

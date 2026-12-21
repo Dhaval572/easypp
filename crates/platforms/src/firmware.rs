@@ -281,18 +281,14 @@ fn compiler_runtime(board: &Board) -> Option<PathBuf> {
     (output.status.success() && path.is_absolute() && path.is_file()).then_some(path)
 }
 
-fn compile(
+fn compile_flags(
+    cmd: &mut Vec<String>,
     project: &Project,
     board: &Board,
     source: &Path,
-    object: &Path,
-    include_flags: &[String],
     opts: &Options,
-    commands: &mut builder::FirmwareCommands,
-) -> Result<Vec<PathBuf>, String> {
-    let depfile = object.with_extension("d");
+) {
     let cpp = Lang::of(source) == Some(Lang::Cpp);
-    let mut cmd = board.driver(cpp);
     let flags = || board.cflags.iter().chain(project.compile_options(source));
     if cpp {
         if !flags().any(|flag| flag.starts_with("-std=")) {
@@ -314,6 +310,40 @@ fn compile(
         ]
         .map(str::to_owned),
     );
+}
+
+/// Clang-tidy needs the board's target even when GCC normally selects it
+/// through the driver name. Never pass dependency or object output options.
+pub fn lint_flags(project: &Project, opts: &Options, source: &Path) -> Result<Vec<String>, String> {
+    let name = source
+        .strip_prefix(SOURCE_DIR)
+        .ok()
+        .and_then(|path| path.iter().next())
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("invalid firmware path {}", source.display()))?;
+    let board = board(&project.root, name)?;
+    let dir = Path::new(SOURCE_DIR).join(name);
+    let mut flags = vec![format!("--target={}", board.triple)];
+    flags.extend_from_slice(&board.cflags);
+    compile_flags(&mut flags, project, &board, source, opts);
+    flags.extend([format!("-I{LIBS_DIR}"), format!("-I{}", dir.display())]);
+    flags.extend(project.generated.include_flags(&dir));
+    flags.extend(project.compile_options(source).cloned());
+    Ok(flags)
+}
+
+fn compile(
+    project: &Project,
+    board: &Board,
+    source: &Path,
+    object: &Path,
+    include_flags: &[String],
+    opts: &Options,
+    commands: &mut builder::FirmwareCommands,
+) -> Result<Vec<PathBuf>, String> {
+    let depfile = object.with_extension("d");
+    let mut cmd = board.driver(Lang::of(source) == Some(Lang::Cpp));
+    compile_flags(&mut cmd, project, board, source, opts);
     let assembly = source.extension().is_some_and(|ext| ext == "s");
     // Clang's integrated assembler has no GNU as --MD. Rebuild raw assembly
     // so edits to .include files cannot leave stale objects.

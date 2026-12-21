@@ -117,6 +117,80 @@ fn fmt_check_reports_and_fmt_fixes() {
 }
 
 #[test]
+fn fmt_includes_firmware_and_kernel_sources_and_headers() {
+    if !have("clang-format") {
+        return;
+    }
+    let p = Project::temporary("fmt-platforms");
+    let files = [
+        "src/firmware/demo/main.cpp",
+        "src/firmware/demo/startup/reset.c",
+        "src/firmware/demo/board.hpp",
+        "src/kernel-module/single.c",
+        "src/kernel-module/demo/helpers.h",
+    ];
+    let code = "int value(){return 42;}\n";
+    for path in files {
+        p.write(path, code);
+    }
+    p.write("src/thirdparty/vendor.c", code);
+    std::os::unix::fs::symlink(
+        p.dir.join("src/thirdparty"),
+        p.dir.join("src/firmware/demo/sdk"),
+    )
+    .unwrap();
+    let report = p.fails(&["fmt", "--check"]);
+    assert!(!report.contains("vendor.c"), "{report}");
+    for file in files {
+        assert!(report.contains(file), "{report}");
+    }
+    p.ok(&["fmt"]);
+    p.ok(&["fmt", "--check"]);
+    for file in files {
+        assert_ne!(
+            fs::read_to_string(p.dir.join(file)).unwrap(),
+            code,
+            "{file}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(p.dir.join("src/thirdparty/vendor.c")).unwrap(),
+        code
+    );
+}
+
+#[test]
+fn lint_checks_board_and_kernel_headers_without_host_compile_commands() {
+    if !have("clang-tidy") {
+        return;
+    }
+    let p = Project::temporary("lint-platforms");
+    let board = "src/firmware/demo";
+    let module = "src/kernel-module/demo";
+    p.write(&format!("{board}/board.toml"), "triple = 'arm-none-eabi'\ncflags = ['-DBOARD_ID=42']\n")
+        .write(&format!("{board}/startup/reset.c"), "#if BOARD_ID != 42 || !defined(__arm__)\n#error wrong board flags\n#endif\n#include <board.h>\n")
+        .write(&format!("{module}/entry.c"), "#if !defined(__KERNEL__) || !defined(MODULE)\n#error missing module flags\n#endif\n#include \"helpers.h\"\n")
+        .write("src/thirdparty/vendor.c", "#error should not lint vendor code\n");
+    let headers = [format!("{board}/board.h"), format!("{module}/helpers.h")];
+    for path in &headers {
+        p.write(path, "static inline int same(int x) { return x == x; }\n");
+    }
+    let report = p.fails(&["lint"]);
+    for header in &headers {
+        assert!(
+            report.contains(header) && report.contains("misc-redundant-expression"),
+            "{report}"
+        );
+        p.write(
+            header,
+            "static inline int same(int x) { return x == 42; }\n",
+        );
+    }
+    assert!(!report.contains("clang-tidy failed"), "{report}");
+    assert!(p.ok(&["lint"]).contains("2 files, no warnings"));
+}
+
+#[test]
 fn lint_reports_tool_failures_even_without_source_warnings() {
     if !have("clang-tidy") {
         return;
