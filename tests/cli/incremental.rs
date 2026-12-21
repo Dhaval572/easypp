@@ -335,13 +335,29 @@ fn relinks_when_external_archives_change_or_disappear() {
             );
         }
     };
+    p.write("driver.rsp", "-Wl,@link.rsp\n")
+        .write("link.rsp", "-Lsdk @names.rsp\n")
+        .write("names.rsp", "-lexternal\n");
     for flags in [
         "sdk/libexternal.a",
         "-Lsdk -lexternal",
         "-L sdk -l:libexternal.a",
+        "-Wl,sdk/libexternal.a",
+        "-Wl,-L,sdk,-lexternal",
+        "-Wl,--library-path=sdk,--library=external",
+        "-Xlinker -L -Xlinker sdk -Xlinker -lexternal",
+        "-Wl,@link.rsp",
+        "@driver.rsp",
+        "-lexternal",
     ] {
         let run = || {
-            Command::new(easypp())
+            let mut command = Command::new(easypp());
+            if flags == "-lexternal" {
+                command.env("LIBRARY_PATH", p.dir.join("sdk"));
+            } else {
+                command.env_remove("LIBRARY_PATH");
+            }
+            command
                 .current_dir(&p.dir)
                 .env("LDFLAGS", flags)
                 .args(["run", "--release"])
@@ -349,12 +365,14 @@ fn relinks_when_external_archives_change_or_disappear() {
                 .unwrap()
         };
         archive(11);
-        assert_eq!(run().stdout, b"11\n");
-        assert!(!text(&run()).contains("Linking"));
+        let first = run();
+        assert_eq!(first.stdout, b"11\n", "{flags}: {}", text(&first));
+        assert!(!text(&run()).contains("Linking"), "{flags}");
         archive(42);
         let changed = run();
         assert_eq!(changed.stdout, b"42\n", "{flags}: {}", text(&changed));
-        assert!(!text(&changed).contains("Compiling"));
+        assert!(!text(&changed).contains("Compiling"), "{flags}");
+        assert!(!text(&run()).contains("Linking"), "{flags}");
         p.remove("sdk/libexternal.a");
         assert!(!run().status.success(), "{flags}");
     }

@@ -354,6 +354,39 @@ pub fn response_files(
     files
 }
 
+/// Expose forwarded arguments for input discovery only. Keep the driver's
+/// original arguments intact for execution and command stamps.
+pub fn expanded_link_flags(flags: &[String]) -> std::borrow::Cow<'_, [String]> {
+    if !flags
+        .iter()
+        .any(|arg| arg.starts_with("-Wl,") || arg == "-Xlinker" || arg.starts_with('@'))
+    {
+        return std::borrow::Cow::Borrowed(flags);
+    }
+
+    let mut pending: Vec<_> = flags.iter().rev().cloned().collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut expanded = Vec::new();
+    while let Some(arg) = pending.pop() {
+        if let Some(parts) = arg.strip_prefix("-Wl,") {
+            pending.extend(parts.rsplit(',').map(str::to_owned));
+        } else if let Some(path) = arg.strip_prefix('@').filter(|path| !path.is_empty()) {
+            // An input only needs watching once, even in cyclic response files.
+            let path = PathBuf::from(path);
+            if seen.insert(path.clone())
+                && let Ok(file) = crate::generated::open_regular(&path)
+                && let Ok(text) = std::io::read_to_string(file)
+                && let Some(nested) = shlex::split(&text)
+            {
+                pending.extend(nested.into_iter().rev());
+            }
+        } else if arg != "-Xlinker" {
+            expanded.push(arg);
+        }
+    }
+    std::borrow::Cow::Owned(expanded)
+}
+
 pub fn host_response_files() -> BTreeMap<PathBuf, Option<String>> {
     let drivers = [Lang::C, Lang::Cpp]
         .into_iter()

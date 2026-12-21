@@ -406,7 +406,10 @@ fn link(
         cmd.extend_from_slice(toolchain::link_flags());
     }
     cmd.extend_from_slice(&build.link_flags);
-    inputs.extend(easypp_deps::system::link_inputs(&cmd[flags_start..]));
+    inputs.extend(easypp_deps::system::link_inputs(
+        &cmd[flags_start..],
+        opts.cross.is_none(),
+    ));
     if let LinkKind::Program(runtime) = &kind {
         if let Some(runtime) = runtime {
             cmd.push(path_str(runtime));

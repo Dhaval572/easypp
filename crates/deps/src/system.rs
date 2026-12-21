@@ -1146,12 +1146,18 @@ fn linker_arguments(flags: &[String]) -> impl Iterator<Item = LinkInput<'_>> {
     std::iter::from_fn(move || {
         loop {
             let item = match flags.next()? {
-                "-L" => LinkInput::Search(Path::new(flags.next()?)),
-                "-l" => LinkInput::Library(flags.next()?),
-                "-F" | "-R" | "-T" | "-u" | "-framework" | "-Xlinker" => {
+                "-L" | "--library-path" => LinkInput::Search(Path::new(flags.next()?)),
+                "-l" | "--library" => LinkInput::Library(flags.next()?),
+                "-F" | "-R" | "-T" | "-u" | "-framework" | "-Xlinker" | "-o" | "-rpath"
+                | "--rpath" | "-rpath-link" | "--rpath-link" | "-soname" | "--soname"
+                | "-install_name" | "--out-implib" | "-Map" => {
                     flags.next()?;
                     continue;
                 }
+                arg if let Some(dir) = arg.strip_prefix("--library-path=") => {
+                    LinkInput::Search(Path::new(dir))
+                }
+                arg if let Some(name) = arg.strip_prefix("--library=") => LinkInput::Library(name),
                 arg if arg.starts_with("-L") => LinkInput::Search(Path::new(&arg[2..])),
                 arg if arg.starts_with("-l") => LinkInput::Library(&arg[2..]),
                 arg if !arg.starts_with('-') => LinkInput::File(arg),
@@ -1207,11 +1213,12 @@ pub fn dll_search_dirs(flags: &[String]) -> Vec<PathBuf> {
 
 /// Watch explicit search directories too: removing a candidate can
 /// change the selected library even when all remaining files are old.
-pub fn link_inputs(flags: &[String]) -> Vec<PathBuf> {
+pub fn link_inputs(flags: &[String], native: bool) -> Vec<PathBuf> {
+    let flags = toolchain::expanded_link_flags(flags);
     let mut inputs = Vec::new();
     let mut dirs = Vec::new();
     let mut names = Vec::new();
-    for arg in linker_arguments(flags) {
+    for arg in linker_arguments(&flags) {
         match arg {
             LinkInput::File(file)
                 if library_artifact_name(file).is_some()
@@ -1221,7 +1228,7 @@ pub fn link_inputs(flags: &[String]) -> Vec<PathBuf> {
                 inputs.push(PathBuf::from(file))
             }
             LinkInput::File(_) => (),
-            LinkInput::Search(dir) => dirs.push(dir),
+            LinkInput::Search(dir) => dirs.push(dir.to_owned()),
             LinkInput::Library(name) => {
                 if let Some(exact) = name.strip_prefix(':') {
                     names.push(exact.to_owned());
@@ -1240,6 +1247,9 @@ pub fn link_inputs(flags: &[String]) -> Vec<PathBuf> {
         }
     }
     if !names.is_empty() {
+        if native && let Some(paths) = std::env::var_os("LIBRARY_PATH") {
+            dirs.extend(std::env::split_paths(&paths));
+        }
         for dir in dirs {
             let parent = dir
                 .ancestors()
@@ -1380,6 +1390,27 @@ mod tests {
         assert_eq!(
             declared_library_names(&flags.map(str::to_owned)),
             ["codec", "decoder", "vendor", "plug"]
+        );
+    }
+
+    #[test]
+    fn distinguishes_forwarded_inputs_from_linker_option_values() {
+        let flags = [
+            "-Wl,-soname,libapi.so",
+            "-Wl,-rpath,libdir.so",
+            "-Xlinker",
+            "--out-implib",
+            "-Xlinker",
+            "libapi.dll.a",
+            "-Wl,libvendor.a",
+            "file,with,commas.o",
+        ];
+        assert_eq!(
+            link_inputs(&flags.map(str::to_owned), false),
+            [
+                PathBuf::from("libvendor.a"),
+                PathBuf::from("file,with,commas.o")
+            ]
         );
     }
 

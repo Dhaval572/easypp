@@ -756,7 +756,8 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   as `#include <pkg/value.h>` in scanned project files, it also checks the
   corresponding subdirectories under each search root.
 - The linker tracks explicit object and library paths and library candidates
-  in directories supplied through `-L`.
+  in directories supplied through `-L` or, for native builds, `LIBRARY_PATH`.
+  This includes arguments passed through `-Wl,`, `-Xlinker` and response files.
 - If you suspect a stale result after changing implicit toolchain search paths,
   replacing a sysroot, or adding nested headers referenced only through macros
   or external headers, run `easypp clean`. The checks use filesystem metadata.
