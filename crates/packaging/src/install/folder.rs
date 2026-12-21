@@ -141,6 +141,9 @@ impl Destination {
                 {
                     continue;
                 }
+                // A preserved local edit is no longer ours to remove on a
+                // subsequent uninstall, even if its contents change back.
+                retired.push(relative.clone());
                 let path = destination(&prefix, relative)?;
                 if regular_file(&path)? {
                     if generated::digest(&path)? != *digest {
@@ -153,7 +156,6 @@ impl Destination {
                         replacement: None,
                     });
                 }
-                retired.push(relative.clone());
             }
             for key in retired {
                 manifest.remove(&key);
@@ -490,6 +492,30 @@ mod tests {
         assert!(!prefix.join("lib/pkgconfig/foo.pc").exists());
         assert_eq!(fs::read(prefix.join("bin/unrelated")).unwrap(), b"keep");
         assert_eq!(fs::read(prefix.join("share/edited")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn uninstall_relinquishes_ownership_of_edited_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dest = Destination {
+            prefix: None,
+            staged: false,
+        };
+        let target = root.join("install/share/message");
+        let files = BTreeMap::new();
+        let metadata = BTreeMap::from([(PathBuf::from("share/message"), "default".into())]);
+        dest.update(&root, &files, &metadata, false, &|| false)
+            .unwrap();
+        fs::write(&target, "local edit").unwrap();
+        let uninstall = || dest.update(&root, &files, &BTreeMap::new(), true, &|| false);
+        assert_eq!(uninstall().unwrap(), 0);
+        assert_eq!(fs::read(&target).unwrap(), b"local edit");
+
+        // A later file matching the original bytes now belongs to the user.
+        fs::write(&target, "default").unwrap();
+        assert_eq!(uninstall().unwrap(), 0);
+        assert_eq!(fs::read(target).unwrap(), b"default");
     }
 
     #[test]

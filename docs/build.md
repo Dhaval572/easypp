@@ -1280,6 +1280,9 @@ If a file appears unexpectedly or its contents change during the update,
 Easypp stops and tries to roll back. If it finds a local edit during rollback,
 it keeps the edit and reports where to find the backups. Inspect that folder
 before retrying. These hosts do not use the Linux crash recovery journal.
+Uninstall leaves edited files in place and stops tracking them. A later
+uninstall will leave those files alone even if their original contents
+have been restored.
 
 Check warnings for missing libraries before moving the folder. The host
 supplies system libraries. macOS frameworks and plugins loaded by name at
