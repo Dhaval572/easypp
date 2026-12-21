@@ -2,7 +2,7 @@
 
 This assessment compares [the review](https://gist.github.com/vinniefalco/2f59daa1296c3f8cc4f3852ba225528f)
 of `ab8a2d0` with checkout `f2544a5`. The visibility changes and CI job
-separation below have been implemented.
+separation below have been implemented. See the [1.0 follow-up](#10-follow-up-from-the-two-code-reviews) for subsequent checks.
 
 ## 1. Make the ordinary workflow a release criterion
 
@@ -137,12 +137,12 @@ different host.
 
 | Priority | Area | Result and remaining work |
 | --- | --- | --- |
-| BLOCKING | Reliability of the example suite | Fixed failure masking in [the catalog test](../tests/cli/examples.rs). Compiler errors and failed executables with dependency-like messages now fail the suite. Check the pinned catalog on a runner with package and loopback access. |
+| BLOCKING | Reliability of the example suite | Fixed failure masking in [the catalog test](../tests/cli/examples.rs). Compiler errors and failed executables with dependency-like messages now fail the suite. The pinned catalog passed with loopback access and a writable copy of the Conan cache. MXE, Spack and vcpkg were unavailable and their examples were skipped. |
 | HIGH | Public headers and shared flags | [Consumer tests](../paper/eval/visibility/README.md) cover private and public dependencies for native and CMake installs. Replacing an SDK with one that adds or overrides an ABI flag used to produce a working link and an incorrect runtime result. Generated CMake now compares the complete set of recognized ABI flags. |
 | HIGH | Compiler overrides | The second pass reproduced a library installed with a different libstdc++ ABI from its advertised flags. The [ABI check](../crates/build/src/project/abi.rs) now rejects an explicit macro undefinition and checks split macro arguments before compilation. |
 | HIGH | Toolchain discovery | The module scanner and compiler test wrappers share executable lookup. The tests exercise non-executable files and compiler-named cache symlinks. Keep package resolution generic and use binary identities where available. |
 | MEDIUM | First use and automation | Completion generation works without a valid project environment. Option parsing still accepts the same command lines. Linux checks covered the starter project, grading, staged static and shared consumers, and a cached Conan install. |
-| INFO | Documentation and CI | Both MrDocs extraction tests ran with release 2026.11.10. The documentation and ReFrame jobs remain separate from the main build. |
+| INFO | Documentation and CI | Both MrDocs extraction tests ran with release 2026.11.10. The local ReFrame tests passed with 4.11.1. The documentation and ReFrame jobs remain separate from the main build. |
 | Pending | Distribution and portability | Repeat the classroom pilot and fresh-cache checks on the actual archive. Qualify Windows and macOS on their own hosts. Linux fixture tests cannot qualify MSVC or Apple Clang. |
 
 A provider can omit ABI metadata, an application can choose macros unknown to
@@ -150,3 +150,31 @@ the producer, and a runtime loader can select a different binary. The checks
 above cannot prove compatibility in those cases. Preserve the selected build
 report when investigating a mismatch. CMake export remains the handoff for
 projects that need more control over individual targets.
+
+### Where inference stops
+
+[In his review](https://gist.github.com/vinniefalco/2f59daa1296c3f8cc4f3852ba225528f),
+Vinnie Falco asks how Easypp can recover decisions that source layout
+alone cannot express. These are the boundaries for 1.0.
+
+| Build decision | What works today | What needs an explicit choice |
+| --- | --- | --- |
+| Several packages install the same header | [Provider tests](../tests/cli/doctor.rs) switch between SDKs and check the selected header and build report. | Use `EASYPP_HEADER_PROVIDERS` to select an installed package when the default is unsuitable. |
+| A dependency depends on configuration | [Incremental tests](../tests/cli/incremental.rs) add optional and shadowing headers. Public header probes use the active compiler settings. | Test each supported configuration. A probe cannot infer the options a future client will choose. |
+| Binary compatibility | The [visibility matrix](../paper/eval/visibility/README.md) checks recognized ABI options for static and shared consumers. | SDK authors must describe the flags used to produce their binaries. An identical version string cannot guarantee identical layout. |
+| Runtime plugins | Normal links and their dependencies can be inspected. | The host can select a plugin from user input at runtime. Specify and test deployment separately. |
+| Interchangeable implementations | A project can exclude sources for unused platforms or pin a header provider. | Two implementations of the same symbol expose no reliable clue about the intended backend. Select the backend explicitly. |
+| Different requirements per consumer | [Install tests](../tests/cli/install.rs) distinguish public usage, implementation details and final static link needs. | Build separate variants if consumers need incompatible object layouts. A shared compiled artifact has one ABI. |
+| Different language modes | C++23 is the default. Scoped compile rules accept file-specific options. | A file option cannot describe the minimum standard for all users of a public template. Use explicit target requirements in the exported CMake project when needed. |
+
+A small program using only the installed Boost.JSON header and the standard
+library parsed a JSON number and printed `42` with plain `easypp run`, with
+`--release --linkage shared` and with GCC in release mode. The shared option
+selects project linkage. This probe does not establish which Boost binary a
+loader will choose on a different host. Component versions, definitions and
+transitive requirements still depend on upstream package metadata.
+
+Keep release qualification focused on small projects and independent clients.
+The specialized workflows retain their own tests. The Linux smoke tests
+cannot substitute for a published binary, native platform qualification or
+an observed first-use session with students.
