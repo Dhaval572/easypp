@@ -278,11 +278,12 @@ includes `pixelfont/pixelfont.hpp`, a consumer of `render` inherits the
 compile requirements of `game`. The compile requirements of `pixelfont`
 stay with `render`. If both files include a dependency, the public use wins.
 
-All recognized headers and template fragments outside a project library's
-top-level `private/` directory count as public. Easypp omits `private/` from
-the installation. If a public header uses a macro include or names a private
-header, Easypp asks the compiler to preprocess it as a consumer. This catches
-private includes hidden behind macros while allowing an include guarded by
+Recognized headers and template fragments in a project library count as
+public unless they are under its top-level `private/` directory or match
+[source exclusions](#source-selection-and-compiler-flags). If a public
+header uses a macro include or names a private or excluded header, Easypp
+asks the compiler to preprocess it as a consumer. This catches dependencies
+on omitted headers while allowing an implementation-only include guarded by
 `#ifdef render_EXPORTS`. An implementation-only macro does not change the
 scope of unrelated dependencies. Vendored libraries keep their layout.
 Generated interfaces and headers that cannot be probed independently can
@@ -1336,6 +1337,8 @@ back replacements if publication fails or you interrupt it with Ctrl+C.
 Both native and exported CMake installs include libraries from `src/libs/`.
 They include a library from `src/thirdparty/` only when an installed program
 or library depends on it, directly or transitively.
+Both installers skip project libraries' top-level `private/` directories
+and apply `exclude` to source headers in project and vendored libraries.
 
 Public header files in `src/libs/<name>/` keep their layout under
 `include/<name>/`, including for header-only libraries. A consumer can

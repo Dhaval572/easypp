@@ -698,6 +698,99 @@ int main(void) { return answer() != 42; }
 }
 
 #[test]
+fn native_and_cmake_installs_omit_excluded_headers() {
+    let p = Project::temporary("install-exclude");
+    p.write(
+        "easypp.conf",
+        r#"exclude = ["src/libs/**/examples", "src/libs/api/omit *.hpp", "src/thirdparty/vendor/include/vendor/omit.hpp"]"#,
+    )
+    .write("src/libs/api/public.hpp", "#include <vendor/real.hpp>\n")
+    .write("src/libs/api/examples/nested/demo.h", "#pragma once\n")
+    .write("src/libs/api/omit me.hpp", "#pragma once\n")
+    .write("src/thirdparty/vendor/include/vendor/real.hpp", "#pragma once\n")
+    .write("src/thirdparty/vendor/include/vendor/omit.hpp", "#pragma once\n");
+    let native = p.dir.join("native");
+    let output = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env_remove("DESTDIR")
+        .args(["install", "--prefix"])
+        .arg(&native)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    p.ok(&["export-cmake"]);
+    run_cmake(&p.dir, &["-S", ".", "-B", "out", "-G", "Ninja"]);
+    run_cmake(&p.dir, &["--install", "out", "--prefix", "exported"]);
+    for prefix in [native, p.dir.join("exported")] {
+        let include = prefix.join("include");
+        assert!(include.join("api/public.hpp").is_file());
+        assert!(
+            include
+                .join("easypp/thirdparty/vendor/vendor/real.hpp")
+                .is_file()
+        );
+        for path in [
+            "api/examples",
+            "api/omit me.hpp",
+            "easypp/thirdparty/vendor/vendor/omit.hpp",
+        ] {
+            assert!(
+                !include.join(path).exists(),
+                "{}",
+                include.join(path).display()
+            );
+        }
+    }
+}
+
+#[test]
+fn public_headers_cannot_require_excluded_headers() {
+    let p = Project::temporary("excluded-api");
+    p.write("src/libs/api/detail.hpp", "int detail();\n")
+        .write(
+            "src/libs/api/api.cpp",
+            "#include \"api.hpp\"\n#include \"detail.hpp\"\nint detail() { return 42; }\n",
+        )
+        .write("src/libs/api/api.hpp", "#include \"detail.hpp\"\n");
+    p.ok(&["info"]);
+    p.write("easypp.conf", r#"exclude = ["src/libs/api/detail.hpp"]"#);
+    for public in [
+        "#include \"detail.hpp\"\n",
+        "#define DETAIL \"detail.hpp\"\n#include DETAIL\n",
+    ] {
+        p.write("src/libs/api/api.hpp", public);
+        let error = p.fails(&["info"]);
+        assert!(
+            error.contains("api.hpp includes excluded header") && error.contains("detail.hpp"),
+            "{error}"
+        );
+    }
+    p.write(
+        "src/libs/api/api.hpp",
+        "#ifdef api_EXPORTS\n#include \"detail.hpp\"\n#endif\n",
+    );
+    p.ok(&["build", "--linkage", "shared"]);
+    p.write("src/libs/other/detail.hpp", "#include \"nested.hpp\"\n")
+        .write("src/libs/other/nested.hpp", "#define OTHER 42\n")
+        .write(
+            "src/libs/api/api.hpp",
+            "#ifdef api_EXPORTS\n#include <other/detail.hpp>\n#endif\n",
+        )
+        .write(
+            "src/libs/api/api.cpp",
+            "#include \"api.hpp\"\nint answer() { return OTHER; }\n",
+        )
+        .write("easypp.conf", r#"exclude = ["src/libs/other"]"#);
+    p.ok(&["build", "--linkage", "shared"]);
+    p.write("src/libs/api/api.hpp", "#include <other/detail.hpp>\n");
+    let error = p.fails(&["export-cmake"]);
+    assert!(
+        error.contains("api.hpp includes excluded header") && error.contains("other/detail.hpp"),
+        "{error}"
+    );
+}
+
+#[test]
 fn visibility_rejects_an_uninstallable_public_header() {
     let p = Project::temporary("private-header");
     p.write("src/libs/api/api.hpp", "#include \"private/detail.hpp\"\n")

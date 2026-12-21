@@ -1,7 +1,7 @@
 //! Development metadata shared by the native installer and the CMake export.
 
 use easypp_build::project::{Library, Project, private_header};
-use easypp_core::source::has_header_extension;
+use easypp_core::{layout::is_hidden, project_config, source::has_header_extension};
 use easypp_deps::{kde, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -107,7 +107,14 @@ pub(crate) fn headers<T>(
                 base = include;
             }
         }
-        walk(&base, false, &mut |path, kind| {
+        let include = |path: &Path| {
+            !is_hidden(path.file_name().unwrap())
+                && !project_config::excluded(
+                    project.exclusions(),
+                    path.strip_prefix(&project.root).unwrap(),
+                )
+        };
+        walk(&base, &include, &mut |path, kind| {
             if kind.is_file() && has_header_extension(&path) {
                 let relative = path.strip_prefix(&base).unwrap();
                 add(relative, file(&path)?)?;
@@ -129,16 +136,16 @@ pub(crate) fn headers<T>(
 /// Package trees must report unreadable entries and never follow symlinks.
 pub(crate) fn walk(
     dir: &Path,
-    include_hidden: bool,
+    include: &impl Fn(&Path) -> bool,
     visit: &mut impl FnMut(PathBuf, fs::FileType) -> Result<(), String>,
 ) -> Result<(), String> {
     let error = |e| format!("cannot read {}: {e}", dir.display());
     for entry in fs::read_dir(dir).map_err(error)? {
         let entry = entry.map_err(error)?;
-        if !include_hidden && entry.file_name().as_encoded_bytes().starts_with(b".") {
+        let path = entry.path();
+        if !include(&path) {
             continue;
         }
-        let path = entry.path();
         #[cfg(windows)]
         if easypp_core::generated::is_reparse_point(&entry.metadata().map_err(error)?) {
             return Err(format!(
@@ -150,7 +157,7 @@ pub(crate) fn walk(
             .file_type()
             .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
         if kind.is_dir() {
-            walk(&path, include_hidden, visit)?;
+            walk(&path, include, visit)?;
         } else {
             visit(path, kind)?;
         }

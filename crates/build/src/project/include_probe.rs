@@ -3,11 +3,11 @@
 use super::{
     Discovery,
     includes::{Scan, record},
-    private_header, shared_export_symbol,
+    shared_export_symbol,
 };
 use crate::builder;
 use easypp_core::{depfile, generated, options::Options, parallel, process, ui};
-use easypp_core::{layout::LIBS_DIR, project_config, source::Lang};
+use easypp_core::{project_config, source::Lang};
 use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
@@ -178,7 +178,7 @@ impl Discovery<'_> {
             ..
         } = request;
         if consumer {
-            let private = if !paths.iter().any(|path| path.is_absolute()) {
+            let unavailable = if !paths.iter().any(|path| path.is_absolute()) {
                 // A header requiring context from its includer may not
                 // preprocess alone. Keep any literal diagnostic.
                 scan.visibility.conservative = true;
@@ -186,16 +186,17 @@ impl Discovery<'_> {
             } else {
                 paths
                     .iter()
-                    .filter(|path| {
-                        self.owner(path).is_some_and(|name| {
-                            let (dir, root) = &self.library_dirs[name];
-                            dir.starts_with(LIBS_DIR)
-                                && path.strip_prefix(root).is_ok_and(private_header)
-                        })
-                    })
+                    .filter(|path| self.unavailable_header(path, self.owner(path)))
                     .min()
             };
-            if let Some(header) = private {
+            if let Some(header) = unavailable {
+                if self.excluded_header(header) {
+                    return Err(format!(
+                        "{} includes excluded header {}. Adjust exclude in easypp.conf or include it only from the implementation.",
+                        src.display(),
+                        self.display(header)
+                    ));
+                }
                 return Err(format!(
                     "{} includes private header {}. Move the header out of private/ or include it only from the implementation.",
                     src.display(),

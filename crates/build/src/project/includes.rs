@@ -3,7 +3,8 @@
 use super::{BuildInputs, Discovery, Origin, Visibility, private_header};
 use crate::modules::Modules;
 use easypp_core::{
-    layout::LIBS_DIR,
+    layout::{LIBS_DIR, THIRDPARTY_DIR},
+    project_config,
     source::{
         DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, has_header_extension, include_target,
         include_tokens,
@@ -120,12 +121,29 @@ impl Discovery<'_> {
 
     /// A path relative to the project root, for messages.
     pub(super) fn display(&self, canonical: &Path) -> String {
-        let root = std::env::current_dir().unwrap_or_default();
         canonical
-            .strip_prefix(&root)
+            .strip_prefix(&self.canonical_root)
             .unwrap_or(canonical)
             .display()
             .to_string()
+    }
+
+    // An excluded library may have no entry in library_dirs. Check the
+    // project-relative path even when no component owns this include.
+    pub(super) fn excluded_header(&self, header: &Path) -> bool {
+        !self.config.exclude.is_empty()
+            && header.strip_prefix(&self.canonical_root).is_ok_and(|path| {
+                (path.starts_with(LIBS_DIR) || path.starts_with(THIRDPARTY_DIR))
+                    && project_config::excluded(&self.config.exclude, path)
+            })
+    }
+
+    pub(super) fn unavailable_header(&self, header: &Path, owner: Option<&str>) -> bool {
+        self.excluded_header(header)
+            || owner.is_some_and(|name| {
+                let (dir, root) = &self.library_dirs[name];
+                dir.starts_with(LIBS_DIR) && header.strip_prefix(root).is_ok_and(private_header)
+            })
     }
 
     pub(super) fn owner(&self, canonical: &Path) -> Option<&str> {
@@ -205,7 +223,10 @@ impl Discovery<'_> {
             }
             let public = modules.provides(source)
                 || (has_header_extension(source)
-                    && !source.strip_prefix(entry).is_ok_and(private_header));
+                    && !source.strip_prefix(entry).is_ok_and(private_header)
+                    // A header reached only through an excluded directory
+                    // is not itself an entry point for consumers.
+                    && (own.contains_key(&file) || !self.excluded_header(&file)));
             let file_includes = self.file_includes(&file);
             let headers = own
                 .get(&file)
@@ -256,7 +277,16 @@ impl Discovery<'_> {
                     scan.external.insert(include.to_string());
                     continue;
                 };
-                match self.owner(&header) {
+                let owner = self.owner(&header);
+                if public
+                    && own_lib.is_some()
+                    && build.is_some()
+                    && self.unavailable_header(&header, owner)
+                {
+                    scan.consumer_headers
+                        .insert(source.into(), Some(header.clone()));
+                }
+                match owner {
                     Some(lib) => {
                         if Some(lib) != own_lib {
                             scan.libs.insert(lib.to_string());
@@ -270,13 +300,6 @@ impl Discovery<'_> {
                             }
                         }
                         if public && own_lib.is_some() && build.is_some() {
-                            let (dir, root) = &self.library_dirs[lib];
-                            if dir.starts_with(LIBS_DIR)
-                                && header.strip_prefix(root).is_ok_and(private_header)
-                            {
-                                scan.consumer_headers
-                                    .insert(source.into(), Some(header.clone()));
-                            }
                             // Including an implementation file makes its dependencies visible too.
                             if Lang::of(&header).is_some() {
                                 scan.visibility.conservative = true;
@@ -326,7 +349,7 @@ pub(super) fn record<K: Ord>(map: &mut BTreeMap<K, Origin>, key: K, source: &Pat
 #[derive(Default)]
 pub(super) struct Scan {
     pub(super) visibility: Visibility,
-    /// Public headers needing a consumer probe and any literal private include.
+    /// Public headers needing a consumer probe and any literal non-installed include.
     pub(super) consumer_headers: BTreeMap<PathBuf, Option<PathBuf>>,
     /// Internal libraries it includes from.
     pub(super) libs: BTreeSet<String>,

@@ -564,6 +564,7 @@ fn discover(
     let mut tests = collect(executables.tests, Kind::Test)?;
     let generated_root = generated.library_root();
     let discovery = Discovery {
+        canonical_root: includes::canonical(root),
         opts,
         system: &system,
         system_includes: &system_includes,
@@ -875,6 +876,7 @@ fn discover(
 type Inventory = HashMap<PathBuf, Vec<PathBuf>>;
 
 struct Discovery<'a> {
+    canonical_root: PathBuf,
     opts: &'a Options,
     system: &'a System,
     system_includes: &'a [PathBuf],

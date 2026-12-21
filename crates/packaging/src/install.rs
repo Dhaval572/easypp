@@ -136,7 +136,7 @@ pub fn run(
         Ok(meta) if easypp_core::generated::is_reparse_point(&meta) => {
             return Err("data/ must be a real directory".into());
         }
-        Ok(_) => package::walk(data, true, &mut |path, kind| {
+        Ok(_) => package::walk(data, &|_| true, &mut |path, kind| {
             if !kind.is_file() {
                 return Err(format!(
                     "cannot install {}: expected a regular file",
