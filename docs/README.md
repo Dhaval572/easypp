@@ -14,6 +14,7 @@
 - [Releasing easypp](releasing.md) covers the 0.1 support scope, binary installation, and release workflow.
 - [CLI migration guide](compatibility.md#upgrading-pre-10-scripts) maps earlier invocations to the current commands.
 - [1.0 compatibility contract](compatibility.md) describes the project layout, command behavior, and versioned reports.
+- [1.0 analysis and release plan](1.0-plan.md) prioritizes fixes and lists the evidence needed to qualify a candidate.
 - [Building and contributing to easypp](development.md) covers installation from source and testing the workspace.
 - [Review follow-up](review-follow-up.md) proposes priorities for releases, library interfaces, native packages and Boost metadata.
 
