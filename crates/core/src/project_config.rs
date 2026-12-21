@@ -323,6 +323,12 @@ fn validate_sources(
     Ok(())
 }
 
+/// Formatting needs valid selection rules even when build inputs such as
+/// SOAP definitions are not available in the checkout.
+pub fn read_exclusions(root: &Path) -> Result<Vec<SourcePattern>, String> {
+    Ok(read_file::<Configuration>(&root.join(FILE))?.exclude)
+}
+
 pub fn read(root: &Path) -> Result<Configuration, String> {
     let path = root.join(FILE);
     let configuration: Configuration = read_file(&path)?;

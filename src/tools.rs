@@ -7,12 +7,13 @@ use easypp_build::{builder, project::Project};
 use easypp_core::{
     layout::{FIRMWARE_DIR, KERNEL_DIR, PROJECT_DIRS, project_files},
     options::Options,
-    parallel, process,
+    parallel, process, project_config,
     source::Lang,
     ui,
 };
 use easypp_deps::qt;
 use easypp_platforms::firmware;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -54,50 +55,83 @@ pub fn tidy_file() -> String {
     )
 }
 
+/// Parse clang's path:line:column prefix before converting diagnostics for
+/// display. Unix filenames can contain arbitrary bytes and drive letters
+/// on Windows contain a colon.
+fn diagnostic_path(line: &[u8]) -> Option<&Path> {
+    let end = line.iter().enumerate().position(|(i, &byte)| {
+        byte == b':'
+            && (line[i..].starts_with(b": warning: ") || line[i..].starts_with(b": error: "))
+    })?;
+    let mut name = &line[..end];
+    for _ in 0..2 {
+        let Some(colon) = name.iter().rposition(|&b| b == b':') else {
+            break;
+        };
+        let number = &name[colon + 1..];
+        if number.is_empty() || !number.iter().all(u8::is_ascii_digit) {
+            break;
+        }
+        name = &name[..colon];
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(Path::new(std::ffi::OsStr::from_bytes(name)))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(name).ok().map(Path::new)
+    }
+}
+
 /// Keeps the warnings located in the project's own files (with their notes and
 /// code excerpts). The static analyzer can follow a path from the project's
 /// code into a system or third-party header and report it there; that is not
 /// something the student can fix.
-fn own_warnings(root: &Path, output: &str) -> (String, usize) {
-    let is_header = |line: &str| line.contains(": warning: ") || line.contains(": error: ");
-    let is_own = |line: &str| {
-        // clang-tidy can report absolute paths when using explicit flags.
-        let path = Path::new(line);
+fn own_warnings(root: &Path, files: &BTreeSet<PathBuf>, output: &[u8]) -> (String, usize) {
+    let is_own = |path: &Path| {
         let path = path.strip_prefix(root).unwrap_or(path);
         let path = path.strip_prefix(".").unwrap_or(path);
-        PROJECT_DIRS.iter().any(|dir| path.starts_with(dir))
+        if files.contains(path) {
+            return true;
+        }
+        // Clang preserves ".." in include paths. Resolve it through the
+        // filesystem so an SDK symlink cannot masquerade as project code.
+        if path.is_relative()
+            && path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            && let Ok(real) = root.join(path).canonicalize()
+            && let Ok(base) = root.canonicalize()
+            && let Ok(relative) = real.strip_prefix(base)
+        {
+            return files.contains(relative);
+        }
+        false
     };
     let mut kept = String::new();
     let mut count = 0;
     let mut keeping = false;
-    for line in output.lines() {
-        if is_header(line) {
-            keeping = is_own(line);
+    for line in output.split_inclusive(|&byte| byte == b'\n') {
+        if let Some(location) = diagnostic_path(line) {
+            keeping = is_own(location);
             count += usize::from(keeping);
         }
         if keeping {
-            kept.push_str(line);
-            kept.push('\n');
+            kept.push_str(&String::from_utf8_lossy(line));
         }
     }
     (kept, count)
 }
 
-/// The project's own C/C++ files (not third-party, not generated).
-fn own_files(root: &Path, sources_only: bool) -> Result<Vec<PathBuf>, String> {
-    let mut out = Vec::new();
-    for path in project_files(root) {
-        let path = path.map_err(|e| format!("cannot list project files: {e}"))?;
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let header = matches!(
-            ext,
-            "h" | "hh" | "hpp" | "hxx" | "inl" | "ipp" | "tpp" | "cuh"
-        );
-        if Lang::of(&path).is_some() || (!sources_only && header) {
-            out.push(path);
-        }
-    }
-    Ok(out)
+fn own_files(
+    root: &Path,
+    exclude: &[project_config::SourcePattern],
+) -> Result<BTreeSet<PathBuf>, String> {
+    project_files(root, exclude)
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("cannot list project files: {e}"))
 }
 
 fn tool(name: &str) -> Result<(), String> {
@@ -114,7 +148,16 @@ fn tool(name: &str) -> Result<(), String> {
 /// reports which ones are not formatted (for CI). Returns true if all is well.
 pub fn format(root: &Path, opts: &Options, check: bool) -> Result<bool, String> {
     tool("clang-format")?;
-    let files = own_files(root, false)?;
+    let files: Vec<_> = own_files(root, &project_config::read_exclusions(root)?)?
+        .into_iter()
+        .filter(|path| {
+            Lang::of(path).is_some()
+                || matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("h" | "hh" | "hpp" | "hxx" | "inl" | "ipp" | "tpp" | "cuh")
+                )
+        })
+        .collect();
     if files.is_empty() {
         return Ok(true);
     }
@@ -185,12 +228,15 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
     plan.generate()?;
     plan.write_compile_commands()?;
 
-    let mut files = own_files(&project.root, true)?;
-    files.retain(|file| match Lang::of(file) {
-        Some(Lang::C) => true,
-        Some(Lang::Cpp) => !file.starts_with(KERNEL_DIR),
-        _ => false,
-    });
+    let owned = own_files(&project.root, project.exclusions())?;
+    let files: Vec<_> = owned
+        .iter()
+        .filter(|file| match Lang::of(file) {
+            Some(Lang::C) => true,
+            Some(Lang::Cpp) => !file.starts_with(KERNEL_DIR),
+            _ => false,
+        })
+        .collect();
     #[cfg(target_os = "linux")]
     let kernel_headers = files
         .iter()
@@ -207,7 +253,7 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
 
     let warnings = Mutex::new(0usize);
     let error: Mutex<Option<String>> = Mutex::new(None);
-    parallel::for_each(files.iter(), opts.jobs, |file| {
+    parallel::for_each(files.iter().copied(), opts.jobs, |file| {
         ui::status("Linting", &file.display().to_string());
         let mut command = opts.build_command("clang-tidy");
         command.current_dir(&project.root).arg("--quiet");
@@ -265,8 +311,7 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
                 ));
             }
             Ok(out) => {
-                let (text, count) =
-                    own_warnings(&project.root, &String::from_utf8_lossy(&out.stdout));
+                let (text, count) = own_warnings(&project.root, &owned, &out.stdout);
                 if count > 0 {
                     eprint!("{text}");
                     *warnings.lock().unwrap() += count;
@@ -383,13 +428,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn diagnostic_locations_keep_drive_letters_and_spaces() {
+        let path = Path::new(r"C:\my project\src\libs\a\a.cpp");
+        assert_eq!(
+            diagnostic_path(br"C:\my project\src\libs\a\a.cpp:12:34: warning: issue [check]"),
+            Some(path)
+        );
+        assert_eq!(
+            diagnostic_path(br"C:\my project\src\libs\a\a.cpp:12: error: issue"),
+            Some(path)
+        );
+    }
+
+    #[test]
     fn keeps_platform_diagnostics_only_within_the_project() {
         let output = "/project/src/firmware/demo/reset.c:2:1: warning: board [check]\n\
                       /project/src/firmware/demo/board.h:1:1: note: defined here\n\
                       /other/src/firmware/demo/reset.c:2:1: warning: unrelated [check]\n\
                       ./src/kernel-module/demo.c:1:3: warning: module [check]\n\
                       src/kernel-module-extra/demo.c:1:3: warning: unrelated [check]\n";
-        let (text, count) = own_warnings(Path::new("/project"), output);
+        let files = BTreeSet::from([
+            "src/firmware/demo/reset.c".into(),
+            "src/kernel-module/demo.c".into(),
+        ]);
+        let (text, count) = own_warnings(Path::new("/project"), &files, output.as_bytes());
         assert_eq!(count, 2);
         assert!(text.contains("board [check]") && text.contains("defined here"));
         assert!(text.contains("module [check]") && !text.contains("unrelated"));
@@ -401,7 +463,8 @@ mod tests {
                       /usr/include/boost/x.hpp:9:1: warning: analyzer path [clang-analyzer-x]\n    y;\n\
                       src/libs/a/a.cpp:8:1: note: called from here\n\
                       src/thirdparty/z/z.c:1:1: warning: theirs [check]\n";
-        let (text, count) = own_warnings(Path::new("/project"), output);
+        let files = BTreeSet::from(["src/libs/a/a.cpp".into()]);
+        let (text, count) = own_warnings(Path::new("/project"), &files, output.as_bytes());
         assert_eq!(count, 1);
         assert!(
             text.contains("bad thing")

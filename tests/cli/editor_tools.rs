@@ -160,6 +160,109 @@ fn fmt_includes_firmware_and_kernel_sources_and_headers() {
 }
 
 #[test]
+fn fmt_preserves_excluded_sources_and_headers() {
+    if !have("clang-format") {
+        return;
+    }
+    let p = Project::temporary("fmt-exclude");
+    p.write(
+        "easypp.conf",
+        r#"exclude = ["src/libs/**/examples", "src/firmware/demo/reset.c", "src/kernel-module/old *.h"]
+[[soap]]
+wsdl = "src/bin/client/missing.wsdl"
+backend = "gsoap"
+"#,
+    );
+    let excluded = [
+        "src/libs/math/examples/sub/demo.cpp",
+        "src/firmware/demo/reset.c",
+        "src/kernel-module/old api.h",
+    ];
+    let code = "int value(){return 42;}\n";
+    for path in excluded {
+        p.write(path, code);
+    }
+    p.write("src/firmware/demo/main.c", code);
+    let report = p.fails(&["fmt", "--check"]);
+    assert!(report.contains("main.c"), "{report}");
+    p.ok(&["fmt"]);
+    p.ok(&["fmt", "--check"]);
+    p.write("easypp.conf", r#"exclude = ["../outside"]"#);
+    assert!(
+        p.fails(&["fmt"])
+            .contains("project-relative source pattern")
+    );
+    for path in excluded {
+        assert!(!report.contains(path), "{report}");
+        assert_eq!(
+            fs::read_to_string(p.dir.join(path)).unwrap(),
+            code,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn lint_respects_exclusions_and_keeps_warnings_from_relative_includes() {
+    if !have("clang-tidy") {
+        return;
+    }
+    let p = Project::temporary("lint-exclude");
+    p.write(
+        "easypp.conf",
+        r#"exclude = ["src/libs/**/examples", "src/firmware/demo/reset.c", "src/firmware/demo/old *.h"]"#,
+    )
+    .write("src/libs/math/examples/demo.cpp", "#error excluded example\n")
+    .write("src/firmware/demo/board.toml", "triple = 'arm-none-eabi'\n")
+    .write("src/firmware/demo/reset.c", "#error excluded source\n")
+    .write("src/firmware/demo/startup/main.c", "#include \"../old api.h\"\n#include \"../sdk/vendor.h\"\n#include \"../local.h\"\n");
+    for (header, name) in [
+        ("src/firmware/demo/old api.h", "old"),
+        ("src/thirdparty/vendor.h", "vendor"),
+        ("src/firmware/demo/local.h", "local"),
+    ] {
+        p.write(
+            header,
+            &format!("static inline int {name}(int x) {{ return x == x; }}\n"),
+        );
+    }
+    std::os::unix::fs::symlink(
+        p.dir.join("src/thirdparty"),
+        p.dir.join("src/firmware/demo/sdk"),
+    )
+    .unwrap();
+    let report = p.fails(&["lint"]);
+    assert!(
+        report.contains("local.h") && report.contains("misc-redundant-expression"),
+        "{report}"
+    );
+    for ignored in ["demo.cpp", "reset.c", "old api.h", "vendor.h"] {
+        assert!(!report.contains(ignored), "{report}");
+    }
+    p.write("src/firmware/demo/local.h", "#pragma once\n");
+    assert!(p.ok(&["lint"]).contains("1 files, no warnings"));
+    p.write(
+        "src/firmware/demo/old api.h",
+        "#error cannot parse included header\n",
+    );
+    assert!(p.fails(&["lint"]).contains("cannot parse included header"));
+}
+
+#[test]
+fn lint_keeps_warnings_for_non_utf8_source_names() {
+    use std::os::unix::ffi::OsStrExt;
+    if !have("clang-tidy") {
+        return;
+    }
+    let p = Project::temporary("lint-bytes");
+    p.write("src/firmware/demo/board.toml", "triple = 'arm-none-eabi'\n");
+    let file = std::ffi::OsStr::from_bytes(b"src/firmware/demo/check_\xfe.c");
+    fs::write(p.dir.join(file), "int same(int x) { return x == x; }\n").unwrap();
+    let report = p.fails(&["lint"]);
+    assert!(report.contains("misc-redundant-expression"), "{report}");
+}
+
+#[test]
 fn lint_checks_board_and_kernel_headers_without_host_compile_commands() {
     if !have("clang-tidy") {
         return;

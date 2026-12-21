@@ -437,10 +437,13 @@ package looks up pkg-config dependencies when configuring the client.
   to install its programs, libraries, headers, and development metadata.
 - **Formatting and linting** cover `src/bin`, `src/libs`, `src/tests`,
   `src/firmware/<board>` and `src/kernel-module`. Source discovery skips
-  hidden entries, symlinks and `src/thirdparty`. `easypp fmt` formats sources
+  hidden entries, symlinks, `src/thirdparty` and paths matched by
+  [source exclusions](#source-selection-and-compiler-flags). `easypp fmt` formats sources
   and headers with four spaces, braces on every body and a 120-column limit.
   `easypp lint` runs clang-tidy on C and C++ sources and checks included
-  headers. Firmware uses the board's target and compiler flags. For kernel
+  project headers. Warnings in excluded headers are filtered out, but
+  compiler errors in those headers still fail lint when a source includes them.
+  Firmware uses the board's target and compiler flags. For kernel
   modules, lint checks C sources and uses native Linux kernel headers when
   available. It does not run Kbuild or reproduce all its compiler options.
   `easypp new` writes `.clang-format` and `.clang-tidy`. Existing project

@@ -266,6 +266,10 @@ pub struct Project {
 }
 
 impl Project {
+    pub fn exclusions(&self) -> &[project_config::SourcePattern] {
+        &self.exclude
+    }
+
     pub fn compile_options<'a>(&'a self, source: &'a Path) -> impl Iterator<Item = &'a String> {
         project_config::compile_options(&self.compile, source)
     }

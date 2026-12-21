@@ -1,6 +1,6 @@
 //! Project directories, root discovery, and the shared project lock.
 
-use crate::ui;
+use crate::{project_config, ui};
 use std::collections::HashSet;
 use std::fs::{self, File, Metadata, TryLockError};
 use std::hash::{Hash, Hasher};
@@ -205,18 +205,20 @@ pub fn walk(dir: &Path) -> Vec<PathBuf> {
 
 /// Project-relative files for source tools that may edit them in place.
 /// Unlike build discovery, never follow aliases into a dependency or SDK.
-pub fn project_files(root: &Path) -> impl Iterator<Item = std::io::Result<PathBuf>> + '_ {
+pub fn project_files<'a>(
+    root: &'a Path,
+    exclude: &'a [project_config::SourcePattern],
+) -> impl Iterator<Item = std::io::Result<PathBuf>> + 'a {
     WalkDir::new(root.join("src"))
         .follow_root_links(false)
         .min_depth(1)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(move |entry| {
+            let relative = entry.path().strip_prefix(root).unwrap();
             !is_hidden(entry.file_name())
-                && (entry.depth() != 1
-                    || PROJECT_DIRS
-                        .iter()
-                        .any(|dir| entry.path() == root.join(dir)))
+                && (entry.depth() != 1 || PROJECT_DIRS.iter().any(|dir| relative == Path::new(dir)))
+                && !project_config::excluded(exclude, relative)
         })
         .filter_map(move |entry| match entry {
             Ok(entry) => entry
