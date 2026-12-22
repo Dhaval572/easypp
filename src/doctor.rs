@@ -36,25 +36,27 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
             easypp_platforms::kernel::SOURCE_DIR
         ));
     }
-    if let Some(root) = &root {
-        if selection.firmware {
-            for name in easypp_platforms::firmware::boards(root, opts)? {
-                ok &= check_board(root, &name, false)?;
-            }
+    if let Some(root) = &root
+        && selection.firmware
+    {
+        for name in easypp_platforms::firmware::boards(root, opts)? {
+            ok &= check_board(root, &name, false)?;
         }
-        #[cfg(target_os = "linux")]
-        if selection.kernel {
-            use easypp_platforms::kernel;
-            if kernel::needs_build_tree(root)? {
-                let tree = kernel::build_tree(opts)?;
-                ui::status("Kernel", &tree.display().to_string());
-                ok &= tool("make", "Install GNU Make to build kernel modules.");
-            } else if opts.kernel_build.is_some() {
-                return Err(format!(
-                    "no kernel modules found in {} for --kernel-build",
-                    kernel::SOURCE_DIR
-                ));
-            }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(root) = &root
+        && selection.kernel
+    {
+        use easypp_platforms::kernel;
+        if kernel::needs_build_tree(root)? {
+            let tree = kernel::build_tree(opts)?;
+            ui::status("Kernel", &tree.display().to_string());
+            ok &= tool("make", "Install GNU Make to build kernel modules.");
+        } else if opts.kernel_build.is_some() {
+            return Err(format!(
+                "no kernel modules found in {} for --kernel-build",
+                kernel::SOURCE_DIR
+            ));
         }
     }
     if selection.userspace.is_some() {

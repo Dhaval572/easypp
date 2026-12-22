@@ -25,7 +25,7 @@ pub(super) fn select(
             "easypp.conf: declare one package provider with a nonempty list per target".into(),
         );
     }
-    if kind == Kind::Mxe && !target.is_some_and(|t| t.mxe.is_some()) {
+    if kind == Kind::Mxe && target.is_none_or(|t| t.mxe.is_none()) {
         return Err("MXE requires a target such as --target x86_64-w64-mingw32.static".into());
     }
     let mut unique = BTreeMap::new();
