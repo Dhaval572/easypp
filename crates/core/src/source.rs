@@ -264,7 +264,7 @@ pub fn project_dependencies(
         if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
             for token in include_tokens(&text) {
                 let (name, quoted) = include_target(&token);
-                if !token.starts_with('#') && !(quoted && parent.join(name).is_file()) {
+                if !(token.starts_with('#') || quoted && parent.join(name).is_file()) {
                     deps.headers.insert(name.to_owned());
                 }
             }
