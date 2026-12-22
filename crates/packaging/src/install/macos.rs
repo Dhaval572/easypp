@@ -116,7 +116,7 @@ pub(super) fn prepare(
         let mut uses_rpath = false;
         let mut copied_from = BTreeSet::new();
         for import in &paths.imports {
-            if system(import) || !import.extension().is_some_and(|s| s == "dylib") {
+            if system(import) || import.extension().is_none_or(|s| s != "dylib") {
                 uses_rpath |= import.starts_with("@rpath");
                 continue;
             }
