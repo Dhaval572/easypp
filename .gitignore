@@ -1,4 +1,5 @@
 /target/
 /catalog/
 /examples/
+/.zed/
 /.cache/
