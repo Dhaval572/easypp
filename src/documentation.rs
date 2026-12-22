@@ -177,9 +177,9 @@ fn select(config: Option<&Path>) -> io::Result<Generator<'_>> {
                 source: file.parent().unwrap(),
             })
         }
-        Some(file) if !file.file_name().is_some_and(|name| name == "Doxyfile") => Err(
-            Error::other("expected Doxyfile, mrdocs.yml, mrdocs.yaml, *.qdocconf or conf.py"),
-        ),
+        Some(file) if file.file_name().is_none_or(|name| name != "Doxyfile") => Err(Error::other(
+            "expected Doxyfile, mrdocs.yml, mrdocs.yaml, *.qdocconf or conf.py",
+        )),
         config => Ok(Generator::Doxygen(tool(&["doxygen"])?, config)),
     }
 }
